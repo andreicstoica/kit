@@ -45,7 +45,8 @@ clean:
 run:
 	go run . $(ARGS)
 
-# Record demo GIFs from vhs/*.tape. Requires `brew install vhs`.
 demo:
-	@command -v vhs >/dev/null || { echo "vhs not installed — brew install vhs"; exit 1; }
-	@for tape in vhs/*.tape; do echo "→ $$tape"; vhs $$tape; done
+	@command -v vhs >/dev/null || { echo "Install VHS with brew install vhs"; exit 1; }
+	@mkdir -p $(DIST)
+	go build -o $(DIST)/animgallery ./dev/animgallery
+	vhs vhs/anim.tape
