@@ -141,6 +141,32 @@ func TestHeadlessDesignCreatesDeferredWorkspaceWithSingleJSONResult(t *testing.T
 	}
 }
 
+func TestHeadlessDesignSharedDatabaseMatchesWizard(t *testing.T) {
+	headlessDesignFixture(t)
+	cmd, stdout, _ := designTestCommand(t, "shared-db", "--json", "--db=shared", "--graphite=false", "--symlink-frontend=false")
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	result := decodeDesignOutput(t, stdout.Bytes())
+	if result.DatabaseMode != "shared" || result.Slot < 1 {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	cfg, err := liftoff.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta := cfg.Worktrees["shared-db"]; meta.DatabaseDeferred || meta.DatabaseName != "" || meta.Slot != result.Slot {
+		t.Fatalf("invalid shared database state: %+v", meta)
+	}
+	data, err := os.ReadFile(filepath.Join(result.Path, "backend", ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "SQLALCHEMY_DATABASE_NAME=liftoff\n") {
+		t.Fatalf("shared database settings changed: %s", data)
+	}
+}
+
 func TestHeadlessDesignRejectsInvalidRequestsBeforeCreation(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -151,7 +177,7 @@ func TestHeadlessDesignRejectsInvalidRequestsBeforeCreation(t *testing.T) {
 		{name: "reserved name", args: []string{"master"}},
 		{name: "path traversal", args: []string{"../outside"}},
 		{name: "database identifier overflow", args: []string{strings.Repeat("a", 56)}},
-		{name: "bad mode", args: []string{"feature"}, flags: []string{"--db=shared"}},
+		{name: "bad mode", args: []string{"feature"}, flags: []string{"--db=other"}},
 		{name: "empty mode", args: []string{"feature"}, flags: []string{"--db="}},
 		{name: "unrelated dump permission", args: []string{"feature"}, flags: []string{"--allow-pg-dump"}},
 		{name: "bad checkout", args: []string{"feature"}, flags: []string{"--checkout-backend=other"}},

@@ -78,41 +78,40 @@ Load the actions from Rex's `~/.config/rex/init.lua`, adjusting the checkout pat
 dofile(os.getenv("HOME") .. "/code/kit/dev/rex-actions.lua")
 ```
 
-Run `rex config check` and `rex config reload`. In Rex's command palette, search
-for **Kit:** actions: new and delete workspace, start, stop and restart services,
-sync, lineup, agent status, parked, park, resume, and operation log. Wizards
-run the real terminal UI in a temporary tab. New and delete close the tab when they
-exit successfully. Start, stop, restart, sync and the read-only views wait for Enter. Park and
-resume act on the selected session without a tab. Rex's sidebar and Cmd+K handle navigation.
+Run `make install`, `rex config check`, and `rex config reload`. In the Rex
+command palette, select **Kit design (new workspace)** to enter a feature name, choose
+setup options, then create and open the workspace with a shared or private
+database. The action requires a Rex app and server with
+[custom prompt support](https://www.superlogical.com/rex/docs/customize/custom-ui).
+
+Kit creates the workspace in the background and opens its simple Rex layout.
+Skipping the database copy keeps the database settings from master. Selecting
+the copy permits a full dump if the template copy fails. Kit installs backend
+dependencies during setup. The action creates no temporary tab. On macOS, Kit
+sends a notification if setup or automatic selection fails. Find the setup and open
+output in `$KIT_RUN_DIR/.rex-design/` (default `~/.config/kit/run/.rex-design/`).
+
+The palette also has actions to delete a workspace, start, stop and restart
+services, sync, view the lineup, check agent status, view parked workspaces, park,
+resume, and view operation logs. Delete uses the terminal wizard and closes its
+tab on success. Start, stop, restart, sync, and the read-only views wait for Enter.
 Restart uses the existing CLI behavior: resolve the workspace from the focused
 directory or offer a workspace picker, and restart the currently running services.
 Use `kit restart --only ...` in a shell to choose specific services.
 Restart output and command errors wait for Enter before closing. No service is restarted
 just by reloading the configuration. Herdr support remains available.
 
-The action uses `rex.session.new_window` to open a temporary
-native tab. The floating-layer implementation was transparent in the macOS client;
-terminal theme overrides did not make it opaque. No theme overrides are applied.
-The action uses
-the focused terminal's reported directory where available and runs
-`~/.local/bin/kit` (override with `KIT_REX_BIN` for development). Existing panes are not
-closed or replaced.
+Actions use the focused terminal's reported directory where available and run
+`~/.local/bin/kit`. Set `KIT_REX_BIN` in the Rex server environment to override
+the binary. The runner uses interactive login zsh so `.zprofile` and `.zshrc`
+supply the same Node/Yarn environment as a normal terminal.
 
-Actions invoked from the palette or a key explicitly queue the native
-`session.select` action for the temporary tab. Server-side focus alone does not
-select it in the macOS client. The runner starts through interactive login zsh
-so `.zprofile` and `.zshrc` supply the same Node/Yarn environment as a normal
-terminal, then executes the Kit runner without interpolating workspace names.
+Automatic workspace selection from Kit requires Remote Control in Rex Server
+settings. If selection fails, open the created session from the Rex sidebar.
 
-Workspace selection from the Kit CLI still requires Remote Control in Rex's
-Rex Server settings. The palette runs the real terminal wizard; the public API
-does not expose a generic native custom-form UI. It does not bypass
-confirmation, transfer agent processes, or automatically approve permissions.
-
-Verify the runner with `python3 dev/rex-action-test.py`. The optional live smoke
-test, `python3 dev/rex-palette-smoke.py`, creates and removes a disposable Rex
-session with fake Kit to check Restart-tab rendering and closure on Enter.
-It never restarts real services.
+Verify the runner with `python3 dev/rex-action-test.py`. The optional
+`python3 dev/rex-palette-smoke.py` uses fake Kit in a disposable Rex session.
+It checks that Design previews and cancels, and that Restart closes on Enter.
 
 ## Creation and service performance
 

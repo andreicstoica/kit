@@ -5,8 +5,38 @@ action=${1:-menu}
 session=${2:-}
 hold=false
 direct=false
+
+notify_design() {
+  if command -v osascript >/dev/null 2>&1; then
+    osascript -e 'on run argv
+display notification (item 1 of argv) with title "Kit design"
+end run' "$1" >/dev/null 2>&1 || true
+  fi
+}
+
 case "$action" in
-  design|wash) set -- "$action" ;;
+  design-create)
+    input=$2
+    name=$3
+    shift 3
+    log_dir=${KIT_RUN_DIR:-$HOME/.config/kit/run}/.rex-design
+    if ! log=$(umask 077; mkdir -p "$log_dir" && mktemp "$log_dir/operation.XXXXXX"); then
+      notify_design "Could not write the design log in $log_dir"
+      exit 1
+    fi
+    exec >>"$log" 2>&1
+    printf 'Kit design: %s\n' "$name"
+    if ! "$kit" design --non-interactive "$@" -- "$input"; then
+      notify_design "Could not create $name. Log: $log"
+      exit 1
+    fi
+    if ! "$kit" open --rex --layout simple -- "$input"; then
+      notify_design "Created $name. Could not open it in Rex. Log: $log"
+      exit 1
+    fi
+    exit 0
+    ;;
+  wash) set -- "$action" ;;
   play|pause|restart) set -- "$action"; hold=true ;;
   sync) set -- sync; hold=true ;;
   lineup) set -- lineup; hold=true ;;

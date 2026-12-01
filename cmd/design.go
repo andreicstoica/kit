@@ -27,9 +27,11 @@ In a terminal, the default is the setup wizard. Agents and scripts can use:
 Headless setup defaults to no database, shared frontend packages, Graphite
 when installed, and no backend dependency install. It never opens a terminal
 or starts services. --db none reserves an isolated database target without
-creating it; use kit db later if the task needs one. --db empty creates an
-empty private database. --db copy tries a file-level template copy and refuses
-a full pg_dump fallback unless --allow-pg-dump is explicitly set.
+creating it; use kit db later if the task needs one. --db shared keeps the
+database settings from master, as the wizard does when you skip the copy.
+--db empty creates an empty private database. --db copy tries a file-level
+template copy and refuses a full pg_dump fallback unless --allow-pg-dump is
+explicitly set.
 
 --dry-run prints the proposed setup without fetching or creating resources.
 --json and explicit setup flags also skip the wizard.
@@ -60,7 +62,7 @@ from the feature name.`,
 	cmd.Flags().Bool("non-interactive", false, "Create without prompts, opening windows, or starting services")
 	cmd.Flags().Bool("json", false, "Print a single JSON result on stdout (progress goes to stderr)")
 	cmd.Flags().Bool("dry-run", false, "Print the setup plan without changing anything")
-	cmd.Flags().String("db", "none", "Headless database setup: none, empty, or copy")
+	cmd.Flags().String("db", "none", "Headless database setup: none, shared, empty, or copy")
 	cmd.Flags().Bool("allow-pg-dump", false, "Allow --db copy to fall back to a full dump and restore")
 	cmd.Flags().Bool("backend-deps", false, "Install backend dependencies into the configured Python environment")
 	cmd.Flags().Bool("symlink-frontend", true, "Reuse master's frontend node_modules")
@@ -82,18 +84,19 @@ func designHeadless(cmd *cobra.Command) bool {
 }
 
 type designResult struct {
-	Name            string         `json:"name"`
-	Path            string         `json:"path"`
-	Branch          string         `json:"branch"`
-	DatabaseMode    string         `json:"database_mode"`
-	BackendDeps     bool           `json:"backend_deps"`
-	SymlinkFrontend bool           `json:"symlink_frontend"`
-	Graphite        bool           `json:"graphite"`
-	CheckoutBackend string         `json:"checkout_backend"`
-	AllowPGDump     bool           `json:"allow_pg_dump"`
-	DryRun          bool           `json:"dry_run"`
-	Slot            int            `json:"slot,omitempty"`
-	Ports           *liftoff.Ports `json:"ports,omitempty"`
+	Name              string         `json:"name"`
+	Path              string         `json:"path"`
+	Branch            string         `json:"branch"`
+	DatabaseMode      string         `json:"database_mode"`
+	BackendDeps       bool           `json:"backend_deps"`
+	SymlinkFrontend   bool           `json:"symlink_frontend"`
+	Graphite          bool           `json:"graphite"`
+	CheckoutBackend   string         `json:"checkout_backend"`
+	AllowPGDump       bool           `json:"allow_pg_dump"`
+	DryRun            bool           `json:"dry_run"`
+	PostgresAvailable *bool          `json:"postgres_available,omitempty"`
+	Slot              int            `json:"slot,omitempty"`
+	Ports             *liftoff.Ports `json:"ports,omitempty"`
 }
 
 func runDesignHeadless(layout liftoff.Layout, cmd *cobra.Command, args []string) error {
@@ -101,9 +104,14 @@ func runDesignHeadless(layout liftoff.Layout, cmd *cobra.Command, args []string)
 		return errors.New("headless design requires a feature name: kit design <name> --non-interactive")
 	}
 	name := liftoff.Normalize(args[0])
-	mode, _ := cmd.Flags().GetString("db")
-	if mode == liftoff.DatabaseModeShared {
-		return errors.New("--db must be none, empty, or copy")
+	modeLabel, _ := cmd.Flags().GetString("db")
+	mode := modeLabel
+	switch modeLabel {
+	case "shared":
+		mode = liftoff.DatabaseModeShared
+	case liftoff.DatabaseModeNone, liftoff.DatabaseModeEmpty, liftoff.DatabaseModeCopy:
+	default:
+		return errors.New("--db must be none, shared, empty, or copy")
 	}
 	allowDump, _ := cmd.Flags().GetBool("allow-pg-dump")
 	backend, _ := cmd.Flags().GetString("checkout-backend")
@@ -122,7 +130,7 @@ func runDesignHeadless(layout liftoff.Layout, cmd *cobra.Command, args []string)
 		CheckoutBackend: backend,
 	}
 	result := designResult{
-		Name: name, Path: path, Branch: name, DatabaseMode: mode,
+		Name: name, Path: path, Branch: name, DatabaseMode: modeLabel,
 		BackendDeps: backendDeps, SymlinkFrontend: symlink, Graphite: graphite,
 		CheckoutBackend: backend, AllowPGDump: allowDump, DryRun: dryRun,
 	}
@@ -130,6 +138,8 @@ func runDesignHeadless(layout liftoff.Layout, cmd *cobra.Command, args []string)
 		if err := layout.ValidateNewWorkspace(plan); err != nil {
 			return err
 		}
+		postgresAvailable := liftoff.HasPostgres()
+		result.PostgresAvailable = &postgresAvailable
 	} else {
 		var failures []error
 		for update := range layout.RunDress(plan) {
@@ -159,9 +169,9 @@ func runDesignHeadless(layout liftoff.Layout, cmd *cobra.Command, args []string)
 	}
 	if dryRun {
 		fmt.Fprintf(cmd.OutOrStdout(), "plan: %s at %s (db=%s, backend-deps=%t, frontend-reuse=%t, graphite=%t, checkout=%s)\n",
-			name, path, mode, backendDeps, symlink, graphite, backend)
+			name, path, modeLabel, backendDeps, symlink, graphite, backend)
 	} else {
-		fmt.Fprintf(cmd.OutOrStdout(), "ready: %s at %s (slot %d, db=%s)\n", name, path, result.Slot, mode)
+		fmt.Fprintf(cmd.OutOrStdout(), "ready: %s at %s (slot %d, db=%s)\n", name, path, result.Slot, modeLabel)
 	}
 	return nil
 }

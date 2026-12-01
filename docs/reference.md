@@ -245,6 +245,7 @@ calls automatically use this mode and require a name. `--json`, `--dry-run`,
 | Database mode | Use when | Behavior |
 |---|---|---|
 | `--db none` (default) | Docs, UI, investigation, or code work that needs no running backend | Reserve a private DB target without creating it; refuse backend startup until provisioned |
+| `--db shared` | Use the same database setup as the wizard's skip-copy option | Keep the database settings from master |
 | `--db empty` | Tests or development that can create their own fixtures | Create an empty private DB; the agent runs the task's schema and seed setup in that worktree |
 | `--db copy` | Reproducing a bug needs existing local data | Try a file-level template copy; refuse dump fallback unless `--allow-pg-dump` is explicit |
 
