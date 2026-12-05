@@ -394,7 +394,9 @@ func PauseAll(layout liftoff.Layout) error {
 			fmt.Printf("  stopping %s/%s (pid %d)\n", name, svc.Label(), liftoff.StatusOf(name, svc, ports).PID)
 			_ = liftoff.StopService(name, svc)
 			if port := liftoff.ServicePort(svc, ports); port > 0 && liftoff.PortListening(port) {
-				_ = liftoff.KillListenersOnPort(port)
+				if err := liftoff.KillServiceListeners(name, svc, port); err != nil {
+					fmt.Println(StyleErr.Render("  ✗ " + err.Error()))
+				}
 			}
 			count++
 		}

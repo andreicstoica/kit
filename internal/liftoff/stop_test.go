@@ -2,6 +2,7 @@ package liftoff
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -136,6 +137,18 @@ func startTree(t *testing.T, script string, env ...string) int {
 func TestHelperProcess(t *testing.T) {
 	if os.Getenv("KIT_TEST_HELPER") != "1" {
 		t.Skip("helper process only")
+	}
+	if portFile := os.Getenv("KIT_TEST_LISTEN"); portFile != "" {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			os.Exit(2)
+		}
+		defer ln.Close()
+		port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+		if err := os.WriteFile(portFile+".tmp", []byte(port), 0o600); err != nil {
+			os.Exit(2)
+		}
+		_ = os.Rename(portFile+".tmp", portFile)
 	}
 	time.Sleep(30 * time.Second)
 	os.Exit(0)
@@ -275,5 +288,52 @@ func waitForFile(t *testing.T, path string) {
 			t.Fatalf("child never created %s", path)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// startListener runs the helper with a loopback listener and returns its pid
+// and port.
+func startListener(t *testing.T, env ...string) (pid, port int) {
+	t.Helper()
+	portFile := filepath.Join(t.TempDir(), "port")
+	pid = startHelper(t, append(env, "KIT_TEST_LISTEN="+portFile)...)
+	waitForFile(t, portFile)
+	b, err := os.ReadFile(portFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if port, err = strconv.Atoi(string(b)); err != nil {
+		t.Fatal(err)
+	}
+	return pid, port
+}
+
+func TestKillServiceListenersOnlyKillsTaggedListener(t *testing.T) {
+	if _, err := exec.LookPath("lsof"); err != nil {
+		t.Skip("lsof not on PATH")
+	}
+	wt := uniqueWorktree(t)
+	owned, ownedPort := startListener(t, serviceTag(wt, SvcAPI))
+	foreign, foreignPort := startListener(t)
+	other, otherPort := startListener(t, serviceTag(wt, SvcAdminBE))
+
+	if err := KillServiceListeners(wt, SvcAPI, ownedPort); err != nil {
+		t.Fatalf("tagged listener: %v", err)
+	}
+	if err := KillServiceListeners(wt, SvcAPI, foreignPort); err == nil || !strings.Contains(err.Error(), strconv.Itoa(foreign)) {
+		t.Fatalf("untagged listener: err = %v, want one naming pid %d", err, foreign)
+	}
+	if err := KillServiceListeners(wt, SvcAPI, otherPort); err == nil {
+		t.Fatal("listener tagged for another service was accepted")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for len(livePIDs([]int{owned})) > 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(livePIDs([]int{owned})) > 0 {
+		t.Errorf("tagged listener %d survived", owned)
+	}
+	if live := livePIDs([]int{foreign, other}); len(live) != 2 {
+		t.Errorf("processes kit does not own were killed; alive = %v of [%d %d]", live, foreign, other)
 	}
 }
