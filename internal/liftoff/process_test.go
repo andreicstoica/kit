@@ -77,7 +77,7 @@ func TestSweepStalePID(t *testing.T) {
 	setRunDir(t)
 	_ = WritePID("foo", "app", 999998) // dead pid
 	SweepStalePID("foo", "app")
-	path, _ := PIDFile("foo", "app")
+	path := PIDFile("foo", "app")
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("stale pid file not swept: %v", err)
 	}
@@ -153,7 +153,7 @@ func writeCmdStarted(t *testing.T, worktree, service string, started time.Time) 
 	if _, err := RunDir(worktree); err != nil {
 		t.Fatal(err)
 	}
-	path, _ := CmdFile(worktree, service)
+	path := CmdFile(worktree, service)
 	body := "started: " + started.UTC().Format(time.RFC3339) + "\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)

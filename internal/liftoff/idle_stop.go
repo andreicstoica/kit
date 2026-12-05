@@ -6,7 +6,7 @@ import (
 )
 
 func stopIdleService(name string, svc Service, expected int) error {
-	return withWorkspaceLock("start:"+name+":"+string(svc), func() error {
+	return WithWorkspaceLock("start:"+name+":"+string(svc), func() error {
 		if expected <= 0 || ReadPID(name, string(svc)) != expected {
 			return fmt.Errorf("%s changed since idle observation", svc)
 		}

@@ -43,7 +43,7 @@ func runLinks(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	slot, err := resolveSlot(cfg, name)
+	slot, err := cfg.SlotFor(name)
 	if err != nil {
 		fmt.Println(tui.StyleWarn.Render(fmt.Sprintf("%s has no port slot — run `kit design` flow or `kit play` to allocate one.", name)))
 		return nil

@@ -572,20 +572,13 @@ func herdrTabPaneCommands(name, tabName string) []string {
 }
 
 func herdrTailCommand(name string, service Service) string {
-	file, err := LogFile(name, string(service))
-	if err != nil {
-		return "exec ${SHELL:-/bin/sh}"
-	}
-	return "tail -F " + ShellQuote(file)
+	return "tail -F " + ShellQuote(LogFile(name, string(service)))
 }
 
 func herdrCombinedTailCommand(name string, services ...Service) string {
 	files := make([]string, 0, len(services))
 	for _, service := range services {
-		file, err := LogFile(name, string(service))
-		if err == nil {
-			files = append(files, ShellQuote(file))
-		}
+		files = append(files, ShellQuote(LogFile(name, string(service))))
 	}
 	if len(files) == 0 {
 		return "exec ${SHELL:-/bin/sh}"

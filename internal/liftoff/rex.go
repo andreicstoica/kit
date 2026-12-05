@@ -295,7 +295,7 @@ func readRexState(sessionID string, status, autostart bool) (RexState, error) {
 // user-created tabs are never removed. It records the stable session ID.
 func OpenRex(name, path, layoutName string) (RexSession, error) {
 	var session RexSession
-	err := withWorkspaceLock("rex:"+name, func() error {
+	err := WithWorkspaceLock("rex:"+name, func() error {
 		var err error
 		session, err = openRex(name, path, layoutName)
 		return err
@@ -505,7 +505,7 @@ func findRexSession(state RexState, id, name string) *RexSession {
 
 // CloseRex explicitly closes the mapped session. Missing sessions are harmless.
 func CloseRex(name, path string) error {
-	return withWorkspaceLock("rex:"+name, func() error {
+	return WithWorkspaceLock("rex:"+name, func() error {
 		if err := closeImportedRexWorkspaces(path); err != nil {
 			return err
 		}

@@ -73,7 +73,7 @@ func ensureRunDir(name string) error {
 		return fmt.Errorf("create run dir: %w", err)
 	}
 	for _, svc := range liftoff.DisplayServices {
-		path, _ := liftoff.LogFile(name, string(svc))
+		path := liftoff.LogFile(name, string(svc))
 		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
 		if err != nil {
 			return err
@@ -93,7 +93,7 @@ func ensurePlaying(name string) error {
 	if err != nil || cfg == nil {
 		return fmt.Errorf("no kit config yet — run `kit play %s` first", name)
 	}
-	slot, err := resolveSlot(cfg, name)
+	slot, err := cfg.SlotFor(name)
 	if err != nil {
 		return err
 	}

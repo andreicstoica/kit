@@ -28,7 +28,7 @@ type rexCreatedWindow struct {
 // ApplyRexImport reconstructs only shell terminals and persists each returned
 // ID before continuing. A retry can therefore safely resume after partial work.
 func ApplyRexImport(source HerdrState, mapping *RexImportMap) error {
-	return withWorkspaceLock("rex:import", func() error {
+	return WithWorkspaceLock("rex:import", func() error {
 		latest, err := LoadRexImportMap()
 		if err != nil {
 			return err

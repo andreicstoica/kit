@@ -44,7 +44,7 @@ var restartCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		slot, err := resolveSlot(cfg, name)
+		slot, err := cfg.SlotFor(name)
 		if err != nil {
 			return err
 		}

@@ -138,16 +138,3 @@ func (l Layout) HasGtab(name string) bool {
 	}
 	return false
 }
-
-// kitBinaryPath returns an absolute path to the current kit binary,
-// suitable for embedding in AppleScript. Ghostty launches gtab tabs
-// without sourcing ~/.zshrc / .bashrc, so a bare `kit` invocation
-// fails with "command not found" even when kit is on the user's
-// interactive PATH. Falls back to "kit" if resolution fails — the
-// gtab will still work for users whose system PATH covers it.
-func kitBinaryPath() string {
-	if exe, err := ResolvedExecutable(); err == nil {
-		return exe
-	}
-	return "kit"
-}

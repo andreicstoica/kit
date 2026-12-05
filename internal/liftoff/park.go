@@ -7,7 +7,7 @@ import (
 )
 
 func (l Layout) Park(name string) error {
-	return withWorkspaceLock("park:"+name, func() error {
+	return WithWorkspaceLock("park:"+name, func() error {
 		cfg, err := LoadConfig()
 		if err != nil {
 			return err
@@ -32,7 +32,7 @@ func (l Layout) Park(name string) error {
 
 // Resume restores visibility only; starting services remains an explicit play action.
 func (l Layout) Resume(name string) error {
-	return withWorkspaceLock("park:"+name, func() error { return l.setParked(name, false) })
+	return WithWorkspaceLock("park:"+name, func() error { return l.setParked(name, false) })
 }
 
 func (l Layout) validateParkRecord(cfg *Config, name string) error {

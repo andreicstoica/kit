@@ -13,7 +13,7 @@ func closeImportedRexWorkspaces(path string) error {
 	if path == "" {
 		return nil
 	}
-	return withWorkspaceLock("rex:import", func() error {
+	return WithWorkspaceLock("rex:import", func() error {
 		mapping, err := LoadRexImportMap()
 		if err != nil {
 			return err

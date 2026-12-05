@@ -235,7 +235,7 @@ func baseSpec(worktree, worktreePath string, svc Service, p Ports) LaunchSpec {
 // Does not wait for readiness; use WaitForPort/WaitForPID.
 func StartService(spec LaunchSpec) (int, error) {
 	var pid int
-	err := withWorkspaceLock("start:"+spec.Worktree+":"+string(spec.Service), func() error {
+	err := WithWorkspaceLock("start:"+spec.Worktree+":"+string(spec.Service), func() error {
 		if current := ReadPID(spec.Worktree, string(spec.Service)); IsAlive(current) {
 			pid = current
 			return nil
@@ -252,10 +252,7 @@ func startService(spec LaunchSpec) (int, error) {
 	if _, err := RunDir(spec.Worktree); err != nil {
 		return 0, err
 	}
-	logPath, err := LogFile(spec.Worktree, string(spec.Service))
-	if err != nil {
-		return 0, err
-	}
+	logPath := LogFile(spec.Worktree, string(spec.Service))
 	logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return 0, err
@@ -263,13 +260,10 @@ func startService(spec LaunchSpec) (int, error) {
 	// logFile is closed after we hand it to the child.
 	defer logFile.Close()
 
-	cmdPath, err := CmdFile(spec.Worktree, string(spec.Service))
-	if err == nil {
-		body := fmt.Sprintf("cwd: %s\nargv: %s\nenv: %s\nstarted: %s\n",
-			spec.Cwd, strings.Join(spec.Argv, " "),
-			strings.Join(spec.Env, " "), time.Now().UTC().Format(time.RFC3339))
-		_ = os.WriteFile(cmdPath, []byte(body), 0o644)
-	}
+	body := fmt.Sprintf("cwd: %s\nargv: %s\nenv: %s\nstarted: %s\n",
+		spec.Cwd, strings.Join(spec.Argv, " "),
+		strings.Join(spec.Env, " "), time.Now().UTC().Format(time.RFC3339))
+	_ = os.WriteFile(CmdFile(spec.Worktree, string(spec.Service)), []byte(body), 0o644)
 
 	cmd := exec.Command(spec.Argv[0], spec.Argv[1:]...)
 	cmd.Dir = spec.Cwd

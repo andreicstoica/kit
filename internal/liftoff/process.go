@@ -40,18 +40,18 @@ func ensureDir(p string) (string, error) {
 }
 
 // PIDFile returns the service's pid-file path. Does NOT create directories.
-func PIDFile(worktree, service string) (string, error) {
-	return filepath.Join(RunDirPath(worktree), service+".pid"), nil
+func PIDFile(worktree, service string) string {
+	return filepath.Join(RunDirPath(worktree), service+".pid")
 }
 
 // LogFile returns the service's log-file path. Does NOT create directories.
-func LogFile(worktree, service string) (string, error) {
-	return filepath.Join(RunDirPath(worktree), service+".log"), nil
+func LogFile(worktree, service string) string {
+	return filepath.Join(RunDirPath(worktree), service+".log")
 }
 
 // CmdFile returns the service's cmd-record path. Does NOT create directories.
-func CmdFile(worktree, service string) (string, error) {
-	return filepath.Join(RunDirPath(worktree), service+".cmd"), nil
+func CmdFile(worktree, service string) string {
+	return filepath.Join(RunDirPath(worktree), service+".cmd")
 }
 
 // WritePID writes pid to the pid file. Creates the run dir if missing.
@@ -59,19 +59,13 @@ func WritePID(worktree, service string, pid int) error {
 	if _, err := RunDir(worktree); err != nil {
 		return err
 	}
-	path, err := PIDFile(worktree, service)
-	if err != nil {
-		return err
-	}
+	path := PIDFile(worktree, service)
 	return os.WriteFile(path, []byte(strconv.Itoa(pid)+"\n"), 0o644)
 }
 
 // ReadPID returns the PID from the file, or 0 if absent or stale.
 func ReadPID(worktree, service string) int {
-	path, err := PIDFile(worktree, service)
-	if err != nil {
-		return 0
-	}
+	path := PIDFile(worktree, service)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0
@@ -86,10 +80,7 @@ func ReadPID(worktree, service string) int {
 // ReadStarted returns the launch time kit recorded in the service's .cmd file
 // (the "started:" line), or (zero, false) if absent/unparseable.
 func ReadStarted(worktree, service string) (time.Time, bool) {
-	path, err := CmdFile(worktree, service)
-	if err != nil {
-		return time.Time{}, false
-	}
+	path := CmdFile(worktree, service)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return time.Time{}, false
@@ -165,10 +156,7 @@ func atoiField(s string) int {
 
 // RemovePID deletes the pid file. Idempotent.
 func RemovePID(worktree, service string) error {
-	path, err := PIDFile(worktree, service)
-	if err != nil {
-		return err
-	}
+	path := PIDFile(worktree, service)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

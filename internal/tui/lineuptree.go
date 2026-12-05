@@ -16,25 +16,24 @@ import (
 // wtNode is one worktree row in the tree. Children are populated from the
 // graphite parent relationships when `gt` is available.
 type wtNode struct {
-	name         string
-	slot         int
-	running      int
-	total        int
-	dirty        bool
-	missing      bool
-	ahead        int
-	behind       int
-	legacy       bool
-	emoji        string
-	sortKey      int64
-	services     []serviceRow
-	branch       string
-	gtParent     string               // graphite-tracked parent branch name, "" if untracked
-	needsRestack bool                 // parent has moved forward; branch should `gt restack`
-	gtStack      []liftoff.StackEntry // full stack (trunk → ... → self), empty if untracked
-	hasOwnDB     bool                 // dedicated postgres DB (liftoff_<name>)
-	symlinked    bool                 // frontend/app/node_modules is a symlink to master
-	children     []*wtNode
+	name      string
+	slot      int
+	running   int
+	total     int
+	dirty     bool
+	missing   bool
+	ahead     int
+	behind    int
+	legacy    bool
+	emoji     string
+	sortKey   int64
+	services  []serviceRow
+	branch    string
+	gtParent  string               // graphite-tracked parent branch name, "" if untracked
+	gtStack   []liftoff.StackEntry // full stack (trunk → ... → self), empty if untracked
+	hasOwnDB  bool                 // dedicated postgres DB (liftoff_<name>)
+	symlinked bool                 // frontend/app/node_modules is a symlink to master
+	children  []*wtNode
 }
 
 // RenderLineupTree prints worktrees as a tree.
@@ -148,9 +147,6 @@ func renderLineupTree(layout liftoff.Layout, parked bool) (string, error) {
 			if hasGt {
 				n.gtStack = layout.GtStackOf(in.w.Path)
 				n.gtParent = liftoff.ParentOfStack(n.gtStack)
-				if n.gtParent != "" {
-					n.needsRestack = layout.NeedsRestack(in.w.Path, n.gtParent)
-				}
 			}
 			if name != "master" {
 				appNodeModules := filepath.Join(in.w.Path, "frontend", "app", "node_modules")

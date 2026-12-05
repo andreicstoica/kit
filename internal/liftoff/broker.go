@@ -258,10 +258,7 @@ func rabbitmqctlErr(op string, out []byte, err error) error {
 // RecordedBroker returns the CELERY_BROKER_URL kit passed to the service's
 // last launch, from its .cmd record, or "" if kit did not set one.
 func RecordedBroker(worktree string, svc Service) string {
-	path, err := CmdFile(worktree, string(svc))
-	if err != nil {
-		return ""
-	}
+	path := CmdFile(worktree, string(svc))
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return ""
