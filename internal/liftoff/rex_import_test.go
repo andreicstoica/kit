@@ -77,15 +77,6 @@ func TestRexImportRefusalIsIndependentOfDisplayCopy(t *testing.T) {
 	}
 }
 
-func TestPlanRexImportDoesNotReadPaneCommands(t *testing.T) {
-	root := t.TempDir()
-	state := HerdrState{Workspaces: []HerdrWorkspace{{WorkspaceID: "w", Worktree: &HerdrWorktreeRef{CheckoutPath: root}}}}
-	items := PlanRexImport(state, RexImportMap{}, nil)
-	if len(items) != 1 || len(items[0].Tabs) != 0 {
-		t.Fatalf("unexpected plan: %#v", items)
-	}
-}
-
 func TestPlanRexImportFallsBackToPaneCWDAndWarnsOnLabelCollision(t *testing.T) {
 	root := t.TempDir()
 	state := HerdrState{

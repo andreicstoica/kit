@@ -1,27 +1,34 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/andreicstoica/kit/internal/liftoff"
 )
 
-func TestPlayModelRendersAtFixedWindowSize(t *testing.T) {
+func TestPlayModelFitsWindowSize(t *testing.T) {
 	layout := liftoff.Layout{Root: t.TempDir(), Master: t.TempDir()}
 	m, err := NewPlayModel(layout, PlayConfig{Name: "master"})
 	if err != nil {
-		t.Skip("needs master repo")
+		t.Fatalf("NewPlayModel: %v", err)
 	}
-	p := tea.NewProgram(m, tea.WithWindowSize(80, 24), tea.WithInput(nil), tea.WithOutput(nil))
-	if p == nil {
-		t.Fatal("nil program")
-	}
-	// The model should handle a WindowSizeMsg at 80x24 without panic and
-	// still render content.
-	updated, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	view := updated.(tea.Model).(interface{ View() tea.View }).View()
-	if view.Content == "" {
-		t.Fatal("empty view at 80x24")
+	for _, size := range []struct{ w, h int }{{80, 24}} {
+		updated, _ := m.Update(tea.WindowSizeMsg{Width: size.w, Height: size.h})
+		content := updated.(interface{ View() tea.View }).View().Content
+		if content == "" {
+			t.Fatalf("empty view at %dx%d", size.w, size.h)
+		}
+		lines := strings.Split(content, "\n")
+		if len(lines) > size.h {
+			t.Errorf("%dx%d: view has %d lines", size.w, size.h, len(lines))
+		}
+		for i, line := range lines {
+			if w := lipgloss.Width(line); w > size.w {
+				t.Errorf("%dx%d: line %d is %d columns: %q", size.w, size.h, i, w, line)
+			}
+		}
 	}
 }

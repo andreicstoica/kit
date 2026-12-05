@@ -166,19 +166,21 @@ func TestState_AllocateSlot_PortsFreeBumps(t *testing.T) {
 func TestState_TouchLastUsed(t *testing.T) {
 	setStateDir(t)
 	s, _ := LoadConfig()
-	_, _ = s.AllocateSlot("a", nil)
-	old := s.Worktrees["a"].LastUsed
-	time.Sleep(20 * time.Millisecond)
+	old := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	s.Worktrees["a"] = WorktreeMeta{Slot: 1, LastUsed: old}
 	s.TouchLastUsed("a")
-	if !s.Worktrees["a"].LastUsed.After(old) {
-		t.Errorf("LastUsed not advanced: %v vs %v", s.Worktrees["a"].LastUsed, old)
+	if got := s.Worktrees["a"]; !got.LastUsed.After(old) || got.Slot != 1 {
+		t.Errorf("after touch = %+v, want same slot and LastUsed after %v", got, old)
 	}
 }
 
 func TestState_TouchLastUsed_Missing(t *testing.T) {
 	setStateDir(t)
 	s, _ := LoadConfig()
-	s.TouchLastUsed("nope") // should not panic
+	s.TouchLastUsed("nope")
+	if _, ok := s.Worktrees["nope"]; ok {
+		t.Error("touching an unknown worktree created a record")
+	}
 }
 
 func TestConfig_Schema2_NewFieldsRoundTrip(t *testing.T) {

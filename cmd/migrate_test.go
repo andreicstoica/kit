@@ -103,16 +103,22 @@ echo "unexpected fake rex invocation: $*" >&2; exit 2
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("KIT_STATE_DIR", stateDir)
 	t.Setenv("HERDR_SESSION", "test")
-	oldApply := rexMigrateApply
-	oldDryRun, oldWorkspace := rexMigrateDryRun, rexMigrateWorkspace
-	defer func() { rexMigrateApply = oldApply; rexMigrateDryRun = oldDryRun; rexMigrateWorkspace = oldWorkspace }()
-	cmd := migrateRexCmd
 	var output strings.Builder
-	cmd.SetOut(&output)
-	rexMigrateApply = false
-	rexMigrateDryRun = true
-	rexMigrateWorkspace = "herdr-w1"
-	if err := cmd.RunE(cmd, nil); err != nil {
+	// Run through the real command tree so flag parsing and the root
+	// pre-run hook are part of what the test covers. Every run states all
+	// flags, because cobra keeps flag values between Execute calls.
+	run := func(args ...string) error {
+		output.Reset()
+		rootCmd.SetArgs(append([]string{"migrate", "rex", "--workspace", "herdr-w1"}, args...))
+		rootCmd.SetOut(&output)
+		return rootCmd.Execute()
+	}
+	t.Cleanup(func() {
+		rootCmd.SetArgs(nil)
+		rootCmd.SetOut(nil)
+		rexMigrateApply, rexMigrateDryRun, rexMigrateWorkspace = false, false, ""
+	})
+	if err := run("--apply=false", "--dry-run=true"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(output.String(), "DRY RUN") || strings.Contains(output.String(), "APPLY —") {
@@ -125,21 +131,17 @@ echo "unexpected fake rex invocation: $*" >&2; exit 2
 		t.Fatal("dry-run wrote import/config state")
 	}
 
-	rexMigrateApply = true
-	rexMigrateDryRun = false
-	output.Reset()
-	if err := cmd.RunE(cmd, nil); err == nil || !strings.Contains(err.Error(), "simulated interrupted import") {
+	if err := run("--apply=true", "--dry-run=false"); err == nil || !strings.Contains(err.Error(), "simulated interrupted import") {
 		t.Fatalf("expected simulated partial failure, got %v", err)
 	}
 	firstMap, err := os.ReadFile(filepath.Join(stateDir, "rex-import.json"))
 	if err != nil || !strings.Contains(string(firstMap), "herdr-t1") || !strings.Contains(string(firstMap), "herdr-p1") || !strings.Contains(string(firstMap), "herdr-p2") || strings.Contains(string(firstMap), "herdr-t2") {
 		t.Fatalf("unexpected partial mapping: %s %v", firstMap, err)
 	}
-	if err := cmd.RunE(cmd, nil); err != nil {
+	if err := run("--apply=true", "--dry-run=false"); err != nil {
 		t.Fatal(err)
 	}
-	output.Reset()
-	if err := cmd.RunE(cmd, nil); err != nil {
+	if err := run("--apply=true", "--dry-run=false"); err != nil {
 		t.Fatal(err)
 	}
 	count, err := os.ReadFile(filepath.Join(dir, "new-count"))

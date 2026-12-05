@@ -223,8 +223,10 @@ func TestStopService_EscalatesToSIGKILL(t *testing.T) {
 	setRunDir(t)
 	shortStopTimeouts(t)
 	wt := uniqueWorktree(t)
-	pid := startTree(t, `trap "" TERM; while :; do sleep 0.05; done`, serviceTag(wt, SvcCelery))
-	time.Sleep(100 * time.Millisecond)
+	ready := filepath.Join(t.TempDir(), "ready")
+	pid := startTree(t, `trap "" TERM; : > "$READY"; while :; do sleep 0.05; done`,
+		serviceTag(wt, SvcCelery), "READY="+ready)
+	waitForFile(t, ready)
 	if err := WritePID(wt, string(SvcCelery), pid); err != nil {
 		t.Fatal(err)
 	}
@@ -258,5 +260,20 @@ func TestStopService_LeavesOtherServicesAlone(t *testing.T) {
 	}
 	if len(livePIDs([]int{target})) > 0 {
 		t.Errorf("tagged target %d survived", target)
+	}
+}
+
+// waitForFile blocks until a child reports readiness by creating path.
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("child never created %s", path)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
