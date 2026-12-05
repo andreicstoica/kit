@@ -1,6 +1,8 @@
 package liftoff
 
 import (
+	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -155,5 +157,32 @@ func TestConcurrentStartKeepsOneServicePID(t *testing.T) {
 	}
 	if got := ReadPID(name, string(SvcApp)); got != pids[0] {
 		t.Fatalf("recorded pid=%d, starts=%v", got, pids)
+	}
+}
+
+func TestAliveServicesIncludesMCP(t *testing.T) {
+	setRunDir(t)
+	slot := 0
+	for s := 99; s > 0; s-- {
+		if PortsBindable(s) {
+			slot = s
+			break
+		}
+	}
+	if slot == 0 {
+		t.Skip("no free port slot on this host")
+	}
+	ports := PortsForSlot(slot)
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", ports.MCP))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	alive := AliveServices("mcp-only", ports)
+	if len(alive) != 1 || alive[0] != SvcMCP {
+		t.Fatalf("AliveServices = %v, want [mcp]", alive)
+	}
+	if running, _ := RunningCount("mcp-only", ports); running != 0 {
+		t.Fatalf("RunningCount is the display count and leaves MCP out; got %d", running)
 	}
 }

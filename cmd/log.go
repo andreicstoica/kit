@@ -90,15 +90,14 @@ func ensurePlaying(name string) error {
 		return nil
 	}
 	cfg, err := liftoff.LoadConfig()
-	if err != nil || cfg == nil {
-		return fmt.Errorf("no kit config yet — run `kit play %s` first", name)
+	if err != nil {
+		return err
 	}
 	slot, err := cfg.SlotFor(name)
 	if err != nil {
 		return err
 	}
-	alive, _ := liftoff.RunningCount(name, liftoff.PortsForSlot(slot))
-	if alive == 0 {
+	if len(liftoff.AliveServices(name, liftoff.PortsForSlot(slot))) == 0 {
 		return fmt.Errorf("nothing playing for %s — run `kit play %s` first", name, name)
 	}
 	return nil

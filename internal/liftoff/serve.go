@@ -80,6 +80,19 @@ func serviceUp(name string, svc Service, ports Ports) bool {
 	return IsServiceAlive(name, svc, ports)
 }
 
+// AliveServices lists every managed service that is up, including opt-in
+// services such as MCP that DisplayServices leaves out. Use it for decisions
+// about running processes; use RunningCount for display.
+func AliveServices(name string, ports Ports) []Service {
+	var alive []Service
+	for _, svc := range AllServices {
+		if serviceUp(name, svc, ports) {
+			alive = append(alive, svc)
+		}
+	}
+	return alive
+}
+
 // RunningCount returns (alive, total) over DisplayServices.
 func RunningCount(name string, ports Ports) (int, int) {
 	alive := 0

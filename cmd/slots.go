@@ -64,8 +64,8 @@ var slotsRenumberCmd = &cobra.Command{
 				continue
 			}
 			ports := liftoff.PortsForSlot(meta.Slot)
-			if running, _ := liftoff.RunningCount(name, ports); running > 0 {
-				return fmt.Errorf("%s has %d running service(s) — run `kit pause --all` first", name, running)
+			if running := liftoff.AliveServices(name, ports); len(running) > 0 {
+				return fmt.Errorf("%s has %d running service(s) — run `kit pause --all` first", name, len(running))
 			}
 		}
 

@@ -144,14 +144,12 @@ func restartTargets(name string, ports liftoff.Ports, only []liftoff.Service) []
 			want[s] = true
 		}
 	} else {
-		for _, s := range liftoff.DisplayServices {
-			if liftoff.IsServiceAlive(name, s, ports) {
-				want[s] = true
-			}
+		for _, s := range liftoff.AliveServices(name, ports) {
+			want[s] = true
 		}
 	}
-	if want[liftoff.SvcCelery] {
-		want[liftoff.SvcBeat] = true
+	if want[liftoff.SvcCelery] || want[liftoff.SvcBeat] {
+		want[liftoff.SvcCelery], want[liftoff.SvcBeat] = true, true
 	}
 	var out []liftoff.Service
 	for _, s := range liftoff.AllServices {
