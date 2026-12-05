@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"strings"
+
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -116,4 +118,39 @@ func RestyleHelp(h help.Model) help.Model {
 	h.Styles.FullDesc = h.Styles.FullDesc.Foreground(colorMuted)
 	h.Styles.Ellipsis = h.Styles.Ellipsis.Foreground(colorDim)
 	return h
+}
+
+// Hints is the footer for one screen state: exactly the keys that state
+// handles, with wording for that state. Flows build one per stage instead of
+// showing the shared KeyMap next to a hand-written help line.
+type Hints []key.Binding
+
+// ShortHelp and FullHelp let a Hints value stand in for help.KeyMap.
+func (h Hints) ShortHelp() []key.Binding  { return h }
+func (h Hints) FullHelp() [][]key.Binding { return [][]key.Binding{h} }
+
+// hint builds a display-only binding.
+func hint(keys, desc string) key.Binding {
+	return key.NewBinding(key.WithKeys(keys), key.WithHelp(keys, desc))
+}
+
+// confirmHints is the footer for a yes/no prompt.
+func confirmHints(yes, no string) Hints {
+	return Hints{hint("enter/y", yes), hint("n", no), hint("esc", "cancel")}
+}
+
+// exitHints is the footer for a finished run.
+func exitHints() Hints { return Hints{hint("enter", "exit")} }
+
+// renderHints draws hints in the help model's styles, wrapping between items
+// so no row is wider than width (width <= 0 means unknown, no wrapping).
+func renderHints(h help.Model, hints Hints, width int) string {
+	if len(hints) == 0 {
+		return ""
+	}
+	items := make([]string, 0, len(hints))
+	for _, b := range hints {
+		items = append(items, h.Styles.ShortKey.Render(b.Help().Key)+" "+h.Styles.ShortDesc.Render(b.Help().Desc))
+	}
+	return wrapItems(strings.Join(items, " · "), width)
 }

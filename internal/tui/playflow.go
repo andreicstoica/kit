@@ -110,7 +110,6 @@ type playModel struct {
 	spinner   spinner.Model
 	stopwatch stopwatch.Model
 	help      help.Model
-	keys      KeyMap
 
 	width, height int
 
@@ -180,7 +179,6 @@ func NewPlayModel(layout liftoff.Layout, cfg PlayConfig) (tea.Model, error) {
 	m.spinner = sp
 	m.stopwatch = stopwatch.New(stopwatch.WithInterval(time.Second))
 	m.help = NewHelp()
-	m.keys = DefaultKeymap
 
 	if name != "" {
 		path, err := layout.ResolveWorktreePath(name)
@@ -690,7 +688,7 @@ func (m *playModel) View() tea.View {
 	case playStageAborted:
 		return NewAltViewWithStatus(StyleWarn.Render("cancelled.\n"), idleStatus("kit play", "cancelled"))
 	}
-	footer := "\n" + m.help.View(m.keys)
+	footer := "\n" + renderHints(m.help, m.hints(), m.width)
 	status := blockedStatus("kit play", m.chosen.name)
 	switch m.stage {
 	case playStagePreparing, playStageAdopting, playStageRun:
@@ -705,17 +703,38 @@ func (m *playModel) View() tea.View {
 	return NewAltViewWithStatus(body+footer, status)
 }
 
+// hints lists the keys the current stage handles.
+func (m *playModel) hints() Hints {
+	switch m.stage {
+	case playStageToggle:
+		return Hints{hint("↑/↓", "move"), hint("space", "choose"), hint("enter", "start"), hint("backspace", "back"), hint("esc", "cancel")}
+	case playStageAdoptPrompt:
+		return confirmHints("set up and continue", "cancel")
+	case playStageCeleryPrompt:
+		return confirmHints("move workers here", "skip workers")
+	case playStagePreparing, playStageAdopting, playStageRun:
+		return Hints{hint("ctrl+c", "quit")}
+	case playStageDone:
+		return exitHints()
+	}
+	return nil // the picker draws its own help
+}
+
 func (m *playModel) viewToggle() string {
 	var b strings.Builder
 	b.WriteString(StyleTitle.Render("kit play — "+m.chosen.name) + "\n\n")
 	ports := liftoff.PortsForSlot(m.chosen.slot)
 	if m.chosen.slot > 0 || liftoff.IsMaster(m.chosen.name) {
-		b.WriteString(StyleDim.Render(fmt.Sprintf("local slot %d · website %d · admin %d · API %d · admin API %d\n", m.chosen.slot,
-			ports.App, ports.Admin, ports.API, ports.AdminBE)))
+		b.WriteString(StyleDim.Render(wrapItems(fmt.Sprintf("local slot %d · website %d · admin %d · API %d · admin API %d", m.chosen.slot,
+			ports.App, ports.Admin, ports.API, ports.AdminBE), m.width)) + "\n")
 	} else {
 		b.WriteString(StyleDim.Render("kit will reserve local ports when you continue\n"))
 	}
 	b.WriteString("\n")
+	labelW := 0
+	for _, svc := range m.toggleSvcs {
+		labelW = max(labelW, lipgloss.Width(svc.Label()))
+	}
 	for i, svc := range m.toggleSvcs {
 		cursor := "  "
 		if i == m.toggleCursor {
@@ -725,19 +744,17 @@ func (m *playModel) viewToggle() string {
 		if m.toggleOn[svc] {
 			box = StyleOK.Render("[x]")
 		}
-		label := svc.Label()
-		if svc == liftoff.SvcMCP {
-			label += StyleDim.Render(" (opt-in)")
-		}
 		// Show whether the service is currently running so the user can tell
 		// "kit will (re)start these" apart from "these are already alive".
 		state := StyleDim.Render("○ stopped")
 		if m.running[svc] {
 			state = StyleOK.Render("● running")
 		}
-		b.WriteString(cursor + box + " " + padRight(label, 12) + "  " + state + "\n")
+		if svc == liftoff.SvcMCP {
+			state += StyleDim.Render(" (opt-in)")
+		}
+		b.WriteString(cursor + box + " " + padRight(svc.Label(), labelW) + "  " + state + "\n")
 	}
-	b.WriteString("\n" + StyleHelp.Render("space/tab: choose services · enter: start · backspace: back · esc: cancel"))
 	return b.String()
 }
 
@@ -752,7 +769,6 @@ func (m *playModel) viewAdopt() string {
 	if m.adoptPath != "" {
 		b.WriteString(StyleDim.Render("  Workspace folder: "+m.adoptPath) + "\n")
 	}
-	b.WriteString("\n" + confirmHelp("Set up and continue", "Cancel"))
 	return b.String()
 }
 
@@ -765,7 +781,6 @@ func (m *playModel) viewCelery() string {
 		b.WriteString(StyleDim.Render("Your other services already started; only the workers were held back.") + "\n")
 	}
 	b.WriteString("\n")
-	b.WriteString(confirmHelp("Move workers here", "Skip workers this time"))
 	return b.String()
 }
 
@@ -853,7 +868,6 @@ func (m *playModel) viewDone() string {
 		runDir, _ := liftoff.RunDir(m.chosen.name)
 		b.WriteString("\n" + StyleDim.Render("logs: "+runDir) + "\n")
 	}
-	b.WriteString("\n" + StyleHelp.Render("press enter to exit"))
 	return b.String()
 }
 

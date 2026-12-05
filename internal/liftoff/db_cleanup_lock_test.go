@@ -166,10 +166,11 @@ rm -f "$DB_CREATE_BARRIER/exists" "$DB_IDENTITY_DIR/$2"
 					t.Fatal(err)
 				}
 			}
+			washPlan := scanned(t, l, WashPlan{Name: "feature", Branch: "feature", WorktreePath: path, DropDB: true})
 			cleanupDone := make(chan error, 1)
 			go func() {
 				if cleanup == "wash" {
-					cleanupDone <- l.RunWashBlocking(WashPlan{Name: "feature", Branch: "feature", WorktreePath: path, DropDB: true})
+					cleanupDone <- l.RunWashBlocking(washPlan)
 				} else {
 					cleanupDone <- l.ReconcileOrphan(OrphanCandidate{Name: "feature", Path: path}, nil)
 				}

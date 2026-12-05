@@ -83,7 +83,12 @@ var restartCmd = &cobra.Command{
 						return
 					}
 					if port := liftoff.ServicePort(svc, ports); port > 0 && liftoff.PortListening(port) {
-						_ = liftoff.KillListenersOnPort(port)
+						if err := liftoff.KillServiceListeners(name, svc, port); err != nil {
+							mu.Lock()
+							fmt.Println(tui.StyleErr.Render("  ✗ " + err.Error()))
+							stuck = append(stuck, svc.Label())
+							mu.Unlock()
+						}
 					}
 				}()
 			}

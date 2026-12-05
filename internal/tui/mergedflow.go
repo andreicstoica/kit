@@ -33,7 +33,6 @@ type mergedModel struct {
 	results    map[string]string // name -> status string
 	spinner    spinner.Model
 	help       help.Model
-	keys       KeyMap
 	failed     bool
 	failureErr error
 
@@ -70,7 +69,6 @@ func newMergedModel(layout liftoff.Layout) (tea.Model, error) {
 		results:    map[string]string{},
 		spinner:    sp,
 		help:       NewHelp(),
-		keys:       DefaultKeymap,
 	}, nil
 }
 
@@ -234,8 +232,26 @@ func (m *mergedModel) View() tea.View {
 		status = workingStatus("kit wash", "merged")
 	} else if m.stage == mergedStageDone {
 		status = doneStatus("kit wash", "merged")
+		if m.failed {
+			status = errorStatus("kit wash", "merged")
+		}
 	}
-	return NewAltViewWithStatus(body+"\n"+m.help.View(m.keys), status)
+	return NewAltViewWithStatus(body+"\n"+renderHints(m.help, m.hints(), m.width), status)
+}
+
+// hints lists the keys the current stage handles.
+func (m *mergedModel) hints() Hints {
+	switch m.stage {
+	case mergedStageSelect:
+		return Hints{hint("↑/↓", "move"), hint("space", "choose"), hint("a", "all"), hint("n", "none"), hint("enter", "continue"), hint("esc", "cancel")}
+	case mergedStageConfirm:
+		return Hints{hint("enter/y", "delete selected"), hint("n/esc", "cancel"), hint("backspace", "back")}
+	case mergedStageRun:
+		return Hints{hint("ctrl+c", "quit")}
+	case mergedStageDone:
+		return exitHints()
+	}
+	return nil
 }
 
 func (m *mergedModel) viewSelect() string {
@@ -266,7 +282,6 @@ func (m *mergedModel) viewSelect() string {
 		}
 		b.WriteString(line + "\n")
 	}
-	b.WriteString("\n" + StyleHelp.Render("space: choose · a: all · n: none · enter: continue · esc: cancel"))
 	return b.String()
 }
 
@@ -292,8 +307,6 @@ func (m *mergedModel) viewConfirm() string {
 	if dirtyCount > 0 {
 		b.WriteString(StyleWarn.Render(fmt.Sprintf("⚠ %d of them have uncommitted changes that will be permanently lost.", dirtyCount)) + "\n")
 	}
-	b.WriteString("\n")
-	b.WriteString(confirmHelp("Delete selected", "Cancel") + StyleHelp.Render(" · backspace: back"))
 	return b.String()
 }
 
@@ -311,7 +324,6 @@ func (m *mergedModel) viewDone() string {
 		}
 		b.WriteString(fmt.Sprintf("  %s  %s — %s\n", marker, name, status))
 	}
-	b.WriteString("\n" + StyleHelp.Render("press enter to exit"))
 	return b.String()
 }
 

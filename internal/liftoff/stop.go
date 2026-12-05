@@ -343,3 +343,43 @@ func livePIDs(pids []int) []int {
 	}
 	return live
 }
+
+// KillServiceListeners group-kills the processes listening on port that carry
+// this service's tag. It is the fallback when the recorded pid is stale but
+// the port is still bound, e.g. a uvicorn --reload worker that re-exec'd out
+// from under the recorded pid; such workers inherit the tag. A listener
+// without the tag was not started by kit for this service, so it is left
+// running and reported. Without a readable process environment, nothing can
+// be proven and nothing is killed.
+func KillServiceListeners(worktree string, svc Service, port int) error {
+	out, err := exec.Command("lsof", "-nP", "-ti", fmt.Sprintf("tcp:%d", port), "-sTCP:LISTEN").Output()
+	if err != nil {
+		return nil // lsof exits non-zero when nothing matches
+	}
+	pids := parseLsofPIDs(string(out))
+	if len(pids) == 0 {
+		return nil
+	}
+	tag := serviceTag(worktree, svc)
+	envOut, err := exec.Command("ps", "-E", "-ww", "-axo", "pid=,command=").Output()
+	if err != nil {
+		return fmt.Errorf("port %d is still in use and kit cannot read process environments to check who owns it: %w", port, err)
+	}
+	owned := parseTaggedMulti(string(envOut), []string{tag})[tag]
+	var foreign []string
+	var firstErr error
+	for _, pid := range pids {
+		if !owned[pid] {
+			foreign = append(foreign, strconv.Itoa(pid))
+			continue
+		}
+		if e := KillGroup(pid); e != nil && firstErr == nil {
+			firstErr = e
+		}
+	}
+	if len(foreign) > 0 {
+		return fmt.Errorf("port %d is held by pid %s, which kit did not start for %s/%s; stop it by hand",
+			port, strings.Join(foreign, ", "), worktree, svc)
+	}
+	return firstErr
+}

@@ -259,9 +259,7 @@ func (l Layout) RunPause(p PausePlan) <-chan PlayUpdate {
 				start := time.Now()
 				err := snap.Stop(p.Worktree, svc)
 				if err == nil && port > 0 && PortListening(port) {
-					// Recorded pid was stale (or absent) but the port is still
-					// bound — kill whatever is actually listening.
-					_ = KillListenersOnPort(port)
+					err = KillServiceListeners(p.Worktree, svc, port)
 				}
 				elapsed := time.Since(start)
 				if err != nil {

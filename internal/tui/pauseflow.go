@@ -38,7 +38,6 @@ type pauseModel struct {
 
 	spinner       spinner.Model
 	help          help.Model
-	keys          KeyMap
 	width, height int
 
 	preselectedName string
@@ -67,7 +66,6 @@ func NewPauseModel(layout liftoff.Layout, cfg PauseConfig) (tea.Model, error) {
 	sp.Style = lipgloss.NewStyle().Foreground(colorAccent)
 	m.spinner = sp
 	m.help = NewHelp()
-	m.keys = DefaultKeymap
 
 	if name != "" {
 		path, err := layout.ResolveWorktreePath(name)
@@ -305,7 +303,20 @@ func (m *pauseModel) View() tea.View {
 			status = doneStatus("kit pause", m.chosen.name)
 		}
 	}
-	return NewAltViewWithStatus(body+"\n"+m.help.View(m.keys), status)
+	return NewAltViewWithStatus(body+"\n"+renderHints(m.help, m.hints(), m.width), status)
+}
+
+// hints lists the keys the current stage handles.
+func (m *pauseModel) hints() Hints {
+	switch m.stage {
+	case pauseStageConfirm:
+		return Hints{hint("enter/y", "stop selected"), hint("n/esc", "cancel"), hint("backspace", "back")}
+	case pauseStageRun:
+		return Hints{hint("ctrl+c", "quit")}
+	case pauseStageDone:
+		return exitHints()
+	}
+	return nil // the picker draws its own help
 }
 
 func (m *pauseModel) viewConfirm() string {
@@ -315,7 +326,6 @@ func (m *pauseModel) viewConfirm() string {
 	for _, s := range m.running {
 		b.WriteString("  " + StyleWarn.Render(Glyph("running")) + "  " + s.Label() + "\n")
 	}
-	b.WriteString("\n" + confirmHelp("Stop selected", "Cancel") + StyleHelp.Render(" · backspace: back"))
 	return b.String()
 }
 
@@ -344,9 +354,9 @@ func (m *pauseModel) viewRun() string {
 
 func (m *pauseModel) viewDone() string {
 	if m.failed {
-		return StyleErr.Render("✗ kit pause had failures") + "\n" + StyleHelp.Render("press enter to exit")
+		return StyleErr.Render("✗ kit pause had failures") + "\n"
 	}
-	return StyleOK.Render("✓ "+m.chosen.name+" paused.") + "\n\n" + StyleHelp.Render("press enter to exit")
+	return StyleOK.Render("✓ "+m.chosen.name+" paused.") + "\n"
 }
 
 // RunPauseTUI is the cobra entry point.
@@ -394,7 +404,9 @@ func PauseAll(layout liftoff.Layout) error {
 			fmt.Printf("  stopping %s/%s (pid %d)\n", name, svc.Label(), liftoff.StatusOf(name, svc, ports).PID)
 			_ = liftoff.StopService(name, svc)
 			if port := liftoff.ServicePort(svc, ports); port > 0 && liftoff.PortListening(port) {
-				_ = liftoff.KillListenersOnPort(port)
+				if err := liftoff.KillServiceListeners(name, svc, port); err != nil {
+					fmt.Println(StyleErr.Render("  ✗ " + err.Error()))
+				}
 			}
 			count++
 		}

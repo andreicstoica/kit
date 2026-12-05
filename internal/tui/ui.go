@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"strings"
+
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
@@ -154,4 +156,27 @@ func KitHuhTheme() huh.Theme {
 		t.Blurred.Next = t.Focused.Next
 		return t
 	})
+}
+
+// wrapItems re-flows a " · "-separated line so no row is wider than width,
+// breaking only between items. width <= 0 means no size is known yet.
+func wrapItems(line string, width int) string {
+	const sep = " · "
+	if width <= 0 || lipgloss.Width(line) <= width {
+		return line
+	}
+	var rows []string
+	row := ""
+	for _, item := range strings.Split(line, sep) {
+		switch {
+		case row == "":
+			row = item
+		case lipgloss.Width(row+sep+item) <= width:
+			row += sep + item
+		default:
+			rows = append(rows, row)
+			row = item
+		}
+	}
+	return strings.Join(append(rows, row), "\n")
 }

@@ -180,7 +180,3 @@ func isConfirmYes(k tea.KeyPressMsg) bool {
 func isConfirmNo(k tea.KeyPressMsg) bool {
 	return strings.EqualFold(k.String(), "n")
 }
-
-func confirmHelp(yesLabel, noLabel string) string {
-	return StyleHelp.Render("enter/y: " + yesLabel + " · n: " + noLabel + " · esc: cancel")
-}
