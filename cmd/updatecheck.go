@@ -48,7 +48,7 @@ func updateCheckPath() string {
 // blocks meaningfully (tight network timeout) and never fails the command —
 // the hint goes to stderr so stdout stays clean for scripts.
 func maybeNudgeUpdate(cmd *cobra.Command) {
-	if commandsThatSkipUpdateNudge[cmd.Name()] {
+	if skipsUpdateNudge(cmd) {
 		return
 	}
 	// Only nag humans — keep piped/scripted/coding-tool output clean.
@@ -83,54 +83,117 @@ func maybeNudgeUpdate(cmd *cobra.Command) {
 	}
 }
 
-// semverNewer reports whether tag a is a strictly higher version than b.
-// Handles any number of dotted numeric components (v0.1.6, v0.1.6.1, …) by
-// comparing field-by-field, zero-padding the shorter one. Returns false when
-// either side can't be parsed — better to stay silent than nag on a version
-// string we don't understand.
-func semverNewer(a, b string) bool {
-	pa, oka := parseSemver(a)
-	pb, okb := parseSemver(b)
-	if !oka || !okb {
-		return false
-	}
-	n := len(pa)
-	if len(pb) > n {
-		n = len(pb)
-	}
-	for i := 0; i < n; i++ {
-		va, vb := 0, 0
-		if i < len(pa) {
-			va = pa[i]
-		}
-		if i < len(pb) {
-			vb = pb[i]
-		}
-		if va != vb {
-			return va > vb
+// skipsUpdateNudge checks the command and its parents, so subcommands such as
+// `kit slots renumber` stay quiet too.
+func skipsUpdateNudge(cmd *cobra.Command) bool {
+	for c := cmd; c != nil; c = c.Parent() {
+		if commandsThatSkipUpdateNudge[c.Name()] {
+			return true
 		}
 	}
 	return false
 }
 
-func parseSemver(v string) ([]int, bool) {
-	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
-	if i := strings.IndexAny(v, "-+"); i >= 0 {
-		v = v[:i]
+// semverNewer reports whether tag a is a strictly higher version than b.
+// It is false when either side does not parse, so an unknown version string
+// never produces an update hint.
+func semverNewer(a, b string) bool {
+	c, ok := compareVersions(a, b)
+	return ok && c > 0
+}
+
+// compareVersions orders two release tags by semver precedence: dotted
+// numeric fields compared field by field (zero-padded, so v0.1.6.1 is above
+// v0.1.6), then a release above its own prereleases (v0.3.9 > v0.3.9-rc.1).
+// Build metadata after "+" is ignored. ok is false when either side does not
+// parse.
+func compareVersions(a, b string) (cmp int, ok bool) {
+	pa, oka := parseSemver(a)
+	pb, okb := parseSemver(b)
+	if !oka || !okb {
+		return 0, false
 	}
+	for i := 0; i < max(len(pa.fields), len(pb.fields)); i++ {
+		va, vb := 0, 0
+		if i < len(pa.fields) {
+			va = pa.fields[i]
+		}
+		if i < len(pb.fields) {
+			vb = pb.fields[i]
+		}
+		if va != vb {
+			return sign(va - vb), true
+		}
+	}
+	switch {
+	case pa.pre == "" && pb.pre == "":
+		return 0, true
+	case pa.pre == "":
+		return 1, true
+	case pb.pre == "":
+		return -1, true
+	}
+	return comparePrerelease(pa.pre, pb.pre), true
+}
+
+type semver struct {
+	fields []int
+	pre    string
+}
+
+func parseSemver(v string) (semver, bool) {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	v, _, _ = strings.Cut(v, "+")
+	v, pre, _ := strings.Cut(v, "-")
 	if v == "" {
-		return nil, false
+		return semver{}, false
 	}
 	parts := strings.Split(v, ".")
-	out := make([]int, len(parts))
+	out := semver{fields: make([]int, len(parts)), pre: pre}
 	for i, p := range parts {
 		n, err := strconv.Atoi(p)
 		if err != nil {
-			return nil, false
+			return semver{}, false
 		}
-		out[i] = n
+		out.fields[i] = n
 	}
 	return out, true
+}
+
+// comparePrerelease applies semver rule 11: identifiers compared left to
+// right, numeric ones numerically and below alphanumeric ones, and a shorter
+// list below a longer one it prefixes (rc.2 < rc.10, rc < rc.1).
+func comparePrerelease(a, b string) int {
+	ia, ib := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < min(len(ia), len(ib)); i++ {
+		na, errA := strconv.Atoi(ia[i])
+		nb, errB := strconv.Atoi(ib[i])
+		switch {
+		case errA == nil && errB == nil:
+			if na != nb {
+				return sign(na - nb)
+			}
+		case errA == nil:
+			return -1
+		case errB == nil:
+			return 1
+		default:
+			if c := strings.Compare(ia[i], ib[i]); c != 0 {
+				return c
+			}
+		}
+	}
+	return sign(len(ia) - len(ib))
+}
+
+func sign(n int) int {
+	switch {
+	case n > 0:
+		return 1
+	case n < 0:
+		return -1
+	}
+	return 0
 }
 
 func readUpdateCache() updateCheckCache {

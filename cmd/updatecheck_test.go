@@ -25,6 +25,11 @@ func TestSemverNewer(t *testing.T) {
 		{"v0.1.6.2", "v0.1.6.1", true},
 		{"", "v0.1.6", false}, // empty cache → no nag
 		{"garbage", "v0.1.6", false},
+		{"v0.3.9", "v0.3.9-rc.1", true},       // release above its prerelease
+		{"v0.3.9-rc.1", "v0.3.9", false},      // prerelease is not an update
+		{"v0.3.9-rc.10", "v0.3.9-rc.2", true}, // numeric prerelease fields
+		{"v0.4.0-rc.1", "v0.3.9", true},       // higher base wins over prerelease
+		{"v0.3.9+build.5", "v0.3.9", false},   // build metadata ignored
 	}
 	for _, c := range cases {
 		if got := semverNewer(c.a, c.b); got != c.want {
@@ -73,4 +78,39 @@ func runTestGit(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+func TestHighestTagIgnoresGitPrereleaseOrder(t *testing.T) {
+	// git ls-remote --sort=-v:refname lists v0.9.1-rc.1 before v0.9.1.
+	out := "aaa\trefs/tags/v0.9.1-rc.1\n" +
+		"bbb\trefs/tags/v0.9.1\n" +
+		"ccc\trefs/tags/v0.10.0-rc.1\n" +
+		"ddd\trefs/tags/v0.9.0\n" +
+		"eee\trefs/tags/vnext\n"
+	if got := highestTag(out); got != "v0.10.0-rc.1" {
+		t.Fatalf("highestTag = %q, want v0.10.0-rc.1", got)
+	}
+	out = "aaa\trefs/tags/v0.9.1-rc.1\nbbb\trefs/tags/v0.9.1\n"
+	if got := highestTag(out); got != "v0.9.1" {
+		t.Fatalf("highestTag = %q, want v0.9.1", got)
+	}
+}
+
+func TestUpdateNudgeSkipsSubcommandsOfQuietCommands(t *testing.T) {
+	for _, args := range [][]string{{"slots", "renumber"}, {"rex", "current"}, {"update"}} {
+		c, _, err := rootCmd.Find(args)
+		if err != nil {
+			t.Fatalf("find %v: %v", args, err)
+		}
+		if !skipsUpdateNudge(c) {
+			t.Errorf("kit %v would print the update hint", args)
+		}
+	}
+	c, _, err := rootCmd.Find([]string{"play"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if skipsUpdateNudge(c) {
+		t.Error("kit play should allow the update hint")
+	}
 }

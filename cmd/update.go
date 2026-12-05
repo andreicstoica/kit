@@ -39,9 +39,14 @@ var updateCmd = &cobra.Command{
 
 		fmt.Printf("current: %s\nlatest:  %s\n", cur, latest)
 		// Treat a -dirty / git-describe build (e.g. v0.1.4-3-gabc) as its base
-		// tag so we don't "update" to the version we're already on.
-		if baseVersion(cur) == latest {
-			fmt.Println(tui.StyleOK.Render("✓ already up to date"))
+		// tag so we don't "update" to the version we're already on. A build
+		// that does not parse (dev) may always update.
+		if c, ok := compareVersions(latest, baseVersion(cur)); ok && c <= 0 {
+			if c == 0 {
+				fmt.Println(tui.StyleOK.Render("✓ already up to date"))
+			} else {
+				fmt.Println(tui.StyleOK.Render("✓ this build is newer than the latest release; nothing to update"))
+			}
 			return nil
 		}
 		if updateCheckOnly {
@@ -187,15 +192,33 @@ func latestRemoteTag() (string, error) {
 // background update nudge can cap how long it waits on the network.
 func latestRemoteTagCtx(ctx context.Context) (string, error) {
 	out, err := exec.CommandContext(ctx, "git", "ls-remote", "--tags", "--refs",
-		"--sort=-v:refname", kitRepoURL, "v*").Output()
+		kitRepoURL, "v*").Output()
 	if err != nil {
 		return "", err
 	}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		_, ref, ok := strings.Cut(line, "refs/tags/")
-		if ok && ref != "" {
-			return strings.TrimSpace(ref), nil
-		}
+	if tag := highestTag(string(out)); tag != "" {
+		return tag, nil
 	}
 	return "", fmt.Errorf("no tags found at %s", kitRepoURL)
+}
+
+// highestTag picks the highest version tag from `git ls-remote --tags` output.
+// git's own version sort ranks v0.3.9-rc.1 above v0.3.9, so the order is
+// decided by compareVersions instead. Tags that do not parse are skipped.
+func highestTag(lsRemote string) string {
+	var best string
+	for _, line := range strings.Split(lsRemote, "\n") {
+		_, ref, ok := strings.Cut(line, "refs/tags/")
+		ref = strings.TrimSpace(ref)
+		if !ok || ref == "" {
+			continue
+		}
+		if _, valid := parseSemver(ref); !valid {
+			continue
+		}
+		if best == "" || semverNewer(ref, best) {
+			best = ref
+		}
+	}
+	return best
 }
