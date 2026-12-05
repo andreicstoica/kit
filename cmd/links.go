@@ -10,6 +10,7 @@ import (
 	"github.com/andreicstoica/kit/internal/liftoff"
 	"github.com/andreicstoica/kit/internal/tui"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 var linksCmd = &cobra.Command{
@@ -107,7 +108,7 @@ func runLinks(cmd *cobra.Command, args []string) error {
 		}).
 		Headers("SERVICE", "URL", "STATE")
 
-	clickable := isTerminal(os.Stdout)
+	clickable := term.IsTerminal(int(os.Stdout.Fd()))
 	for _, r := range rows {
 		state := "stopped"
 		if r.live {

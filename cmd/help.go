@@ -44,7 +44,7 @@ func helpRequested() bool {
 // newMarkdownRenderer builds one glamour renderer to reuse across the tree,
 // or nil when output isn't a terminal (help is then printed as raw markdown).
 func newMarkdownRenderer() *glamour.TermRenderer {
-	if !isTerminal(os.Stdout) {
+	if !term.IsTerminal(int(os.Stdout.Fd())) {
 		return nil
 	}
 	wrap := termWidth() - 4
@@ -90,12 +90,4 @@ func termWidth() int {
 		return 80
 	}
 	return w
-}
-
-func isTerminal(f *os.File) bool {
-	fi, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return (fi.Mode() & os.ModeCharDevice) != 0
 }

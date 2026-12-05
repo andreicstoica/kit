@@ -387,7 +387,7 @@ func (m *logModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // tagStyles colors each service's log lines. Keys are the on-disk
-// filename stems; display names come from tagDisplay.
+// filename stems; display names come from liftoff.Service.Label.
 var tagStyles = map[string]lipgloss.Style{
 	"app":      lipgloss.NewStyle().Foreground(ColorAccent).Bold(true),
 	"admin":    lipgloss.NewStyle().Foreground(ColorWarn).Bold(true),
@@ -398,25 +398,11 @@ var tagStyles = map[string]lipgloss.Style{
 	"mcp":      lipgloss.NewStyle().Foreground(ColorMuted).Bold(true),
 }
 
-// tagDisplay maps filename stems to user-facing service names.
-var tagDisplay = map[string]string{
-	"app":      "app frontend",
-	"admin":    "admin frontend",
-	"api":      "app backend",
-	"admin_be": "admin backend",
-	"celery":   "celery worker",
-	"beat":     "celery beat",
-	"mcp":      "mcp",
-}
-
 var defaultTagStyle = lipgloss.NewStyle().Foreground(ColorMuted).Bold(true)
 
 // stylizeLine prefixes a colored, padded service tag to the log line.
 func stylizeLine(tag, line string) string {
-	display := tagDisplay[tag]
-	if display == "" {
-		display = tag
-	}
+	display := liftoff.Service(tag).Label()
 	style, ok := tagStyles[tag]
 	if !ok {
 		style = defaultTagStyle
@@ -481,10 +467,7 @@ func (m *logModel) viewTagPanel() string {
 		if m.tagOn[t] {
 			box = StyleOK.Render("[x]")
 		}
-		display := tagDisplay[t]
-		if display == "" {
-			display = t
-		}
+		display := liftoff.Service(t).Label()
 		b.WriteString(cursor + box + " " + display + "\n")
 	}
 	b.WriteString(StyleDim.Render("space toggle · a all · n none · enter/t/esc close"))

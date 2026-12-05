@@ -7,6 +7,7 @@ import (
 	"github.com/andreicstoica/kit/internal/liftoff"
 	"github.com/andreicstoica/kit/internal/tui"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 // commandsThatBypassFirstRun never trigger the "you haven't run setup"
@@ -37,7 +38,7 @@ func MaybeOfferSetup(cmd *cobra.Command, args []string) error {
 			return nil
 		}
 	}
-	if !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return nil
 	}
 	if setupConfigExists() {
