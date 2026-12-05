@@ -26,14 +26,11 @@ Run `kit` for the interactive menu. Use `kit lineup` to see your worktrees, or `
 
 ## Reference
 
-- [Installation and requirements](docs/reference.md#requirements)
-- [Agent kickoff and headless worktree creation](docs/reference.md#agent-kickoff)
-- [Workspace providers](docs/reference.md#workspace-providers) and [Rex setup](docs/rex.md)
-- [Commands](docs/reference.md#subcommands), [configuration](docs/reference.md#configuration), and [idle auto-pause](docs/reference.md#idle-auto-pause)
+`kit --help` lists every command, and `kit <command> --help` explains one. `kit doctor` checks your requirements. `kit agent` prints the agent kickoff guide.
 
 ## Development
 
-Run `make test` and `make vet` to check the build. Run `make demo` with VHS installed to record the animation gallery.
+Run `make test` and `make vet` to check the build. `make test-race` runs the race detector. `make test-live` runs the opt-in Twig and Rex live tests, which create and remove disposable Rex sessions. Run `make demo` with VHS installed to record the animation gallery.
 
 ## License
 

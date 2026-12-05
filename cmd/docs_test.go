@@ -36,7 +36,7 @@ func docFiles(t *testing.T) []string {
 	t.Helper()
 	root := repoRoot(t)
 	var files []string
-	for _, pattern := range []string{"*.md", "docs/*.md", "cmd/skills/*/SKILL.md"} {
+	for _, pattern := range []string{"*.md", "cmd/skills/*/SKILL.md"} {
 		matches, err := filepath.Glob(filepath.Join(root, pattern))
 		if err != nil {
 			t.Fatal(err)
