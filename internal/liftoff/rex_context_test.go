@@ -16,7 +16,12 @@ func TestRexWorkspaceUsesSavedIdentityNotLabelsOrCwd(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveRexImportMap(RexImportMap{Checkouts: map[string]string{"secondary-session": filepath.Join(root, "actual-checkout")}}); err != nil {
+	// The importer keys checkouts by Herdr workspace ID and maps that ID to
+	// the Rex session in Workspaces (rex_import_apply.go).
+	if err := SaveRexImportMap(RexImportMap{
+		Workspaces: map[string]string{"herdr-ws": "secondary-session"},
+		Checkouts:  map[string]string{"herdr-ws": filepath.Join(root, "actual-checkout")},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	for session, want := range map[string]string{"master-session": "master", "primary-session": "actual-checkout", "secondary-session": "actual-checkout"} {
@@ -25,7 +30,7 @@ func TestRexWorkspaceUsesSavedIdentityNotLabelsOrCwd(t *testing.T) {
 			t.Fatalf("session %s = %q, %v; want %s", session, name, err, want)
 		}
 	}
-	for _, session := range []string{"", "actual-checkout", "unmapped-session"} {
+	for _, session := range []string{"", "actual-checkout", "unmapped-session", "herdr-ws"} {
 		if _, err := RexWorkspaceName(session); err == nil {
 			t.Fatalf("accepted unowned session %q", session)
 		}

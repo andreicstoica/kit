@@ -29,8 +29,7 @@ func RexWorkspaceName(sessionID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	checkout := imports.Checkouts[sessionID]
-	if checkout != "" {
+	if checkout := importedCheckout(imports, sessionID); checkout != "" {
 		layout := DefaultLayout()
 		if pathKey(checkout) == pathKey(layout.Master) {
 			return "master", nil
@@ -49,4 +48,23 @@ func RexWorkspaceName(sessionID string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("Rex session %s is not mapped to one Kit workspace; use Rex's sidebar or Cmd+K to select one", sessionID)
+}
+
+// importedCheckout finds the checkout the Herdr importer recorded for a Rex
+// session. The import map keys checkouts by Herdr workspace ID, so the Rex
+// session is first mapped back through Workspaces. Two different checkouts
+// for one session resolve to none.
+func importedCheckout(imports RexImportMap, sessionID string) string {
+	var checkout string
+	for herdrID, rexID := range imports.Workspaces {
+		path := imports.Checkouts[herdrID]
+		if rexID != sessionID || path == "" {
+			continue
+		}
+		if checkout != "" && pathKey(checkout) != pathKey(path) {
+			return ""
+		}
+		checkout = path
+	}
+	return checkout
 }
