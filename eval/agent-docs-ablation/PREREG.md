@@ -65,3 +65,11 @@ in the same commit. The report flags human-reader value before any push.
 
 From each stream-json transcript, list every docs/ file the agent read,
 grepped, or listed, and any path outside the run tree.
+
+## Amendment before scored runs
+
+The discarded pilot found a T2 probe bug: the probe sent cobra's
+`cmd.OutOrStdout()` to `io.Discard`, so a correct, idiomatic implementation
+failed 3 of 5 tests. The probe now captures both os.Stdout and cobra output.
+Rechecked: fails on base, passes on the reference and on the pilot. No other
+change.

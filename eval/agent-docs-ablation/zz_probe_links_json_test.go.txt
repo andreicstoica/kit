@@ -39,12 +39,15 @@ func probeRunLinks(t *testing.T, args ...string) (string, error) {
 	done := make(chan []byte)
 	go func() { b, _ := io.ReadAll(r); done <- b }()
 	rootCmd.SetArgs(append([]string{"links"}, args...))
-	rootCmd.SetOut(io.Discard)
+	var cobraOut bytes.Buffer
+	rootCmd.SetOut(&cobraOut)
 	rootCmd.SetErr(io.Discard)
 	runErr := rootCmd.Execute()
 	_ = w.Close()
 	os.Stdout = old
-	return string(<-done), runErr
+	rootCmd.SetOut(nil)
+	rootCmd.SetErr(nil)
+	return string(<-done) + cobraOut.String(), runErr
 }
 
 func probeLinksEnv(t *testing.T) {
