@@ -151,7 +151,6 @@ type designModel struct {
 	stopwatch       stopwatch.Model
 	progressPercent int
 	anim            Animation
-	keys            KeyMap
 	help            help.Model
 	updates         <-chan liftoff.StepUpdate
 	stepTitles      []string
@@ -358,7 +357,6 @@ func (m *designModel) View() tea.View {
 				left.WriteString("Database:   " + liftoff.DBName(m.answers.name) + "\n")
 			}
 		}
-		left.WriteString("\n" + StyleHelp.Render("press enter to continue"))
 	}
 
 	// The orb is pinned to the right edge, never inline after the widest step
@@ -379,7 +377,11 @@ func (m *designModel) View() tea.View {
 	default:
 		body = lipgloss.JoinHorizontal(lipgloss.Top, fixedColumn(left.String(), m.width-orbW), orbView)
 	}
-	footer := "\n" + m.help.View(m.keys)
+	hints := Hints{hint("ctrl+c", "quit")}
+	if m.done {
+		hints = Hints{hint("enter", "continue")}
+	}
+	footer := "\n" + renderHints(m.help, hints, m.width)
 	status := workingStatus("kit design", m.answers.name)
 	if m.done {
 		if m.failed {
@@ -508,7 +510,6 @@ func RunDesignTUI(layout liftoff.Layout, prefillName, checkoutBackend string) er
 		spinner:         sp,
 		stopwatch:       sw,
 		anim:            NewAnimation(),
-		keys:            DefaultKeymap,
 		help:            NewHelp(),
 	}
 

@@ -15,11 +15,14 @@ func TestPlayModelFitsWindowSize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPlayModel: %v", err)
 	}
-	for _, size := range []struct{ w, h int }{{80, 24}, {50, 15}} {
+	for _, size := range []struct{ w, h int }{{80, 24}, {50, 15}, {40, 15}} {
 		updated, _ := m.Update(tea.WindowSizeMsg{Width: size.w, Height: size.h})
 		content := updated.(interface{ View() tea.View }).View().Content
 		if content == "" {
 			t.Fatalf("empty view at %dx%d", size.w, size.h)
+		}
+		if n := strings.Count(content, "cancel"); n != 1 || strings.Contains(content, "q/ctrl+c") {
+			t.Errorf("%dx%d: want one footer naming cancel once, got %d and generic keys:\n%s", size.w, size.h, n, content)
 		}
 		lines := strings.Split(content, "\n")
 		if len(lines) > size.h {

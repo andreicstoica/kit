@@ -26,7 +26,6 @@ func mkDesignModel(width int) *designModel {
 		worktree:      "/Users/acs/liftoff/user-prof-intro-preferences",
 		spinner:       spinner.New(),
 		anim:          NewAnimation(),
-		keys:          DefaultKeymap,
 		help:          NewHelp(),
 		stepTitles:    titles,
 		stepStatuses:  st,

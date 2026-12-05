@@ -94,7 +94,6 @@ type washModel struct {
 
 	spinner      spinner.Model
 	help         help.Model
-	keys         KeyMap
 	updates      <-chan liftoff.StepUpdate
 	stepTitles   []string
 	stepStatuses []liftoff.StepStatus
@@ -228,7 +227,6 @@ func NewWashModelFor(layout liftoff.Layout, preselected string) (tea.Model, erro
 		removeGtab: true,
 		spinner:    sp,
 		help:       NewHelp(),
-		keys:       DefaultKeymap,
 	}
 	if preselectedItem != nil {
 		m.selected = *preselectedItem
@@ -441,7 +439,23 @@ func (m *washModel) View() tea.View {
 			status = doneStatus("kit wash", m.selected.name)
 		}
 	}
-	return NewAltViewWithStatus(body+"\n"+m.help.View(m.keys), status)
+	return NewAltViewWithStatus(body+"\n"+renderHints(m.help, m.hints(), m.width), status)
+}
+
+// hints lists the keys the current stage handles.
+func (m *washModel) hints() Hints {
+	switch m.stage {
+	case washStageConfirm:
+		if m.confirmArmed {
+			return Hints{hint("enter", "delete permanently"), hint("esc", "cancel")}
+		}
+		return Hints{hint("↑/↓", "move"), hint("space", "choose"), hint("enter", "wash workspace"), hint("backspace", "back"), hint("esc", "cancel")}
+	case washStageRunning:
+		return Hints{hint("ctrl+c", "quit")}
+	case washStageDone:
+		return exitHints()
+	}
+	return nil // the picker draws its own help
 }
 
 // visibleToggles returns the toggle ids ("db", "gtab") that should
@@ -511,9 +525,7 @@ func (m *washModel) viewConfirm() string {
 	}
 	b.WriteString("\n")
 	if m.confirmArmed {
-		b.WriteString(StyleWarn.Render("Press Enter again to permanently delete this workspace · esc to cancel"))
-	} else {
-		b.WriteString(StyleHelp.Render("space: choose cleanup options · enter: wash workspace · backspace: back · esc: cancel"))
+		b.WriteString(StyleWarn.Render("Press Enter again to permanently delete this workspace.") + "\n")
 	}
 	return b.String()
 }
@@ -545,12 +557,10 @@ func (m *washModel) viewRunning() string {
 
 func (m *washModel) viewDone() string {
 	if m.failed {
-		return StyleErr.Render("✗ kit wash failed: "+m.failureErr.Error()) + "\n\n" +
-			StyleHelp.Render("press enter to exit")
+		return StyleErr.Render("✗ kit wash failed: "+m.failureErr.Error()) + "\n"
 	}
 	var b strings.Builder
 	b.WriteString(StyleOK.Render("✓ "+m.selected.name+" washed.") + "\n")
-	b.WriteString("\n" + StyleHelp.Render("press enter to exit"))
 	return b.String()
 }
 

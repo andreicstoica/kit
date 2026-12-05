@@ -110,7 +110,6 @@ type playModel struct {
 	spinner   spinner.Model
 	stopwatch stopwatch.Model
 	help      help.Model
-	keys      KeyMap
 
 	width, height int
 
@@ -180,7 +179,6 @@ func NewPlayModel(layout liftoff.Layout, cfg PlayConfig) (tea.Model, error) {
 	m.spinner = sp
 	m.stopwatch = stopwatch.New(stopwatch.WithInterval(time.Second))
 	m.help = NewHelp()
-	m.keys = DefaultKeymap
 
 	if name != "" {
 		path, err := layout.ResolveWorktreePath(name)
@@ -690,7 +688,7 @@ func (m *playModel) View() tea.View {
 	case playStageAborted:
 		return NewAltViewWithStatus(StyleWarn.Render("cancelled.\n"), idleStatus("kit play", "cancelled"))
 	}
-	footer := "\n" + m.help.View(m.keys)
+	footer := "\n" + renderHints(m.help, m.hints(), m.width)
 	status := blockedStatus("kit play", m.chosen.name)
 	switch m.stage {
 	case playStagePreparing, playStageAdopting, playStageRun:
@@ -703,6 +701,23 @@ func (m *playModel) View() tea.View {
 		}
 	}
 	return NewAltViewWithStatus(body+footer, status)
+}
+
+// hints lists the keys the current stage handles.
+func (m *playModel) hints() Hints {
+	switch m.stage {
+	case playStageToggle:
+		return Hints{hint("↑/↓", "move"), hint("space", "choose"), hint("enter", "start"), hint("backspace", "back"), hint("esc", "cancel")}
+	case playStageAdoptPrompt:
+		return confirmHints("set up and continue", "cancel")
+	case playStageCeleryPrompt:
+		return confirmHints("move workers here", "skip workers")
+	case playStagePreparing, playStageAdopting, playStageRun:
+		return Hints{hint("ctrl+c", "quit")}
+	case playStageDone:
+		return exitHints()
+	}
+	return nil // the picker draws its own help
 }
 
 func (m *playModel) viewToggle() string {
@@ -740,7 +755,6 @@ func (m *playModel) viewToggle() string {
 		}
 		b.WriteString(cursor + box + " " + padRight(svc.Label(), labelW) + "  " + state + "\n")
 	}
-	b.WriteString("\n" + StyleHelp.Render(wrapItems("space/tab: choose services · enter: start · backspace: back · esc: cancel", m.width)))
 	return b.String()
 }
 
@@ -755,7 +769,6 @@ func (m *playModel) viewAdopt() string {
 	if m.adoptPath != "" {
 		b.WriteString(StyleDim.Render("  Workspace folder: "+m.adoptPath) + "\n")
 	}
-	b.WriteString("\n" + confirmHelp("Set up and continue", "Cancel"))
 	return b.String()
 }
 
@@ -768,7 +781,6 @@ func (m *playModel) viewCelery() string {
 		b.WriteString(StyleDim.Render("Your other services already started; only the workers were held back.") + "\n")
 	}
 	b.WriteString("\n")
-	b.WriteString(confirmHelp("Move workers here", "Skip workers this time"))
 	return b.String()
 }
 
@@ -856,7 +868,6 @@ func (m *playModel) viewDone() string {
 		runDir, _ := liftoff.RunDir(m.chosen.name)
 		b.WriteString("\n" + StyleDim.Render("logs: "+runDir) + "\n")
 	}
-	b.WriteString("\n" + StyleHelp.Render("press enter to exit"))
 	return b.String()
 }
 
