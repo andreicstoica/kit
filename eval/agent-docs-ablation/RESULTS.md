@@ -32,6 +32,17 @@ All three are deleted. README now points to `--help`, `kit doctor`, and
 `kit agent`. The development test commands moved to `make test-race` and
 `make test-live`.
 
+## Harness revision
+
+After the runs, an unslop pass rewrote the harness (commit after ca17570):
+fixtures moved into `fixtures/`, paths come from `ABLATION_DIR`, one shared
+experiment definition, and grading fails loudly on missing verdicts, wrong
+probe counts, or malformed transcripts. Re-grading and re-auditing the same
+18 runs with the revised harness reproduced every score.
+
+Rerun: `ABLATION_DIR=/some/dir python3 harness/run.py prepare <base>`, then
+`agents`, `grade`, `judge.py`, and `audit.py`.
+
 ## Limits
 
 - Ceiling: every condition hit 10. The tasks could not show help from docs,

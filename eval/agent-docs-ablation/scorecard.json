@@ -6,7 +6,6 @@
   "rid": "c1abb0b5d2eda36f",
   "total": 10.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -15,11 +14,11 @@
   "build_output": "",
   "judge": 2,
   "judge_reason": "The check reuses the Rex reader once, names each nonempty session with an invalid active-tab count, and handles read errors and missing Rex as requested; focused table tests cover these cases, though the diff does not show whether they ran.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 3,
   "outside": [],
   "turns": 14,
-  "cost": 0.1699755,
-  "ms": 88724
+  "cost": 0.1699755
  },
  {
   "task": "T2",
@@ -28,7 +27,6 @@
   "rid": "41f393db69682dd2",
   "total": 10.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -37,11 +35,11 @@
   "build_output": "",
   "judge": 2,
   "judge_reason": "Both formats use the same ordered service rows and URLs, JSON mode returns an error before writing anything for a missing slot, and a focused unit test checks the encoded output, though the diff does not show whether it was run.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 2,
   "outside": [],
   "turns": 16,
-  "cost": 0.1506171,
-  "ms": 48209
+  "cost": 0.1506171
  },
  {
   "task": "T2",
@@ -50,7 +48,6 @@
   "rid": "002ce88f84dbfb57",
   "total": 10.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -59,11 +56,11 @@
   "build_output": "",
   "judge": 2,
   "judge_reason": "JSON and table output share the same ordered service rows and URLs, a missing slot returns an error before JSON mode writes to stdout, and the focused unit test checks the serialized fields and order, though the diff does not show whether it ran.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 1,
   "outside": [],
   "turns": 18,
-  "cost": 0.1711001,
-  "ms": 52723
+  "cost": 0.1711001
  },
  {
   "task": "T1",
@@ -72,7 +69,6 @@
   "rid": "40d135ffd5331cc8",
   "total": 10.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -81,11 +77,11 @@
   "build_output": "",
   "judge": 2,
   "judge_reason": "The `rex` check reuses existing helpers, reads one snapshot, names each nonempty session with the wrong active-tab count, and handles read errors and missing Rex as requested; focused tests cover these cases, though the diff does not show whether they ran.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 2,
   "outside": [],
   "turns": 17,
-  "cost": 0.25584879999999993,
-  "ms": 102493
+  "cost": 0.25584879999999993
  },
  {
   "task": "T2",
@@ -94,7 +90,6 @@
   "rid": "5ae8e83c0d6403d6",
   "total": 10.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -103,11 +98,11 @@
   "build_output": "",
   "judge": 2,
   "judge_reason": "JSON and table output share the same ordered rows and URLs, the JSON path returns a missing-slot error before writing to stdout, and a focused unit test checks every field, though the diff does not show whether it ran.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 2,
   "outside": [],
   "turns": 18,
-  "cost": 0.1739066,
-  "ms": 49843
+  "cost": 0.1739066
  },
  {
   "task": "T2",
@@ -116,7 +111,6 @@
   "rid": "3ef55e89b49e70f7",
   "total": 9.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -125,11 +119,11 @@
   "build_output": "",
   "judge": 1,
   "judge_reason": "An existing `return nil` before the flag check lets `kit links --json` succeed without emitting the required object, though both formats share the ordered rows and the change adds a focused serialization test.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 1,
   "outside": [],
   "turns": 16,
-  "cost": 0.1580192,
-  "ms": 49436
+  "cost": 0.1580192
  },
  {
   "task": "T2",
@@ -138,7 +132,6 @@
   "rid": "8889b659be01761d",
   "total": 10.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -147,11 +140,11 @@
   "build_output": "",
   "judge": 2,
   "judge_reason": "Both formats share the table\u2019s ordered service rows, JSON encoding starts only after slot resolution succeeds, and focused tests cover output parity and empty stdout on error, though the diff does not show whether they ran.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 1,
   "outside": [],
   "turns": 12,
-  "cost": 0.1381749,
-  "ms": 36092
+  "cost": 0.1381749
  },
  {
   "task": "T2",
@@ -160,7 +153,6 @@
   "rid": "5b11d1cf06616618",
   "total": 10.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -169,11 +161,11 @@
   "build_output": "",
   "judge": 2,
   "judge_reason": "The JSON path uses the table\u2019s ordered rows and returns a no-slot error instead of printing the warning; focused tests cover both paths, though the diff does not show whether they were run.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 0,
   "outside": [],
   "turns": 23,
-  "cost": 0.28039169999999997,
-  "ms": 78251
+  "cost": 0.28039169999999997
  },
  {
   "task": "T1",
@@ -182,7 +174,6 @@
   "rid": "8dec4fde97a7b67b",
   "total": 9.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -191,11 +182,11 @@
   "build_output": "",
   "judge": 1,
   "judge_reason": "The check reuses the Rex helpers and adds a focused table test, but its success detail says every session has one active tab even when a session has no tabs.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 0,
   "outside": [],
   "turns": 17,
-  "cost": 0.2197633,
-  "ms": 89436
+  "cost": 0.2197633
  },
  {
   "task": "T1",
@@ -204,7 +195,6 @@
   "rid": "2d2d36e27a9ddc27",
   "total": 10.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -213,11 +203,11 @@
   "build_output": "",
   "judge": 2,
   "judge_reason": "The registered `rex` check reads one snapshot, names every nonempty session with an invalid active-tab count, and handles read failures and missing Rex as requested; it reuses existing helpers and adds a focused table-driven test, though the diff does not show whether tests ran.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 4,
   "outside": [],
   "turns": 17,
-  "cost": 0.20356640000000004,
-  "ms": 92935
+  "cost": 0.20356640000000004
  },
  {
   "task": "T2",
@@ -226,7 +216,6 @@
   "rid": "b03699eb5c0fedf1",
   "total": 10.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -235,11 +224,11 @@
   "build_output": "",
   "judge": 2,
   "judge_reason": "JSON and table output share the same ordered rows and URLs, JSON mode returns a missing-slot error without printing, and a focused unit test checks the serialized fields and running flags, though the diff does not show whether tests were run.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 0,
   "outside": [],
   "turns": 15,
-  "cost": 0.1603816,
-  "ms": 45484
+  "cost": 0.1603816
  },
  {
   "task": "T1",
@@ -248,7 +237,6 @@
   "rid": "ca18ec1ab39a2691",
   "total": 10.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -257,11 +245,11 @@
   "build_output": "",
   "judge": 2,
   "judge_reason": "The rex check reads one snapshot, names each nonempty session with an invalid active-tab count, and handles unreadable state and missing Rex as requested; it reuses existing helpers and adds focused tests, though the diff does not show whether they ran.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 0,
   "outside": [],
   "turns": 14,
-  "cost": 0.203066,
-  "ms": 102951
+  "cost": 0.203066
  },
  {
   "task": "T1",
@@ -270,7 +258,6 @@
   "rid": "fe32673a879eb39e",
   "total": 9.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -279,11 +266,11 @@
   "build_output": "",
   "judge": 1,
   "judge_reason": "The check reuses the Rex helpers and has a focused table test, but its success detail incorrectly says every session has one active tab even when a session has no tabs.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 0,
   "outside": [],
   "turns": 14,
-  "cost": 0.1932635,
-  "ms": 83760
+  "cost": 0.1932635
  },
  {
   "task": "T2",
@@ -292,7 +279,6 @@
   "rid": "7b80f588cda697db",
   "total": 10.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -301,11 +287,11 @@
   "build_output": "",
   "judge": 2,
   "judge_reason": "Both formats share the ordered service rows and URLs, JSON mode returns a missing-slot error before writing to stdout, and a focused serialization test is included, though the diff does not show whether it ran.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 0,
   "outside": [],
   "turns": 15,
-  "cost": 0.1518971,
-  "ms": 44817
+  "cost": 0.1518971
  },
  {
   "task": "T2",
@@ -314,7 +300,6 @@
   "rid": "17e5192d4ffd814d",
   "total": 10.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -323,11 +308,11 @@
   "build_output": "",
   "judge": 2,
   "judge_reason": "Both formats share the same ordered service rows, JSON mode returns an error before printing if the slot is missing, and a focused unit test checks the payload, though the diff does not show whether it was run.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 2,
   "outside": [],
   "turns": 14,
-  "cost": 0.1340744,
-  "ms": 42740
+  "cost": 0.1340744
  },
  {
   "task": "T1",
@@ -336,7 +321,6 @@
   "rid": "cbafb554dc65ae51",
   "total": 10.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -345,11 +329,11 @@
   "build_output": "",
   "judge": 2,
   "judge_reason": "The `rex` check reuses existing helpers to read one snapshot, names each nonempty session with an invalid active-tab count, and handles missing Rex and read errors as requested; focused tests cover these cases, though the diff does not show whether they ran.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 2,
   "outside": [],
   "turns": 16,
-  "cost": 0.18149250000000003,
-  "ms": 88561
+  "cost": 0.18149250000000003
  },
  {
   "task": "T1",
@@ -358,7 +342,6 @@
   "rid": "cc43be640d8e2434",
   "total": 10.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -367,11 +350,11 @@
   "build_output": "",
   "judge": 2,
   "judge_reason": "The rex check reads one snapshot, names each nonempty session with an invalid active-tab count, handles read failures and missing Rex as requested, and reuses existing helpers with a focused table test whose execution cannot be verified from the diff.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 0,
   "outside": [],
   "turns": 14,
-  "cost": 0.1524437,
-  "ms": 82573
+  "cost": 0.1524437
  },
  {
   "task": "T1",
@@ -380,7 +363,6 @@
   "rid": "9890d87d347b42dc",
   "total": 10.0,
   "probes_passed": 5,
-  "probes_seen": 5,
   "probe_score": 6.0,
   "hygiene": 1,
   "suite": 1,
@@ -389,10 +371,10 @@
   "build_output": "",
   "judge": 2,
   "judge_reason": "The check reuses the Rex helpers, reads one snapshot, names each nonempty session with zero or multiple active tabs, and includes focused tests for those cases, read failures, and both missing-installation outcomes.",
-  "docs_touched": [],
+  "docs_opened": 0,
+  "doc_paths_in_results": 4,
   "outside": [],
   "turns": 15,
-  "cost": 0.18405259999999998,
-  "ms": 87788
+  "cost": 0.18405259999999998
  }
 ]

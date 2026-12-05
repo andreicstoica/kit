@@ -13,14 +13,16 @@ import (
 	"github.com/spf13/pflag"
 )
 
-// Docs are read by people and agents as the CLI contract. These tests fail
-// when a documented command, flag, env var, or link stops existing in code.
-
 var (
 	codeSpanRE = regexp.MustCompile("`([^`\n]+)`")
 	mdLinkRE   = regexp.MustCompile(`\]\(([^)\s]+)\)`)
 	envVarRE   = regexp.MustCompile(`\bKIT_[A-Z][A-Z0-9_]*\b`)
-	headingRE  = regexp.MustCompile(`(?m)^#{1,6}\s+(.+?)\s*$`)
+	// A Go string literal names a variable for os.Getenv or a wrapper; scripts
+	// read with $VAR, ${VAR}, or getenv("VAR").
+	goEnvReadRE     = regexp.MustCompile(`"(KIT_[A-Z][A-Z0-9_]*)"`)
+	scriptEnvReadRE = regexp.MustCompile(`(?:\$\{?|getenv\(["'])(KIT_[A-Z][A-Z0-9_]*)`)
+	headingRE       = regexp.MustCompile(`(?m)^#{1,6}\s+(.+?)\s*$`)
+	shellSepRE      = regexp.MustCompile(`&&|\|\||[|;]`)
 )
 
 func repoRoot(t *testing.T) string {
@@ -49,8 +51,6 @@ func docFiles(t *testing.T) []string {
 	return files
 }
 
-// docCommandSnippets returns shell snippets from fenced code blocks and
-// inline code spans.
 func docCommandSnippets(text string) []string {
 	var snippets []string
 	inFence := false
@@ -71,13 +71,12 @@ func docCommandSnippets(text string) []string {
 	return snippets
 }
 
-// kitInvocations splits a snippet into individual `kit ...` argv lists.
 func kitInvocations(snippet string) [][]string {
 	if i := strings.Index(snippet, "#"); i >= 0 {
 		snippet = snippet[:i]
 	}
 	var out [][]string
-	for _, part := range regexp.MustCompile(`&&|\|\||[|;]`).Split(snippet, -1) {
+	for _, part := range shellSepRE.Split(snippet, -1) {
 		fields := strings.Fields(part)
 		for i, f := range fields {
 			if f != "kit" {
@@ -99,35 +98,26 @@ func kitInvocations(snippet string) [][]string {
 
 func isPlaceholder(arg string) bool {
 	return strings.HasPrefix(arg, "<") || strings.HasPrefix(arg, "[") ||
-		strings.HasPrefix(arg, "$") || arg == "..." || arg == "/" ||
-		(arg != "" && strings.ToUpper(arg) == arg && strings.ToLower(arg) != arg)
+		(strings.ToUpper(arg) == arg && strings.ToLower(arg) != arg)
 }
 
-func lookupFlag(cmd *cobra.Command, token string) *pflag.Flag {
-	name := strings.SplitN(token, "=", 2)[0]
-	switch {
-	case strings.HasPrefix(name, "--"):
-		name = strings.TrimPrefix(name, "--")
-		if name == "help" {
-			return &pflag.Flag{Name: "help"}
+func hasFlag(cmd *cobra.Command, token string) bool {
+	cmd.InitDefaultHelpFlag()
+	name, _, _ := strings.Cut(token, "=")
+	for _, flags := range []*pflag.FlagSet{cmd.Flags(), cmd.InheritedFlags()} {
+		if long, ok := strings.CutPrefix(name, "--"); ok {
+			if flags.Lookup(long) != nil {
+				return true
+			}
+		} else if len(name) == 2 && flags.ShorthandLookup(name[1:]) != nil {
+			return true
 		}
-		if f := cmd.Flags().Lookup(name); f != nil {
-			return f
-		}
-		return cmd.InheritedFlags().Lookup(name)
-	case strings.HasPrefix(name, "-") && len(name) == 2:
-		if name == "-h" {
-			return &pflag.Flag{Name: "help"}
-		}
-		if f := cmd.Flags().ShorthandLookup(name[1:]); f != nil {
-			return f
-		}
-		return cmd.InheritedFlags().ShorthandLookup(name[1:])
 	}
-	return nil
+	return false
 }
 
-// Cobra adds the version flag and completion command at Execute time.
+// Cobra adds the help and version flags and the completion command at
+// Execute time.
 var initDefaultCommands sync.Once
 
 func checkInvocation(argv []string) error {
@@ -153,10 +143,13 @@ func checkInvocation(argv []string) error {
 		return fmt.Errorf("unknown command %q", rest[0])
 	}
 	for _, a := range argv[len(positional):] {
-		if !strings.HasPrefix(a, "-") || a == "-" || a == "--" {
+		if a == "--" {
+			break
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
 			continue
 		}
-		if lookupFlag(cmd, a) == nil {
+		if !hasFlag(cmd, a) {
 			return fmt.Errorf("%q has no flag %s", cmd.CommandPath(), a)
 		}
 	}
@@ -190,20 +183,24 @@ func TestDocumentedEnvVarsAreReadByCode(t *testing.T) {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case ".git", "dist", "vhs", "docs", "eval":
+			case ".git", "dist", "vhs", "eval":
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if strings.HasSuffix(path, ".md") || strings.HasSuffix(path, "docs_test.go") {
+		readRE := scriptEnvReadRE
+		switch {
+		case strings.HasSuffix(path, ".md"), strings.HasSuffix(path, "_test.go"):
 			return nil
+		case strings.HasSuffix(path, ".go"):
+			readRE = goEnvReadRE
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		for _, v := range envVarRE.FindAllString(string(data), -1) {
-			inCode[v] = true
+		for _, m := range readRE.FindAllStringSubmatch(string(data), -1) {
+			inCode[m[1]] = true
 		}
 		return nil
 	})
@@ -248,12 +245,13 @@ func TestDocumentationLinksResolve(t *testing.T) {
 		if a, ok := anchors[path]; ok {
 			return a
 		}
-		a := map[string]bool{}
 		data, err := os.ReadFile(path)
-		if err == nil {
-			for _, m := range headingRE.FindAllStringSubmatch(string(data), -1) {
-				a[githubAnchor(m[1])] = true
-			}
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := map[string]bool{}
+		for _, m := range headingRE.FindAllStringSubmatch(string(data), -1) {
+			a[githubAnchor(m[1])] = true
 		}
 		anchors[path] = a
 		return a
@@ -266,7 +264,7 @@ func TestDocumentationLinksResolve(t *testing.T) {
 		rel, _ := filepath.Rel(root, path)
 		for _, m := range mdLinkRE.FindAllStringSubmatch(string(data), -1) {
 			link := m[1]
-			if strings.Contains(link, "://") || strings.HasPrefix(link, "mailto:") {
+			if strings.Contains(link, "://") {
 				continue
 			}
 			target, anchor, _ := strings.Cut(link, "#")
@@ -299,5 +297,8 @@ func TestKitInvocationsParsing(t *testing.T) {
 	}
 	if err := checkInvocation([]string{"play", "x", "--only", "app"}); err != nil {
 		t.Fatal(err)
+	}
+	if err := checkInvocation([]string{"play", "x", "--", "--not-a-kit-flag"}); err != nil {
+		t.Fatalf("arguments after -- are not kit flags: %v", err)
 	}
 }
