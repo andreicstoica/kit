@@ -66,33 +66,9 @@ kit-herdr focus <name>        # explicit Herdr fallback
 With a bare `go install`, add the fallback alias yourself:
 `ln -sf kit "$(go env GOPATH)/bin/kit-herdr"` (or your `GOBIN` directory).
 
-### Isolated development trial
-
-```sh
-go build -o dist/kit-rex .             # does not replace your installed kit
-mkdir -p ~/.config/kit-rex
-cp -n ~/.config/kit/config.toml ~/.config/kit-rex/config.toml
-sh dev/kit-rex migrate rex --dry-run
-sh dev/kit-rex migrate rex --apply     # shells/labels/CWDs, not live processes
-sh dev/kit-rex focus <name>
-sh dev/kit-rex close <name> --backend rex # leave Herdr running during trial
-```
-
-The development launcher defaults to Rex and isolates config in
-`~/.config/kit-rex`, while sharing the existing Kit service PID/log directory.
-This matters when keeping an older installed Kit: its config writer does not
-know about the new Rex ownership fields. Treat the trial config as a snapshot;
-adopt newly created worktrees in the trial before opening them there.
-
-Rex must be running; Kit discovers its bundled CLI if `rex` is not on PATH.
-Native app selection requires Rex's Remote Control setting. Migration retains
-Herdr and never replays arbitrary commands, starts services, or launches duplicate
-agents. Multi-pane layouts are reconstructed horizontally because Herdr's
-snapshot does not expose their geometry. See [migration notes](rex-migration.md).
-
-**Cleanup follows ownership, not your selected backend:** ordinary `kit close`
-closes all mapped terminal workspaces; `wash`/`reconcile` also clean both runtimes.
-Exact database ownership and incomplete-cleanup metadata are retained for retries.
+Migrating from Herdr: see [migration notes](rex-migration.md). **Cleanup follows
+ownership, not your selected backend:** ordinary `kit close` closes all mapped
+terminal workspaces; `wash`/`reconcile` also clean both runtimes.
 
 ### Development validation
 

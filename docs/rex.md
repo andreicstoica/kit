@@ -27,12 +27,6 @@ not focus or attach; callers opt into that separately with `FocusRexClient`.
 Focusing updates server focus for connected clients; bringing the Rex app to
 the foreground is separate UI behavior.
 
-Useful API entry points are `RexAvailable`, `ReadRexState`,
-`OpenRex(name, path, layoutName)`, `CloseRex(name, path)`, and
-`FocusRexClient(sessionID)`. Rex state structs list sessions, windows, and
-blocks; terminal block status uses Rex's documented process inspection API
-(foreground process, child process, or last exit result).
-
 References:
 
 - [Rex CLI](https://www.superlogical.com/rex/docs/automate/cli.md)

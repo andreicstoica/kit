@@ -27,22 +27,3 @@ Source workspace/tab/pane IDs and their returned Rex IDs are stored in
 No migration should close Herdr, kill its server, or claim to transfer its live
 PTYs. Keep Herdr available until the imported Rex layout has been reviewed and
 the user has manually resumed only the intended agents/services.
-
-## Trial configuration and fonts
-
-Keep an older installed Kit's config writes separate from this branch. The
-`dev/kit-rex` launcher uses `~/.config/kit-rex` for config and the existing
-`~/.config/kit/run` directory for service PID/log files. It never installs the
-branch over the released `kit` binary.
-
-Ordinary `close` cleans all mapped terminal backends. During a trial, use
-`close --backend rex` to leave Herdr's original processes running. Imported
-secondary sessions sharing a checkout are recorded and included in Rex cleanup.
-Historical import IDs are retained; an explicitly closed destination is not
-silently recreated by another import. Use normal `open` to create a fresh
-workspace, or resolve the historical import mapping explicitly.
-
-The current Rex build has no verified documented override for separate regular,
-bold, italic, and bold-italic font families. Ghostty's Geist Mono body plus Rec
-Mono Duotone emphasis setup has not been applied through guessed preference keys.
-Existing Rex font preferences remain unchanged.
