@@ -2,6 +2,7 @@ package liftoff
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -75,28 +76,77 @@ func TestRunWash_RejectsChangedCandidate(t *testing.T) {
 	}
 }
 
-func TestBranchForDelete(t *testing.T) {
-	cases := []struct {
-		name string
-		plan WashPlan
-		want string
-	}{
-		{
-			name: "uses Branch when set",
-			plan: WashPlan{Name: "voice-agent", Branch: "acs/voice-agent-cleanup"},
-			want: "acs/voice-agent-cleanup",
-		},
-		{
-			name: "falls back to Name when Branch empty",
-			plan: WashPlan{Name: "voice-agent"},
-			want: "voice-agent",
-		},
+func TestRunWash_RequiresScannedHead(t *testing.T) {
+	l := newMasterRepo(t)
+	setStateDir(t)
+	t.Setenv("KIT_RUN_DIR", t.TempDir())
+	path := addWorktree(t, l, "unscanned")
+	if err := l.RunWashBlocking(WashPlan{Name: "unscanned", Branch: "unscanned", WorktreePath: path}); err == nil {
+		t.Fatal("wash ran without a scanned HEAD")
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := branchForDelete(tc.plan); got != tc.want {
-				t.Fatalf("branchForDelete(%+v) = %q, want %q", tc.plan, got, tc.want)
-			}
-		})
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("unscanned worktree was removed: %v", err)
+	}
+}
+
+// A detached checkout has no branch of its own. Wash must not fall back to
+// deleting a branch that happens to share the folder name.
+func TestRunWash_DetachedCheckoutKeepsSameNamedBranch(t *testing.T) {
+	l := newMasterRepo(t)
+	setStateDir(t)
+	t.Setenv("KIT_RUN_DIR", t.TempDir())
+	path := addWorktree(t, l, "detached")
+	writeFile(t, path, "branch-only.txt", "work that lives only on the branch")
+	runGit(t, path, "add", ".")
+	runGit(t, path, "commit", "-m", "branch work")
+	branchTip := runGit(t, path, "rev-parse", "HEAD")
+	runGit(t, path, "checkout", "--detach", "master")
+	head := runGit(t, path, "rev-parse", "HEAD")
+
+	if err := l.RunWashBlocking(WashPlan{Name: "detached", WorktreePath: path, ExpectedHead: head, RequireClean: true}); err != nil {
+		t.Fatalf("wash of detached checkout: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("detached checkout not removed: %v", err)
+	}
+	if got := runGit(t, l.Master, "rev-parse", "refs/heads/detached"); got != branchTip {
+		t.Fatalf("same-named branch moved or deleted: %q, want %q", got, branchTip)
+	}
+}
+
+// With the checkout folder already gone, the branch tip must still match the
+// scan before wash force-deletes the branch.
+func TestRunWash_MissingCheckoutRejectsMovedBranch(t *testing.T) {
+	l := newMasterRepo(t)
+	setStateDir(t)
+	t.Setenv("KIT_RUN_DIR", t.TempDir())
+	path := addWorktree(t, l, "moved")
+	scanned := runGit(t, path, "rev-parse", "HEAD")
+	writeFile(t, path, "later.txt", "committed after the scan")
+	runGit(t, path, "add", ".")
+	runGit(t, path, "commit", "-m", "later work")
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.RunWashBlocking(WashPlan{Name: "moved", Branch: "moved", WorktreePath: path, ExpectedHead: scanned}); err == nil {
+		t.Fatal("wash accepted a branch that moved after the scan")
+	}
+	runGit(t, l.Master, "rev-parse", "refs/heads/moved")
+}
+
+func TestRunWash_MissingCheckoutWithUnmovedBranchCompletes(t *testing.T) {
+	l := newMasterRepo(t)
+	setStateDir(t)
+	t.Setenv("KIT_RUN_DIR", t.TempDir())
+	path := addWorktree(t, l, "vanished")
+	plan := scanned(t, l, WashPlan{Name: "vanished", Branch: "vanished", WorktreePath: path})
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.RunWashBlocking(plan); err != nil {
+		t.Fatalf("wash of a vanished checkout: %v", err)
+	}
+	if out, err := exec.Command("git", "-C", l.Master, "rev-parse", "--verify", "--quiet", "refs/heads/vanished").Output(); err == nil {
+		t.Fatalf("branch survived wash: %s", out)
 	}
 }

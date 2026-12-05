@@ -3,14 +3,17 @@ package liftoff
 import (
 	"errors"
 	"fmt"
+	"os/exec"
 	"sync"
 	"time"
 )
 
-// WashPlan captures choices for a `kit wash` run.
+// WashPlan captures choices for a `kit wash` run. ExpectedHead and
+// RequireClean come from the scan the user confirmed; RunWash refuses to
+// delete anything if the checkout or branch moved since then.
 type WashPlan struct {
 	Name         string
-	Branch       string // actual git branch — may differ from Name (e.g. "acs/foo-cleanup")
+	Branch       string // actual git branch, may differ from Name; empty for a detached checkout
 	WorktreePath string // resolved (could be clean ~/liftoff/<name> or legacy ~/liftoff/liftoff-<name>)
 	DropDB       bool
 	RemoveGtab   bool
@@ -18,13 +21,46 @@ type WashPlan struct {
 	RequireClean bool
 }
 
-// branchForDelete returns the actual branch to remove. Falls back to Name
-// only when Branch is unset (pre-existing washflow callers, tests).
-func branchForDelete(p WashPlan) string {
-	if p.Branch != "" {
-		return p.Branch
+// verifyWashTarget confirms the checkout and branch still match the scan.
+// A detached checkout has no branch, so its HEAD must still be detached.
+// When the checkout folder is already gone, the branch tip stands in for
+// HEAD, because deleting the branch is the step that can still lose commits.
+func (l Layout) verifyWashTarget(p WashPlan) error {
+	changed := errors.New("worktree changed since selection; scan again before cleanup")
+	if p.ExpectedHead == "" {
+		return errors.New("wash plan has no scanned HEAD; scan again before cleanup")
 	}
-	return p.Name
+	if !dirExists(p.WorktreePath) {
+		if p.Branch == "" {
+			return nil
+		}
+		tip, err := Run(l.Master, "git", "rev-parse", "--verify", "--quiet", "refs/heads/"+p.Branch)
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return nil // branch already gone
+		}
+		if err != nil {
+			return err
+		}
+		if tip != p.ExpectedHead {
+			return changed
+		}
+		return nil
+	}
+	head, err := Run(p.WorktreePath, "git", "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	branch, err := Run(p.WorktreePath, "git", "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err != nil {
+		branch = ""
+	}
+	if head != p.ExpectedHead || branch != p.Branch || (p.RequireClean && IsDirty(p.WorktreePath)) {
+		return changed
+	}
+	// Check ownership before markCleanupPending records the plan's branch:
+	// after that, the record would vouch for the plan that wrote it.
+	return l.verifyWorktreeOwnership(p.WorktreePath, p.Name)
 }
 
 type washStep struct {
@@ -86,18 +122,8 @@ func (l Layout) runWash(p WashPlan, ch chan<- StepUpdate) {
 						if cfg.Worktrees[p.Name].DatabaseCreateIntent != nil {
 							return uncertainDatabaseCreation(p.Name)
 						}
-						if p.ExpectedHead != "" {
-							head, err := Run(p.WorktreePath, "git", "rev-parse", "HEAD")
-							if err != nil {
-								return err
-							}
-							branch, err := Run(p.WorktreePath, "git", "symbolic-ref", "--short", "HEAD")
-							if err != nil {
-								return err
-							}
-							if head != p.ExpectedHead || branch != branchForDelete(p) || (p.RequireClean && IsDirty(p.WorktreePath)) {
-								return errors.New("worktree changed since selection; scan again before cleanup")
-							}
+						if err := l.verifyWashTarget(p); err != nil {
+							return err
 						}
 						if err := markCleanupPending(p); err != nil {
 							return err
@@ -195,8 +221,9 @@ func (l Layout) runWash(p WashPlan, ch chan<- StepUpdate) {
 			parallel: true,
 			steps: []washStep{
 				{
-					title: "delete branch " + branchForDelete(p),
-					run:   func(emit func(string)) error { return l.DeleteBranch(branchForDelete(p), emit) },
+					title: "delete branch " + p.Branch,
+					skip:  p.Branch == "",
+					run:   func(emit func(string)) error { return l.DeleteBranch(p.Branch, emit) },
 				},
 				{
 					title: "drop database " + dbName,

@@ -21,6 +21,7 @@ type washItem struct {
 	emoji            string
 	path             string
 	branch           string
+	head             string
 	dirty            bool
 	aheadCount       int
 	unpublishedCount int
@@ -179,6 +180,7 @@ func NewWashModelFor(layout liftoff.Layout, preselected string) (tea.Model, erro
 				emoji:            liftoff.EmojiFor(name),
 				path:             wt.Path,
 				branch:           wt.Branch,
+				head:             wt.Head,
 				dirty:            liftoff.IsDirty(wt.Path),
 				aheadCount:       ahead,
 				unpublishedCount: unpublished,
@@ -353,6 +355,8 @@ func (m *washModel) updateConfirm(msg tea.Msg) (tea.Model, tea.Cmd) {
 				WorktreePath: m.selected.path,
 				DropDB:       m.dropDB,
 				RemoveGtab:   m.removeGtab,
+				ExpectedHead: m.selected.head,
+				RequireClean: !m.selected.dirty,
 			}
 			m.stepTitles = nil
 			m.stepStatuses = nil

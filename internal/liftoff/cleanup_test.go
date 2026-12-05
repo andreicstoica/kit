@@ -66,7 +66,7 @@ func TestRunWash_CleansSavedRexWorkspace(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.RunWashBlocking(WashPlan{Name: "demo", Branch: "demo", WorktreePath: path}); err != nil {
+	if err := l.RunWashBlocking(scanned(t, l, WashPlan{Name: "demo", Branch: "demo", WorktreePath: path})); err != nil {
 		t.Fatalf("wash with saved Rex workspace: %v", err)
 	}
 	if got := readCapture(t, capture); !strings.Contains(got, "s1") {
@@ -75,8 +75,8 @@ func TestRunWash_CleansSavedRexWorkspace(t *testing.T) {
 }
 
 // Wash must not remove a checkout owned by another worktree when the plan
-// path does not match the plan identity (ExpectedHead is unset in the TUI
-// flow, so this guard is the last line of defense).
+// path does not match the plan name, even if the scanned branch and HEAD
+// match that checkout.
 func TestRunWash_RefusesForeignWorktreePath(t *testing.T) {
 	l := newMasterRepo(t)
 	setStateDir(t)
@@ -84,7 +84,7 @@ func TestRunWash_RefusesForeignWorktreePath(t *testing.T) {
 	addWorktree(t, l, "keep-a")
 	pathB := addWorktree(t, l, "keep-b")
 	writeFile(t, pathB, "precious.txt", "do not delete")
-	if err := l.RunWashBlocking(WashPlan{Name: "keep-a", Branch: "keep-a", WorktreePath: pathB}); err == nil {
+	if err := l.RunWashBlocking(scanned(t, l, WashPlan{Name: "keep-a", Branch: "keep-b", WorktreePath: pathB})); err == nil {
 		t.Fatal("wash accepted a worktree path owned by another worktree")
 	}
 	if _, err := os.Stat(filepath.Join(pathB, "precious.txt")); err != nil {
@@ -261,7 +261,7 @@ func TestRunWash_DisputedDBRetainsConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing := filepath.Join(t.TempDir(), "gone")
-	err := l.RunWashBlocking(WashPlan{Name: "a-b", Branch: "a-b", WorktreePath: missing, DropDB: true})
+	err := l.RunWashBlocking(scanned(t, l, WashPlan{Name: "a-b", Branch: "a-b", WorktreePath: missing, DropDB: true}))
 	if err == nil {
 		t.Fatal("wash dropped a database owned by another worktree")
 	}
@@ -296,7 +296,7 @@ func TestRunWash_SkipsDropWhenEnvPointsElsewhere(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(path, "backend", ".env"), []byte("SQLALCHEMY_DATABASE_NAME=liftoff\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.RunWashBlocking(WashPlan{Name: "plain", Branch: "plain", WorktreePath: path, DropDB: true}); err != nil {
+	if err := l.RunWashBlocking(scanned(t, l, WashPlan{Name: "plain", Branch: "plain", WorktreePath: path, DropDB: true})); err != nil {
 		t.Fatalf("wash with foreign-env database should skip the drop: %v", err)
 	}
 	if got := readCapture(t, capture); got != "" {
@@ -319,19 +319,22 @@ func TestRunWash_WorktreeRemovalFailureKeepsLaterResources(t *testing.T) {
 	t.Setenv("KIT_RUN_DIR", t.TempDir())
 	capture := filepath.Join(t.TempDir(), "dropped")
 	fakeDropdb(t, capture)
-	foreign := addWorktree(t, l, "keep-b")
+	path := addWorktree(t, l, "keep-a")
 	if err := WithConfigLock(func(c *Config) error {
 		c.Worktrees["keep-a"] = WorktreeMeta{
-			Slot: 4, Branch: "keep-a", Path: filepath.Join(filepath.Dir(l.Master), "keep-a"),
+			Slot: 4, Branch: "keep-a", Path: path,
 			DatabaseName: "liftoff_keep_a",
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	err := l.RunWashBlocking(WashPlan{
-		Name: "keep-a", Branch: "keep-a", WorktreePath: foreign, DropDB: true,
-	})
+	// A locked worktree survives a single --force, so removal fails after
+	// every pre-check has passed.
+	runGit(t, l.Master, "worktree", "lock", path)
+	err := l.RunWashBlocking(scanned(t, l, WashPlan{
+		Name: "keep-a", Branch: "keep-a", WorktreePath: path, DropDB: true,
+	}))
 	if err == nil {
 		t.Fatal("wash removed another worktree's checkout")
 	}

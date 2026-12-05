@@ -71,3 +71,19 @@ func addWorktree(t *testing.T, l Layout, name string) string {
 	runGit(t, l.Master, "worktree", "add", path, "-b", name, "master")
 	return path
 }
+
+// scanned fills in the HEAD a wash scan would record: the checkout's HEAD,
+// or the branch tip when the folder is gone, or a placeholder when neither
+// exists (the guard then has nothing on disk to protect).
+func scanned(t *testing.T, l Layout, p WashPlan) WashPlan {
+	t.Helper()
+	switch {
+	case dirExists(p.WorktreePath):
+		p.ExpectedHead = runGit(t, p.WorktreePath, "rev-parse", "HEAD")
+	case p.Branch != "" && exec.Command("git", "-C", l.Master, "rev-parse", "--verify", "--quiet", "refs/heads/"+p.Branch).Run() == nil:
+		p.ExpectedHead = runGit(t, l.Master, "rev-parse", "refs/heads/"+p.Branch)
+	default:
+		p.ExpectedHead = "no-checkout"
+	}
+	return p
+}
