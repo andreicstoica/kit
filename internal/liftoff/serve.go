@@ -130,13 +130,15 @@ type LaunchSpec struct {
 	Env      []string // additional env, merged with os.Environ
 }
 
-// pyVenv returns the configured python venv path.
+// pyVenv returns the python venv for backend services: KIT_PY_VENV, then the
+// py_venv setting, then ~/.envs/py314.
 func pyVenv() string {
-	if v := os.Getenv("KIT_PY_VENV"); v != "" {
-		return v
+	var setting string
+	if c, err := LoadConfig(); err == nil {
+		setting = c.Settings.PyVenv
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".envs", "py314")
+	return resolve("KIT_PY_VENV", setting, filepath.Join(home, ".envs", "py314"))
 }
 
 // shellWrap wraps a command in `bash -lc 'source <venv>/bin/activate && exec <cmd>'`

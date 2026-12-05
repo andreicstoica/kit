@@ -24,16 +24,10 @@ func InstallBackend(worktree string, onLine LineFn) error {
 	}, onLine)
 }
 
-// venvBin resolves a binary inside KIT_PY_VENV (default ~/.envs/py314).
-// Falls back to the bare name so callers degrade to PATH lookup when no
-// venv is configured.
+// venvBin resolves a binary inside pyVenv. Falls back to the bare name so
+// callers degrade to PATH lookup when the venv has no such binary.
 func venvBin(name string) string {
-	venv := os.Getenv("KIT_PY_VENV")
-	if venv == "" {
-		home, _ := os.UserHomeDir()
-		venv = filepath.Join(home, ".envs", "py314")
-	}
-	candidate := filepath.Join(venv, "bin", name)
+	candidate := filepath.Join(pyVenv(), "bin", name)
 	if _, err := os.Stat(candidate); err == nil {
 		return candidate
 	}

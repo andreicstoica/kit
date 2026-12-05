@@ -255,11 +255,7 @@ func checkPython() CheckResult {
 		r.FixCmd = []string{"python@3.14"}
 		return r
 	}
-	venv := os.Getenv("KIT_PY_VENV")
-	if venv == "" {
-		home, _ := os.UserHomeDir()
-		venv = filepath.Join(home, ".envs", "py314")
-	}
+	venv := pyVenv()
 	venvPy := filepath.Join(venv, "bin", "python")
 	if _, err := os.Stat(filepath.Join(venv, "bin", "activate")); err != nil {
 		sysVer, _ := ToolVersion("python3", "--version")

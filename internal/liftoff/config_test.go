@@ -266,3 +266,24 @@ func TestDressSlotStepRecordsCreatedAndSkipsTakenSlots(t *testing.T) {
 		t.Fatalf("slot=%d meta=%+v; want slot>=2, Created set, DatabaseName kept", slot, meta)
 	}
 }
+
+func TestPyVenvPrecedence(t *testing.T) {
+	setStateDir(t)
+	t.Setenv("KIT_PY_VENV", "")
+	if err := WithConfigLock(func(c *Config) error {
+		c.Settings.PyVenv = "/opt/venvs/liftoff"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pyVenv(); got != "/opt/venvs/liftoff" {
+		t.Fatalf("pyVenv with py_venv setting = %q", got)
+	}
+	t.Setenv("KIT_PY_VENV", "/env/wins")
+	if got := pyVenv(); got != "/env/wins" {
+		t.Fatalf("pyVenv with KIT_PY_VENV = %q", got)
+	}
+	if got := venvBin("python"); got != "python" {
+		t.Fatalf("venvBin without the binary = %q, want PATH fallback", got)
+	}
+}
