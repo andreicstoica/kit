@@ -710,12 +710,16 @@ func (m *playModel) viewToggle() string {
 	b.WriteString(StyleTitle.Render("kit play — "+m.chosen.name) + "\n\n")
 	ports := liftoff.PortsForSlot(m.chosen.slot)
 	if m.chosen.slot > 0 || liftoff.IsMaster(m.chosen.name) {
-		b.WriteString(StyleDim.Render(fmt.Sprintf("local slot %d · website %d · admin %d · API %d · admin API %d\n", m.chosen.slot,
-			ports.App, ports.Admin, ports.API, ports.AdminBE)))
+		b.WriteString(StyleDim.Render(wrapItems(fmt.Sprintf("local slot %d · website %d · admin %d · API %d · admin API %d", m.chosen.slot,
+			ports.App, ports.Admin, ports.API, ports.AdminBE), m.width)) + "\n")
 	} else {
 		b.WriteString(StyleDim.Render("kit will reserve local ports when you continue\n"))
 	}
 	b.WriteString("\n")
+	labelW := 0
+	for _, svc := range m.toggleSvcs {
+		labelW = max(labelW, lipgloss.Width(svc.Label()))
+	}
 	for i, svc := range m.toggleSvcs {
 		cursor := "  "
 		if i == m.toggleCursor {
@@ -725,19 +729,18 @@ func (m *playModel) viewToggle() string {
 		if m.toggleOn[svc] {
 			box = StyleOK.Render("[x]")
 		}
-		label := svc.Label()
-		if svc == liftoff.SvcMCP {
-			label += StyleDim.Render(" (opt-in)")
-		}
 		// Show whether the service is currently running so the user can tell
 		// "kit will (re)start these" apart from "these are already alive".
 		state := StyleDim.Render("○ stopped")
 		if m.running[svc] {
 			state = StyleOK.Render("● running")
 		}
-		b.WriteString(cursor + box + " " + padRight(label, 12) + "  " + state + "\n")
+		if svc == liftoff.SvcMCP {
+			state += StyleDim.Render(" (opt-in)")
+		}
+		b.WriteString(cursor + box + " " + padRight(svc.Label(), labelW) + "  " + state + "\n")
 	}
-	b.WriteString("\n" + StyleHelp.Render("space/tab: choose services · enter: start · backspace: back · esc: cancel"))
+	b.WriteString("\n" + StyleHelp.Render(wrapItems("space/tab: choose services · enter: start · backspace: back · esc: cancel", m.width)))
 	return b.String()
 }
 

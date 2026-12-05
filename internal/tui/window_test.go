@@ -15,7 +15,7 @@ func TestPlayModelFitsWindowSize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPlayModel: %v", err)
 	}
-	for _, size := range []struct{ w, h int }{{80, 24}} {
+	for _, size := range []struct{ w, h int }{{80, 24}, {50, 15}} {
 		updated, _ := m.Update(tea.WindowSizeMsg{Width: size.w, Height: size.h})
 		content := updated.(interface{ View() tea.View }).View().Content
 		if content == "" {
