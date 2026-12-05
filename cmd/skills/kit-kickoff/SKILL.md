@@ -1,59 +1,69 @@
 ---
 name: kit-kickoff
-description: Use when asked to implement, build, or fix a task in Liftoff, especially in a new workspace. Choose the right kit worktree and necessary resources, safely hand off an existing fx thread, or, when the user wants it, launch a fresh Claude Code agent there.
+description: Use when asked to implement, build, or fix a task in Liftoff, especially in a new workspace. Choose the right kit worktree and necessary resources, safely hand off an existing fx thread, or, when the user wants it, launch a fresh agent there.
 ---
 
 # Kit kickoff
 
-## Inspect before choosing
+## Choose where to work
 
-- Read the repository instructions and relevant source/tests, not just the user prompt. Check `pwd`, `git status --short`, `git branch --show-current`, `git rev-parse --show-toplevel`, `git worktree list`, and `kit lineup`.
-- For read-only questions, stay put; do not create a worktree. In an existing feature worktree, continue there unless the user requests another. Never move, stash, reset, or copy dirty edits into a different worktree automatically.
-- For a new implementation workspace, choose a short task-specific name and the smallest service set based on the inspected code. Do not start services merely because a worktree was created.
+1. Run `pwd`, `git status --short`, `git branch --show-current`, `git worktree list`, and `kit lineup`. Read the repository instructions and the relevant code.
+2. Answer read-only questions where you are. Do not create a worktree for them.
+3. In a feature worktree, keep working there unless the user asks for another.
+4. Never move, stash, reset, or copy uncommitted edits into another worktree.
 
-## Create without UI
+## Create a worktree
 
-Always use the non-interactive JSON design path, never the wizard or editor/terminal-opening helpers. For routine implementation, create directly with safe defaults:
+Use the headless command. Never use the wizard or a command that opens an editor or terminal.
 
 ```sh
 kit design NAME --non-interactive --json --db none --backend-deps=false
 ```
 
-Only when the user asks for a plan, add `--dry-run` to return JSON without side effects instead of creating the worktree.
+- Pick a short name for the task.
+- Add `--dry-run` only when the user asks for a plan.
+- Add `--symlink-frontend=false` when the task changes frontend packages, so installs cannot change master's `node_modules`.
+- Add `--graphite=false` when the branch should not be tracked.
+- Add `--backend-deps=true` only when the task needs backend packages.
 
-Replace `NAME` with the selected name. Defaults are no database, no backend dependency install, frontend dependency symlinks enabled, and Graphite tracking when available. Use `--symlink-frontend=false` when package manifests or frontend dependencies will change, so installs cannot modify master's shared packages. Use `--graphite=false` when tracking is inappropriate. Install backend dependencies only when the task needs them (`--backend-deps=true`). Design does not mean starting services.
+Read the JSON result. Check the returned path and branch with read-only commands. Run every later command in that path, with an explicit working directory. A shell `cd` does not move your agent runtime.
 
-Read the returned JSON and verify the actual worktree/cwd, branch, and paths with read-only checks. Target **every subsequent command** at that returned cwd (or the relevant subdirectory); use explicit tool cwd/absolute paths. Do not guess paths from the name. A shell `cd` changes that shell only: it does not relocate the current agent runtime or its tool defaults.
+## Add only what the task needs
 
-## Add only required resources
+- Database: keep `--db none` unless the task needs PostgreSQL. Use `--db empty` for fixture tests, then run migrations yourself inside the feature worktree. Use `--db copy` only when the task needs real data.
+- Add a database later with `kit db NAME --mode empty` or `--mode copy`.
+- Never pass `--allow-pg-dump` without the user's permission. Do not fall back to a full dump when a copy fails.
+- Start only the services the task needs, for example `kit play NAME --only app,api`. Workers (`celery`, `beat`) and `mcp` are opt-in. Get URLs with `kit links NAME`.
 
-- Choose `--db none` unless the task actually requires PostgreSQL. Frontend-only and static work often need none.
-- Use `--db empty` for fixture-based tests. Run the repository's documented migrations yourself **inside the feature worktree**, with its database configuration. Never use a master-worktree migration helper for feature migrations.
-- Use `--db copy` only when realistic existing data is necessary. Copy may use a PostgreSQL template. Never authorize a full `pg_dump` implicitly: get explicit user permission before passing `--allow-pg-dump`. This applies both during design and later.
-- A database can be added later: `kit db NAME --mode empty` or `kit db NAME --mode copy`. Add `--allow-pg-dump` only after permission; do not silently fall back to a full dump on failure.
-- Start only what the inspected task needs, when needed: for example `kit play NAME --only app`, `--only app,api`, or `--only admin,admin_be`. Workers (`celery`, `beat`) and MCP are opt-in task needs, not automatic startup. Use `kit links NAME` for allocated URLs and verify the selected services. Run these from the verified worktree cwd.
+## Hand off this thread
 
-## Continue here or transfer the thread
+You may keep working in this thread with an explicit working directory. Say which worktree your commands target.
 
-Continuing with explicit cwd is valid. Say which worktree commands target; never claim the runtime moved just because a worktree was created or a shell changed directory.
+To move the thread into the worktree:
 
-For an actual existing-thread transfer, prefer a native runtime switch if this client provides one. Otherwise obtain the exact current fx session ID from runtime/session metadata; do not invent it or select another thread. From the verified worktree cwd, `kit enter NAME --session FX_ID --print` prints the foreground resume command without launching fx and is the only allowed enter mode from a non-interactive agent command.
+1. Use the client's native switch if it has one.
+2. Otherwise get the exact fx session ID from runtime metadata. Never guess it.
+3. Run `kit enter NAME --session FX_ID --print`. From an agent, use only the `--print` form.
+4. End your turn with the handoff steps: the user quits this fx process, then runs the printed command in their terminal.
 
-End the current turn with the handoff instructions. The user must quit the original fx process **before** running `kit enter NAME --session FX_ID` in their terminal. That command resumes fx in the foreground. Never launch a second writer for the same thread or background the resumed agent. Do not call unprinted `kit enter` from the active agent.
+Never start a second writer for the same thread. Never claim the thread moved without evidence.
 
-## Launch a fresh agent thread (only when authorized)
+## Launch a new agent
 
-Use this only when the user asks for a new agent in the worktree, or approves one when offered. It starts a **new** thread; it does not transfer or resume the current one. The current thread keeps running, so do not edit the same worktree from both threads.
+Do this only when the user asks for a new agent or approves your offer. The new agent is a separate thread, and this thread keeps running. Do not edit the same worktree from both.
 
-1. Create or choose the worktree first with the headless `kit design` path above, and add only the resources the task needs. `kit agent launch` never creates worktrees, databases, or services.
-2. Write a bounded brief (at most 32 KiB of UTF-8 text) with the goal, the verified worktree path, the chosen resources, constraints, and what is already done. Do not put secrets in it. It must not start with `-`.
-3. Run `kit agent launch NAME --brief FILE` (or `--brief -` to read stdin). Use `--harness` and `--model` if the user specifies a client or model. Kit defaults to Claude Code with Opus and supports `fx`, `codex`, and `opencode`. OpenCode uses its configured model. Kit sends the brief as the first prompt and selects the new window in Rex. Kit never passes a permission-bypass flag or prints the brief.
-4. Read the result. Exit 0 means the agent window opened. A warning that Rex did not select it means the window is still open: tell the user to select the `agent` window in the Rex app. An error that says Kit could not confirm the launch means a window may exist: ask the user to check the session before any retry. Other errors mean no window opened. Never launch twice for one brief without checking.
+1. Create or choose the worktree with `kit design` above. `kit agent launch` does not create worktrees, databases, or services.
+2. Write a brief of at most 32 KiB: the goal, the worktree path, its resources, constraints, and work already done. No secrets. It must not start with `-`.
+3. Run `kit agent launch NAME --brief FILE` (`--brief -` reads stdin). Pass `--harness` (`claude`, `fx`, `codex`, `opencode`) or `--model` only when the user names one.
+4. Read the result:
+   - Exit 0: the agent window opened.
+   - A warning that Rex did not select it: the window is open. Tell the user to select the `agent` window in Rex.
+   - An error that Kit could not confirm the launch: a window may exist. Ask the user to check before any retry.
+   - Any other error: no window opened.
 
-Kit refuses parked or cleanup-pending worktrees, `master`, and unknown names. Fix the cause (for example `kit resume NAME`) instead of working around it.
+Never launch twice for one brief without checking. Kit refuses `master`, unknown names, and parked or cleanup-pending worktrees. Fix the cause, for example `kit resume NAME`.
 
-## Startup and fallback
+## When something is missing
 
-- One-time installation is necessary for automatic discovery: `kit agent install` writes `~/.fx/skills/kit-kickoff/SKILL.md`. For another client, `kit agent install --path /absolute/client/skills/kit-kickoff` takes the complete skill directory. Reload/start the client to discover it. Do not install without the user's request; differing files require explicit `--force`.
-- Without installation, `kit agent` prints these instructions; read and follow them in the current thread. If kit or the required headless flags are missing, check `kit --version`, `kit design --help`, and `kit doctor`, then report the blocker or ask the user to update/setup kit. Do not substitute an interactive wizard, a raw worktree/database clone, or an unauthorized or hand-built agent process. The only allowed second agent is an authorized `kit agent launch`.
-- If native switching is unavailable or the session ID is unknown, continue using explicit cwd, or stop with the exact missing handoff step. Never claim a thread transfer happened without runtime evidence.
+- `kit agent install` installs this skill for fx. Use `--path DIR` for another client. Install only when the user asks.
+- If kit or a flag is missing, run `kit --version`, `kit design --help`, and `kit doctor`, then report the blocker. Do not substitute the wizard, a raw `git worktree add`, a manual database clone, or a hand-built agent process.
