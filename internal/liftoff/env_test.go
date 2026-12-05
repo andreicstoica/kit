@@ -65,3 +65,34 @@ func TestCopyFile(t *testing.T) {
 		t.Errorf("got %q", string(got))
 	}
 }
+
+func TestDotenvReadersAgreeOnEffectiveValue(t *testing.T) {
+	wt := t.TempDir()
+	env := filepath.Join(wt, "backend", ".env")
+	if err := os.MkdirAll(filepath.Dir(env), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "SQLALCHEMY_DATABASE_NAME=liftoff_old\n export SQLALCHEMY_DATABASE_NAME = \"liftoff_new\"\n"
+	if err := os.WriteFile(env, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := DBNameFromEnv(wt); err != nil || !found || got != "liftoff_new" {
+		t.Fatalf("DBNameFromEnv = %q, %v, %v; want the last assignment", got, found, err)
+	}
+	if got, _, _ := (Layout{Master: wt}).MasterBackendEnvDBName(); got != "liftoff_new" {
+		t.Fatalf("MasterBackendEnvDBName = %q; want the same reader as DBNameFromEnv", got)
+	}
+	if err := (Layout{}).UpdateBackendDBName(wt, "liftoff_set"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := DBNameFromEnv(wt); got != "liftoff_set" {
+		t.Fatalf("after UpdateBackendDBName the effective value = %q, want liftoff_set", got)
+	}
+}
+
+func TestUnreadableEnvFileBlocksBrokerReplacement(t *testing.T) {
+	dir := t.TempDir() // a directory cannot be read as a dotenv file
+	if !brokerOverriddenInEnvFile(dir) {
+		t.Fatal("an unreadable .env must not authorize replacing the broker")
+	}
+}

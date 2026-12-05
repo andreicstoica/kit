@@ -1,7 +1,6 @@
 package liftoff
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -176,43 +175,15 @@ func kitMayReplaceBroker(raw string) bool {
 // brokerOverriddenInEnvFile reports whether the dotenv file sets
 // CELERY_BROKER_URL to a broker kit must not replace. It reads only that key
 // and never returns its value, so no secret in the file is surfaced.
+//
+// An unreadable file counts as an override: kit cannot prove the broker is
+// its own to replace.
 func brokerOverriddenInEnvFile(path string) bool {
-	f, err := os.Open(path)
+	raw, found, err := envFileValue(path, "CELERY_BROKER_URL")
 	if err != nil {
-		return false
-	}
-	defer f.Close()
-	raw, found := "", false
-	s := bufio.NewScanner(f)
-	s.Buffer(make([]byte, 64*1024), 1024*1024)
-	for s.Scan() {
-		if v, ok := dotenvValue(s.Text(), "CELERY_BROKER_URL"); ok {
-			raw, found = v, true // last assignment wins, as in python-dotenv
-		}
+		return true
 	}
 	return found && !kitMayReplaceBroker(raw)
-}
-
-// dotenvValue returns the value of key if line assigns it. Matches
-// pydantic-settings' case-insensitive keys and python-dotenv's optional
-// "export " prefix, quotes and trailing " #" comments.
-func dotenvValue(line, key string) (string, bool) {
-	line = strings.TrimSpace(line)
-	line = strings.TrimPrefix(line, "export ")
-	k, v, ok := strings.Cut(line, "=")
-	if !ok || !strings.EqualFold(strings.TrimSpace(k), key) {
-		return "", false
-	}
-	v = strings.TrimSpace(v)
-	if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') {
-		if end := strings.IndexByte(v[1:], v[0]); end >= 0 {
-			return v[1 : end+1], true
-		}
-	}
-	if i := strings.Index(v, " #"); i >= 0 {
-		v = strings.TrimSpace(v[:i])
-	}
-	return v, true
 }
 
 var errNoRabbitmqctl = errors.New("rabbitmqctl not found")
