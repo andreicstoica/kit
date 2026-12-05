@@ -76,12 +76,7 @@ func EditorNames() []string {
 // offer both editors and the dev-workspace flow.
 func InstalledEditors() []EditorCandidate {
 	defs := editorDefs()
-	if v := os.Getenv("KIT_EDITOR"); v != "" {
-		defs = append([]EditorCandidate{
-			{Name: v, Binary: v, Desc: "from $KIT_EDITOR"},
-		}, defs...)
-	}
-	out := make([]EditorCandidate, 0, len(defs))
+	out := make([]EditorCandidate, 0, len(defs)+1)
 	for _, e := range defs {
 		c := e
 		if c.App != "" {
@@ -104,6 +99,12 @@ func InstalledEditors() []EditorCandidate {
 	}
 	// Zed is always offered, even if detection above missed it.
 	out = ensureZedOffered(out)
+	// KIT_EDITOR leads even the Zed fallback: it is the user's explicit choice.
+	if v := os.Getenv("KIT_EDITOR"); v != "" {
+		if _, err := exec.LookPath(v); err == nil {
+			out = append([]EditorCandidate{{Name: v, Binary: v, Desc: "from $KIT_EDITOR", Installed: true}}, out...)
+		}
+	}
 	if appBundleExists("Ghostty.app") {
 		out = append(out, WorkspaceCandidate())
 	}
