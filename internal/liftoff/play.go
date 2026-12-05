@@ -36,9 +36,9 @@ type PlayUpdate struct {
 }
 
 // RunPlay starts the selected services in parallel, emitting PlayUpdate
-// events as each one transitions. Failures are best-effort — one service
-// crashing no longer aborts the rest. Channel closes once every selected
-// service has reported done/failed.
+// events as each one transitions. One failing service does not abort the
+// others. The channel closes once every selected service reports done or
+// failed.
 func (l Layout) RunPlay(p PlayPlan) <-chan PlayUpdate {
 	ch := make(chan PlayUpdate, 32)
 	go func() {

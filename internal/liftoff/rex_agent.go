@@ -90,7 +90,7 @@ func LaunchRexAgent(layout Layout, name string, argv []string) (RexAgentLaunch, 
 		}
 	}
 	var result RexAgentLaunch
-	err := withWorkspaceLock("rex:"+name, func() error {
+	err := WithWorkspaceLock("rex:"+name, func() error {
 		path, err := ResolveAgentWorktree(layout, name)
 		if err != nil {
 			return err

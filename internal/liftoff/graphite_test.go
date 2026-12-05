@@ -30,6 +30,10 @@ func TestSlotFor(t *testing.T) {
 	if _, err := cfg.SlotFor("unknown"); err == nil {
 		t.Error("unknown: want error, got nil")
 	}
+	zero := &Config{Worktrees: map[string]WorktreeMeta{"feat-zero": {}}}
+	if _, err := zero.SlotFor("feat-zero"); err == nil {
+		t.Error("adopted record without a slot: want error, got nil")
+	}
 	var nilCfg *Config
 	if _, err := nilCfg.SlotFor("feat-a"); err == nil {
 		t.Error("nil config: want error, got nil")

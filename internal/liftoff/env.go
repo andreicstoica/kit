@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // CopyEnvFiles copies each file in EnvFiles from src into dst.
@@ -98,13 +99,48 @@ func replaceEnvKey(content, key, value string) string {
 }
 
 func hasEnvKey(line, key string) bool {
-	if len(line) <= len(key) {
-		return false
+	_, ok := dotenvValue(line, key)
+	return ok
+}
+
+// envFileValue returns key's effective value in a dotenv file. The last
+// assignment wins, as in python-dotenv. A missing file reports found=false.
+func envFileValue(path, key string) (value string, found bool, err error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
 	}
-	if line[:len(key)] != key {
-		return false
+	if err != nil {
+		return "", false, err
 	}
-	return line[len(key)] == '='
+	for _, line := range strings.Split(string(data), "\n") {
+		if v, ok := dotenvValue(line, key); ok {
+			value, found = v, true
+		}
+	}
+	return value, found, nil
+}
+
+// dotenvValue returns the value of key if line assigns it. Matches
+// pydantic-settings' case-insensitive keys and python-dotenv's optional
+// "export " prefix, quotes and trailing " #" comments.
+func dotenvValue(line, key string) (string, bool) {
+	line = strings.TrimSpace(line)
+	line = strings.TrimPrefix(line, "export ")
+	k, v, ok := strings.Cut(line, "=")
+	if !ok || !strings.EqualFold(strings.TrimSpace(k), key) {
+		return "", false
+	}
+	v = strings.TrimSpace(v)
+	if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') {
+		if end := strings.IndexByte(v[1:], v[0]); end >= 0 {
+			return v[1 : end+1], true
+		}
+	}
+	if i := strings.Index(v, " #"); i >= 0 {
+		v = strings.TrimSpace(v[:i])
+	}
+	return v, true
 }
 
 func splitLinesKeepEnding(s string) []string {

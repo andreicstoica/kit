@@ -86,10 +86,7 @@ func TestParkKeepsWorkspaceVisibleWhenServiceStopFails(t *testing.T) {
 	if err := WithConfigLock(func(c *Config) error { c.Worktrees[name] = WorktreeMeta{Slot: 2}; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	pidFile, err := PIDFile(name, string(SvcApp))
-	if err != nil {
-		t.Fatal(err)
-	}
+	pidFile := PIDFile(name, string(SvcApp))
 	if err := os.MkdirAll(pidFile, 0700); err != nil {
 		t.Fatal(err)
 	}

@@ -10,10 +10,6 @@ import (
 	"github.com/andreicstoica/kit/internal/liftoff"
 )
 
-func printRemotePRs(out io.Writer, layout liftoff.Layout) error {
-	return printRemotePRsForVisibility(out, layout, false)
-}
-
 func printRemotePRsForVisibility(out io.Writer, layout liftoff.Layout, parked bool) error {
 	wts, err := layout.ListWorktrees()
 	if err != nil {

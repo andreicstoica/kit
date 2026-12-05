@@ -1,0 +1,83 @@
+diff --git a/internal/liftoff/doctor.go b/internal/liftoff/doctor.go
+index bdb4576..b390a75 100644
+--- a/internal/liftoff/doctor.go
++++ b/internal/liftoff/doctor.go
+@@ -55,7 +55,6 @@ func DefaultChecks(layout Layout) []Check {
+ 		{ID: "postgres", Run: checkPostgres},
+ 		{ID: "ghostty", Run: checkGhostty},
+ 		{ID: "herdr", Run: checkHerdr},
+-		{ID: "rex", Run: checkRex},
+ 		{ID: "editor", Run: checkEditor},
+ 		{ID: "hunk", Run: checkHunk},
+ 		{ID: "liftoff-master", Run: func() CheckResult { return checkLiftoffMaster(layout) }},
+@@ -436,50 +435,6 @@ func checkHerdr() CheckResult {
+ 	return r
+ }
+ 
+-// checkRex also reads one snapshot, because a Rex update can change its
+-// output without notice and break workspace selection in `kit open`.
+-func checkRex() CheckResult {
+-	r := CheckResult{Name: "rex"}
+-	backend, _ := WorkspaceBackend()
+-	if !RexAvailable() {
+-		r.Status = CheckSkip
+-		r.Detail = "not installed"
+-		if backend == BackendRex {
+-			r.Status = CheckWarn
+-			r.Detail = "not installed — Rex is the workspace backend"
+-			r.FixHint = "install Rex, or set KIT_WORKSPACE_BACKEND=herdr"
+-		}
+-		return r
+-	}
+-	state, err := readRexStructure("")
+-	if err != nil {
+-		r.Status = CheckWarn
+-		r.Detail = "cannot read Rex state: " + firstLine(err.Error())
+-		r.FixHint = "open the Rex app"
+-		return r
+-	}
+-	for _, s := range state.Sessions {
+-		if len(s.Windows) == 0 {
+-			continue
+-		}
+-		active := 0
+-		for _, w := range s.Windows {
+-			if w.Active {
+-				active++
+-			}
+-		}
+-		if active != 1 {
+-			r.Status = CheckWarn
+-			r.Detail = fmt.Sprintf("session %q reports %d active tabs, want 1; Rex output may have changed", s.Label, active)
+-			r.FixHint = "KIT_TEST_REX=1 go test -run Live ./internal/liftoff"
+-			return r
+-		}
+-	}
+-	r.Status = CheckOK
+-	r.Detail = fmt.Sprintf("%d sessions", len(state.Sessions))
+-	return r
+-}
+-
+ func checkEditor() CheckResult {
+ 	r := CheckResult{Name: "editors"}
+ 	known := []struct{ App, Label string }{
+diff --git a/internal/liftoff/rex_test.go b/internal/liftoff/rex_test.go
+index 70a77cf..6716177 100644
+--- a/internal/liftoff/rex_test.go
++++ b/internal/liftoff/rex_test.go
+@@ -697,15 +697,3 @@ func TestRexOpenWorkspacesMatchesSavedSessionIDs(t *testing.T) {
+ 		t.Fatalf("open = %v", open)
+ 	}
+ }
+-
+-func TestCheckRexReportsSnapshotWithoutActiveTab(t *testing.T) {
+-	setStateDir(t)
+-	installFakeRex(t, RexState{Sessions: []RexSession{{SessionID: "session:a", Label: "a", Windows: []RexWindow{{WindowID: "window:a", Active: true}}}}})
+-	if r := checkRex(); r.Status != CheckOK {
+-		t.Fatalf("healthy snapshot = %+v", r)
+-	}
+-	installFakeRex(t, RexState{Sessions: []RexSession{{SessionID: "session:b", Label: "b", Windows: []RexWindow{{WindowID: "window:b"}}}}})
+-	if r := checkRex(); r.Status != CheckWarn || !strings.Contains(r.Detail, `"b" reports 0 active tabs`) {
+-		t.Fatalf("snapshot without active tab = %+v", r)
+-	}
+-}

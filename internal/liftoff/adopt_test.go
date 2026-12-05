@@ -1,39 +1,40 @@
 package liftoff
 
-import "testing"
+import (
+	"sort"
+	"testing"
+)
 
-func TestFindAdoptCandidates_FiltersAlreadyAdopted(t *testing.T) {
-	// Test the in-memory diff between a config + a fake worktree list, without
-	// needing git.
+func TestFindAdoptCandidatesSkipsConfiguredWorktrees(t *testing.T) {
+	l := newMasterRepo(t)
+	addWorktree(t, l, "alpha")
+	addWorktree(t, l, "beta")
+	gamma := addWorktree(t, l, "gamma")
 	c := &Config{Worktrees: map[string]WorktreeMeta{
-		"alpha": {Slot: 1},
-		"beta":  {Slot: 2},
+		"master": {Slot: 0},
+		"alpha":  {Slot: 1},
+		"beta":   {Slot: 2},
 	}}
 
-	// Simulate the filter loop directly: any wt name not in config is adoptable.
-	wts := []Worktree{
-		{Path: "/p/alpha", Branch: "alpha"},
-		{Path: "/p/beta", Branch: "feat/beta"},
-		{Path: "/p/gamma", Branch: "gamma"},
-		{Path: "/p/master", Bare: true},
+	cands, err := l.FindAdoptCandidates(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cands) != 1 || cands[0].Name != "gamma" || cands[0].Branch != "gamma" || pathKey(cands[0].Path) != pathKey(gamma) {
+		t.Fatalf("candidates = %+v, want only gamma at %s", cands, gamma)
 	}
 
-	cands := []AdoptCandidate{}
-	for _, w := range wts {
-		if w.Bare {
-			continue
-		}
-		name := w.Name()
-		if _, ok := c.Worktrees[name]; ok {
-			continue
-		}
-		cands = append(cands, AdoptCandidate{Name: name, Branch: w.Branch, Path: w.Path})
+	delete(c.Worktrees, "master")
+	cands, err = l.FindAdoptCandidates(c)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	if len(cands) != 1 {
-		t.Fatalf("expected 1 candidate, got %d: %+v", len(cands), cands)
+	var names []string
+	for _, cand := range cands {
+		names = append(names, cand.Name)
 	}
-	if cands[0].Name != "gamma" {
-		t.Errorf("expected gamma, got %s", cands[0].Name)
+	sort.Strings(names)
+	if len(names) != 2 || names[0] != "gamma" || names[1] != "master" {
+		t.Fatalf("candidate names = %v, want [gamma master]", names)
 	}
 }

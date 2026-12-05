@@ -209,8 +209,22 @@ func TestOwnedDatabaseDropChecksIdentityInSameSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := readCapture(t, capture)
-	if !strings.Contains(calls, "ON_ERROR_STOP=1") || !strings.Contains(calls, "system_identifier::text") || !strings.Contains(calls, "oid <> 42") || !strings.Contains(calls, `DROP DATABASE IF EXISTS "liftoff_feature"`) {
-		t.Fatalf("drop omitted a same-session identity guard: %s", calls)
+	// The fake psql carries out DROP DATABASE by running dropdb, so only psql
+	// lines show what kit sent.
+	var drops []string
+	for _, line := range strings.Split(calls, "\n") {
+		if strings.HasPrefix(line, "psql ") && strings.Contains(line, "DROP DATABASE") {
+			drops = append(drops, line)
+		}
+	}
+	if len(drops) != 1 {
+		t.Fatalf("want exactly one psql drop invocation, got %d:\n%s", len(drops), calls)
+	}
+	drop := drops[0]
+	guard := strings.Index(drop, "system_identifier::text")
+	if !strings.HasPrefix(drop, "psql ") || !strings.Contains(drop, "ON_ERROR_STOP=1") || !strings.Contains(drop, "oid <> 42") ||
+		guard < 0 || guard > strings.Index(drop, `DROP DATABASE IF EXISTS "liftoff_feature"`) {
+		t.Fatalf("drop is not guarded by an identity check in the same psql session: %s", drop)
 	}
 }
 

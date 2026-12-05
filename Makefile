@@ -2,7 +2,7 @@ PREFIX ?= $(HOME)/.local
 BIN := kit
 DIST := dist
 
-.PHONY: all build install uninstall test fmt vet tidy clean run demo
+.PHONY: all build install uninstall test test-race test-live fmt vet tidy clean run demo
 
 all: build
 
@@ -29,6 +29,13 @@ uninstall:
 
 test:
 	go test ./...
+
+test-race:
+	go test -race ./...
+
+test-live:
+	KIT_TEST_TWIG=1 go test ./internal/liftoff -run TestTwigLiveWorktree -v
+	KIT_TEST_REX=1 go test ./internal/liftoff -run 'TestRex.*Live' -v
 
 fmt:
 	go fmt ./...

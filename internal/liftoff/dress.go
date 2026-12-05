@@ -225,59 +225,23 @@ func (l Layout) planSteps(p DressPlan, slotResult *int) []step {
 			title: "allocate port slot",
 			phase: phaseTail, kind: "slot",
 			run: func(emit func(string)) error {
-				// Pre-probe candidate slots outside the flock to minimize lock
-				// hold time. The probe is best-effort; re-check inside the lock.
+				// Probe ports outside the config lock to keep its hold short; the
+				// locked pass re-checks from the probed slot upward.
 				cfg, err := LoadConfig()
 				if err != nil {
 					return err
 				}
-				used := map[int]bool{0: true}
-				for _, m := range cfg.Worktrees {
-					if m.Slot > 0 {
-						used[m.Slot] = true
-					}
+				probed, err := cfg.AllocateSlot(p.Name, PortsBindable)
+				if err != nil {
+					return err
 				}
-				freeSlot := 0
-				for slot := 1; slot <= 99; slot++ {
-					if used[slot] {
-						continue
-					}
-					if PortsBindable(slot) {
-						freeSlot = slot
-						break
-					}
-				}
-				if freeSlot == 0 {
-					return fmt.Errorf("no free slot ≤ 99 (you have a lot of worktrees!)")
-				}
-				// Lock only for the write, using the pre-probed slot.
 				var slot int
 				err = WithConfigLock(func(c *Config) error {
-					// Re-check: another kit process may have grabbed it.
-					if existing, ok := c.Worktrees[p.Name]; ok && existing.Slot > 0 {
-						slot = existing.Slot
-						return nil
-					}
-					for _, m := range c.Worktrees {
-						if m.Slot == freeSlot {
-							// Slot taken between probe and lock — fall back to full scan.
-							s, err := c.AllocateSlot(p.Name, PortsBindable)
-							if err != nil {
-								return err
-							}
-							slot = s
-							return nil
-						}
-					}
-					// Merge into the existing record: DatabaseName, paths,
-					// and session ownership recorded earlier in this run
-					// must survive slot allocation.
-					meta := c.Worktrees[p.Name]
-					meta.Slot = freeSlot
-					c.Worktrees[p.Name] = meta
-					c.TouchLastUsed(p.Name)
-					slot = freeSlot
-					return nil
+					s, err := c.AllocateSlot(p.Name, func(s int) bool {
+						return s == probed || (s > probed && PortsBindable(s))
+					})
+					slot = s
+					return err
 				})
 				if err != nil {
 					return err

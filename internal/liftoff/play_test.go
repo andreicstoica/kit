@@ -161,10 +161,7 @@ func TestFindSharedCeleryOwnerIgnoresPrivateVhostWorkers(t *testing.T) {
 	if err := WritePID("isolated", string(SvcCelery), os.Getpid()); err != nil {
 		t.Fatal(err)
 	}
-	cmd, err := CmdFile("isolated", string(SvcCelery))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cmd := CmdFile("isolated", string(SvcCelery))
 	if err := os.WriteFile(cmd, []byte("env: CELERY_BROKER_URL="+BrokerURL("kit-isolated")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

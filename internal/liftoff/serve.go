@@ -80,6 +80,19 @@ func serviceUp(name string, svc Service, ports Ports) bool {
 	return IsServiceAlive(name, svc, ports)
 }
 
+// AliveServices lists every managed service that is up, including opt-in
+// services such as MCP that DisplayServices leaves out. Use it for decisions
+// about running processes; use RunningCount for display.
+func AliveServices(name string, ports Ports) []Service {
+	var alive []Service
+	for _, svc := range AllServices {
+		if serviceUp(name, svc, ports) {
+			alive = append(alive, svc)
+		}
+	}
+	return alive
+}
+
 // RunningCount returns (alive, total) over DisplayServices.
 func RunningCount(name string, ports Ports) (int, int) {
 	alive := 0
@@ -117,13 +130,15 @@ type LaunchSpec struct {
 	Env      []string // additional env, merged with os.Environ
 }
 
-// pyVenv returns the configured python venv path.
+// pyVenv returns the python venv for backend services: KIT_PY_VENV, then the
+// py_venv setting, then ~/.envs/py314.
 func pyVenv() string {
-	if v := os.Getenv("KIT_PY_VENV"); v != "" {
-		return v
+	var setting string
+	if c, err := LoadConfig(); err == nil {
+		setting = c.Settings.PyVenv
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".envs", "py314")
+	return resolve("KIT_PY_VENV", setting, filepath.Join(home, ".envs", "py314"))
 }
 
 // shellWrap wraps a command in `bash -lc 'source <venv>/bin/activate && exec <cmd>'`
@@ -235,7 +250,7 @@ func baseSpec(worktree, worktreePath string, svc Service, p Ports) LaunchSpec {
 // Does not wait for readiness; use WaitForPort/WaitForPID.
 func StartService(spec LaunchSpec) (int, error) {
 	var pid int
-	err := withWorkspaceLock("start:"+spec.Worktree+":"+string(spec.Service), func() error {
+	err := WithWorkspaceLock("start:"+spec.Worktree+":"+string(spec.Service), func() error {
 		if current := ReadPID(spec.Worktree, string(spec.Service)); IsAlive(current) {
 			pid = current
 			return nil
@@ -252,10 +267,7 @@ func startService(spec LaunchSpec) (int, error) {
 	if _, err := RunDir(spec.Worktree); err != nil {
 		return 0, err
 	}
-	logPath, err := LogFile(spec.Worktree, string(spec.Service))
-	if err != nil {
-		return 0, err
-	}
+	logPath := LogFile(spec.Worktree, string(spec.Service))
 	logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return 0, err
@@ -263,13 +275,10 @@ func startService(spec LaunchSpec) (int, error) {
 	// logFile is closed after we hand it to the child.
 	defer logFile.Close()
 
-	cmdPath, err := CmdFile(spec.Worktree, string(spec.Service))
-	if err == nil {
-		body := fmt.Sprintf("cwd: %s\nargv: %s\nenv: %s\nstarted: %s\n",
-			spec.Cwd, strings.Join(spec.Argv, " "),
-			strings.Join(spec.Env, " "), time.Now().UTC().Format(time.RFC3339))
-		_ = os.WriteFile(cmdPath, []byte(body), 0o644)
-	}
+	body := fmt.Sprintf("cwd: %s\nargv: %s\nenv: %s\nstarted: %s\n",
+		spec.Cwd, strings.Join(spec.Argv, " "),
+		strings.Join(spec.Env, " "), time.Now().UTC().Format(time.RFC3339))
+	_ = os.WriteFile(CmdFile(spec.Worktree, string(spec.Service)), []byte(body), 0o644)
 
 	cmd := exec.Command(spec.Argv[0], spec.Argv[1:]...)
 	cmd.Dir = spec.Cwd

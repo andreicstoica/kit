@@ -166,11 +166,7 @@ func printMigrateSummary(layout liftoff.Layout, migrate migrateResult) {
 	case migrateUpgraded:
 		fmt.Println(tui.StyleOK.Render("✓ master DB (liftoff) upgraded to head."))
 	case migrateFailed:
-		if migrate.err != nil {
-			fmt.Println(tui.StyleErr.Render("✗ master DB migration failed: " + migrate.err.Error()))
-		} else {
-			fmt.Println(tui.StyleErr.Render("✗ master DB migration failed."))
-		}
+		fmt.Println(tui.StyleErr.Render("✗ master DB migration failed: " + migrate.err.Error()))
 	}
 	if migrate.status != migrateSkippedNoMigrate && migrate.status != migrateSkippedNotTrunk {
 		fmt.Println(tui.StyleDim.Render("  feature DBs were not migrated."))

@@ -10,15 +10,10 @@ import (
 	"time"
 )
 
-// The config lock protects individual writes, not an external create-then-save
-// operation. Serialize mutations per workspace so two opens cannot create two
-// serverside sessions and lose one of their ownership IDs. Other worktrees are
-// independent and do not wait on this lock.
-func withWorkspaceLock(key string, run func() error) error {
-	return WithWorkspaceLock(key, run)
-}
-
-// WithWorkspaceLock serializes operations that share external workspace resources.
+// WithWorkspaceLock serializes operations that share external workspace
+// resources. The config lock protects individual writes, not a
+// create-then-save sequence, so without this two opens could create two
+// server-side sessions and lose one ownership ID. Other worktrees do not wait.
 func WithWorkspaceLock(key string, run func() error) error {
 	dir := filepath.Join(configDir(), "workspace-locks")
 	if err := os.MkdirAll(dir, 0700); err != nil {

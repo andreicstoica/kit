@@ -166,19 +166,21 @@ func TestState_AllocateSlot_PortsFreeBumps(t *testing.T) {
 func TestState_TouchLastUsed(t *testing.T) {
 	setStateDir(t)
 	s, _ := LoadConfig()
-	_, _ = s.AllocateSlot("a", nil)
-	old := s.Worktrees["a"].LastUsed
-	time.Sleep(20 * time.Millisecond)
+	old := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	s.Worktrees["a"] = WorktreeMeta{Slot: 1, LastUsed: old}
 	s.TouchLastUsed("a")
-	if !s.Worktrees["a"].LastUsed.After(old) {
-		t.Errorf("LastUsed not advanced: %v vs %v", s.Worktrees["a"].LastUsed, old)
+	if got := s.Worktrees["a"]; !got.LastUsed.After(old) || got.Slot != 1 {
+		t.Errorf("after touch = %+v, want same slot and LastUsed after %v", got, old)
 	}
 }
 
 func TestState_TouchLastUsed_Missing(t *testing.T) {
 	setStateDir(t)
 	s, _ := LoadConfig()
-	s.TouchLastUsed("nope") // should not panic
+	s.TouchLastUsed("nope")
+	if _, ok := s.Worktrees["nope"]; ok {
+		t.Error("touching an unknown worktree created a record")
+	}
 }
 
 func TestConfig_Schema2_NewFieldsRoundTrip(t *testing.T) {
@@ -237,5 +239,53 @@ func TestState_SortedNames_RecencyFirst(t *testing.T) {
 		if got[i] != n {
 			t.Errorf("[%d] = %s, want %s", i, got[i], n)
 		}
+	}
+}
+
+func TestDressSlotStepRecordsCreatedAndSkipsTakenSlots(t *testing.T) {
+	setStateDir(t)
+	if err := WithConfigLock(func(c *Config) error {
+		c.Worktrees["taken"] = WorktreeMeta{Slot: 1}
+		c.Worktrees["fresh"] = WorktreeMeta{DatabaseName: "liftoff_fresh"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var slot int
+	for _, s := range (Layout{}).planSteps(DressPlan{Name: "fresh"}, &slot) {
+		if s.kind == "slot" {
+			if err := s.run(func(string) {}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := cfg.Worktrees["fresh"]
+	if slot < 2 || meta.Slot != slot || meta.Created.IsZero() || meta.DatabaseName != "liftoff_fresh" {
+		t.Fatalf("slot=%d meta=%+v; want slot>=2, Created set, DatabaseName kept", slot, meta)
+	}
+}
+
+func TestPyVenvPrecedence(t *testing.T) {
+	setStateDir(t)
+	t.Setenv("KIT_PY_VENV", "")
+	if err := WithConfigLock(func(c *Config) error {
+		c.Settings.PyVenv = "/opt/venvs/liftoff"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pyVenv(); got != "/opt/venvs/liftoff" {
+		t.Fatalf("pyVenv with py_venv setting = %q", got)
+	}
+	t.Setenv("KIT_PY_VENV", "/env/wins")
+	if got := pyVenv(); got != "/env/wins" {
+		t.Fatalf("pyVenv with KIT_PY_VENV = %q", got)
+	}
+	if got := venvBin("python"); got != "python" {
+		t.Fatalf("venvBin without the binary = %q, want PATH fallback", got)
 	}
 }

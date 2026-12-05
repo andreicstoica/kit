@@ -10,6 +10,7 @@ import (
 	"github.com/andreicstoica/kit/internal/liftoff"
 	"github.com/andreicstoica/kit/internal/tui"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 var linksCmd = &cobra.Command{
@@ -43,7 +44,7 @@ func runLinks(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	slot, err := resolveSlot(cfg, name)
+	slot, err := cfg.SlotFor(name)
 	if err != nil {
 		fmt.Println(tui.StyleWarn.Render(fmt.Sprintf("%s has no port slot — run `kit design` flow or `kit play` to allocate one.", name)))
 		return nil
@@ -107,7 +108,7 @@ func runLinks(cmd *cobra.Command, args []string) error {
 		}).
 		Headers("SERVICE", "URL", "STATE")
 
-	clickable := isTerminal(os.Stdout)
+	clickable := term.IsTerminal(int(os.Stdout.Fd()))
 	for _, r := range rows {
 		state := "stopped"
 		if r.live {

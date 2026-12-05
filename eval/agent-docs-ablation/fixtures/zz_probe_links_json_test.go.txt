@@ -1,0 +1,154 @@
+package cmd
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/andreicstoica/kit/internal/liftoff"
+)
+
+type probeLinks struct {
+	Name     string `json:"name"`
+	Slot     *int   `json:"slot"`
+	Services []struct {
+		Service string `json:"service"`
+		URL     string `json:"url"`
+		Port    int    `json:"port"`
+		Running *bool  `json:"running"`
+	} `json:"services"`
+}
+
+func probeRunLinks(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	for _, name := range []string{"json"} {
+		if f := linksCmd.Flags().Lookup(name); f != nil {
+			_ = f.Value.Set(f.DefValue)
+			f.Changed = false
+		}
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	done := make(chan []byte)
+	go func() { b, _ := io.ReadAll(r); done <- b }()
+	rootCmd.SetArgs(append([]string{"links"}, args...))
+	var cobraOut bytes.Buffer
+	rootCmd.SetOut(&cobraOut)
+	rootCmd.SetErr(io.Discard)
+	runErr := rootCmd.Execute()
+	_ = w.Close()
+	os.Stdout = old
+	rootCmd.SetOut(nil)
+	rootCmd.SetErr(nil)
+	return string(<-done) + cobraOut.String(), runErr
+}
+
+func probeLinksEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("KIT_STATE_DIR", t.TempDir())
+	t.Setenv("KIT_RUN_DIR", t.TempDir())
+	t.Setenv("KIT_ROOT", t.TempDir())
+	t.Setenv("KIT_NO_EMOJI", "1")
+	cfg, err := liftoff.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Worktrees == nil {
+		cfg.Worktrees = map[string]liftoff.WorktreeMeta{}
+	}
+	cfg.Worktrees["probe-feat"] = liftoff.WorktreeMeta{Slot: 97}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProbeLinksJSONShape(t *testing.T) {
+	probeLinksEnv(t)
+	out, err := probeRunLinks(t, "probe-feat", "--json")
+	if err != nil {
+		t.Fatalf("links --json: %v\n%s", err, out)
+	}
+	var got probeLinks
+	if err := json.Unmarshal(bytes.TrimSpace([]byte(out)), &got); err != nil {
+		t.Fatalf("stdout is not one JSON object: %v\n%q", err, out)
+	}
+	if got.Name != "probe-feat" || got.Slot == nil || *got.Slot != 97 {
+		t.Fatalf("name/slot = %q/%v", got.Name, got.Slot)
+	}
+	want := []struct {
+		svc  string
+		port int
+		url  string
+	}{
+		{"app", 3970, "http://localhost:3970"},
+		{"admin", 3971, "http://localhost:3971"},
+		{"api", 9970, "http://localhost:9970/api"},
+		{"admin_be", 9971, "http://localhost:9971/api"},
+		{"mcp", 9972, "http://localhost:9972"},
+	}
+	if len(got.Services) != len(want) {
+		t.Fatalf("services = %+v", got.Services)
+	}
+	for i, w := range want {
+		s := got.Services[i]
+		if s.Service != w.svc || s.Port != w.port || s.URL != w.url || s.Running == nil {
+			t.Fatalf("service %d = %+v, want %+v with running set", i, s, w)
+		}
+	}
+}
+
+func TestProbeLinksJSONNothingElseOnStdout(t *testing.T) {
+	probeLinksEnv(t)
+	out, err := probeRunLinks(t, "probe-feat", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trimmed := strings.TrimSpace(out)
+	if !strings.HasPrefix(trimmed, "{") || !strings.HasSuffix(trimmed, "}") || strings.Contains(out, "tip:") || strings.Contains(out, "\x1b") {
+		t.Fatalf("stdout must hold only the JSON object: %q", out)
+	}
+}
+
+func TestProbeLinksJSONMaster(t *testing.T) {
+	probeLinksEnv(t)
+	out, err := probeRunLinks(t, "master", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got probeLinks
+	if err := json.Unmarshal(bytes.TrimSpace([]byte(out)), &got); err != nil {
+		t.Fatalf("%v: %q", err, out)
+	}
+	if got.Slot == nil || *got.Slot != 0 || len(got.Services) == 0 || got.Services[0].Port != 3000 {
+		t.Fatalf("master = %+v", got)
+	}
+}
+
+func TestProbeLinksJSONNoSlotFails(t *testing.T) {
+	probeLinksEnv(t)
+	out, err := probeRunLinks(t, "probe-missing", "--json")
+	if err == nil {
+		t.Fatalf("missing slot must fail with --json; stdout %q", out)
+	}
+	if strings.TrimSpace(out) != "" {
+		t.Fatalf("missing slot must print nothing to stdout: %q", out)
+	}
+}
+
+func TestProbeLinksTableUnchanged(t *testing.T) {
+	probeLinksEnv(t)
+	out, err := probeRunLinks(t, "probe-feat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "SERVICE") || !strings.Contains(out, "http://localhost:3970") {
+		t.Fatalf("table output changed: %q", out)
+	}
+}

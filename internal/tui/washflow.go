@@ -97,7 +97,6 @@ type washModel struct {
 	updates      <-chan liftoff.StepUpdate
 	stepTitles   []string
 	stepStatuses []liftoff.StepStatus
-	stepLines    map[int][]string
 	failed       bool
 	failureErr   error
 
@@ -228,7 +227,6 @@ func NewWashModelFor(layout liftoff.Layout, preselected string) (tea.Model, erro
 		spinner:    sp,
 		help:       NewHelp(),
 		keys:       DefaultKeymap,
-		stepLines:  map[int][]string{},
 	}
 	if preselectedItem != nil {
 		m.selected = *preselectedItem
@@ -404,9 +402,6 @@ func (m *washModel) updateRunning(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.stepTitles[u.Index] = u.Title
 			}
 			m.stepStatuses[u.Index] = u.Status
-			if u.Line != "" {
-				m.stepLines[u.Index] = append(m.stepLines[u.Index], u.Line)
-			}
 			if u.Status == liftoff.StepFailed {
 				m.failed = true
 				m.failureErr = u.Err

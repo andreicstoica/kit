@@ -1,7 +1,6 @@
 package liftoff
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,25 +61,7 @@ func (l Layout) NewMigrations(oldRev, newRev string) ([]string, error) {
 // MasterBackendEnvDBName returns SQLALCHEMY_DATABASE_NAME from master's
 // backend/.env. Missing files or keys are reported as found=false.
 func (l Layout) MasterBackendEnvDBName() (name string, found bool, err error) {
-	path := filepath.Join(l.Master, "backend", ".env")
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if ok && key == "SQLALCHEMY_DATABASE_NAME" {
-			return strings.Trim(strings.TrimSpace(value), `"'`), true, nil
-		}
-	}
-	return "", false, nil
+	return DBNameFromEnv(l.Master)
 }
 
 func (l Layout) validateMasterAlembicDB() error {

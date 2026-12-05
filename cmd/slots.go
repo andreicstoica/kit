@@ -64,8 +64,8 @@ var slotsRenumberCmd = &cobra.Command{
 				continue
 			}
 			ports := liftoff.PortsForSlot(meta.Slot)
-			if running, _ := liftoff.RunningCount(name, ports); running > 0 {
-				return fmt.Errorf("%s has %d running service(s) — run `kit pause --all` first", name, running)
+			if running := liftoff.AliveServices(name, ports); len(running) > 0 {
+				return fmt.Errorf("%s has %d running service(s) — run `kit pause --all` first", name, len(running))
 			}
 		}
 
@@ -82,8 +82,14 @@ var slotsRenumberCmd = &cobra.Command{
 			rows = append(rows, row{name: n, from: m.Slot})
 		}
 		sort.Slice(rows, func(i, j int) bool { return rows[i].from < rows[j].from })
+		next := 1
 		for i := range rows {
-			rows[i].to = i + 1
+			// Skip bands another program holds; keep a row's own band.
+			for next != rows[i].from && !liftoff.PortsBindable(next) {
+				next++
+			}
+			rows[i].to = next
+			next++
 		}
 
 		// Build a diff to show; bail if no changes.

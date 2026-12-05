@@ -91,11 +91,11 @@ func TestPickerDigitsGoToFilterWhileFiltering(t *testing.T) {
 	// Enter filtering mode, then type a digit — it must NOT quick-pick.
 	m.Update(mkKey("/"))
 	if m.list.FilterState() != list.Filtering {
-		t.Skip("list did not enter filtering mode in this bubbles version")
+		t.Fatal("/ did not enter filtering mode")
 	}
 	m.Update(mkKey("2"))
-	if m.chosen != nil {
-		t.Fatalf("digit while filtering should not quick-pick, got %+v", m.chosen)
+	if m.chosen != nil || m.list.FilterValue() != "2" {
+		t.Fatalf("digit while filtering: filter=%q chosen=%+v, want filter \"2\" and no pick", m.list.FilterValue(), m.chosen)
 	}
 }
 

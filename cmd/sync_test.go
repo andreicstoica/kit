@@ -12,19 +12,29 @@ import (
 	"github.com/andreicstoica/kit/internal/liftoff"
 )
 
+// captureStdout drains the pipe while fn runs, so output larger than the
+// pipe buffer cannot block fn, and restores os.Stdout even if fn panics.
 func captureStdout(fn func()) string {
 	old := os.Stdout
 	r, w, err := os.Pipe()
 	if err != nil {
 		panic(err)
 	}
+	done := make(chan string)
+	go func() {
+		var buf bytes.Buffer
+		_, _ = io.Copy(&buf, r)
+		done <- buf.String()
+	}()
 	os.Stdout = w
-	fn()
-	_ = w.Close()
-	os.Stdout = old
-	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, r)
-	return buf.String()
+	func() {
+		defer func() {
+			os.Stdout = old
+			_ = w.Close()
+		}()
+		fn()
+	}()
+	return <-done
 }
 
 func writeTestFile(t *testing.T, dir, name, content string) {
@@ -167,11 +177,6 @@ func TestPrintMigrateSummary(t *testing.T) {
 				"connection refused",
 				"feature DBs were not migrated",
 			},
-		},
-		{
-			name: "failed without error",
-			in:   migrateResult{status: migrateFailed},
-			want: []string{"master DB migration failed"},
 		},
 	}
 

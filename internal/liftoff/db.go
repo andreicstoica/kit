@@ -2,7 +2,6 @@ package liftoff
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -122,25 +121,7 @@ func DropDB(name string, onLine LineFn) error {
 // a checkout actually uses, so a derived name is never dropped on a label
 // guess alone. Callers must not log the returned value.
 func DBNameFromEnv(worktreePath string) (name string, found bool, err error) {
-	path := filepath.Join(worktreePath, "backend", ".env")
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if ok && strings.TrimSpace(key) == "SQLALCHEMY_DATABASE_NAME" {
-			return strings.Trim(strings.TrimSpace(value), `"'`), true, nil
-		}
-	}
-	return "", false, nil
+	return envFileValue(filepath.Join(worktreePath, "backend", ".env"), "SQLALCHEMY_DATABASE_NAME")
 }
 
 // SweepOldTestDBs drops disconnected test databases whose data has not changed

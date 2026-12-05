@@ -45,7 +45,7 @@ fi
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			var out bytes.Buffer
-			err := printRemotePRs(&out, l)
+			err := printRemotePRsForVisibility(&out, l, false)
 			if (err != nil) != failure {
 				t.Fatalf("command error = %v, want error=%v", err, failure)
 			}

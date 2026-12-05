@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"golang.org/x/term"
 )
 
 // DetectTerminalBackground queries the terminal for its background color and
@@ -20,7 +21,7 @@ func DetectTerminalBackground() bool {
 		pinTheme(dark)
 		return dark
 	}
-	if !isTerminal(os.Stdin) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		SetDarkBackground(true)
 		return true
 	}
@@ -62,14 +63,6 @@ func rexBackgroundHint() (dark, ok bool) {
 	// AppleInterfaceStyle is absent in light mode, so an error means light.
 	style, err := readDefaults("-g", "AppleInterfaceStyle")
 	return err == nil && strings.EqualFold(style, "dark"), true
-}
-
-func isTerminal(f *os.File) bool {
-	fi, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return fi.Mode()&os.ModeCharDevice != 0
 }
 
 // detectTimeout bounds the background-color probe. Bubble Tea v2 sends no

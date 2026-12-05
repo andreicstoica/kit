@@ -325,8 +325,11 @@ type playProbeMsg struct{ running map[liftoff.Service]bool }
 func (m *playModel) probeRunning() tea.Cmd {
 	name, slot, svcs := m.chosen.name, m.chosen.slot, m.toggleSvcs
 	return func() tea.Msg {
-		ports := liftoff.PortsForSlot(slot)
 		running := make(map[liftoff.Service]bool, len(svcs))
+		if slot == 0 && !liftoff.IsMaster(name) {
+			return playProbeMsg{running: running} // slot 0 is master's band
+		}
+		ports := liftoff.PortsForSlot(slot)
 		for _, svc := range svcs {
 			running[svc] = liftoff.IsServiceAlive(name, svc, ports)
 		}
@@ -533,7 +536,7 @@ func (m *playModel) updateAdopt(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // runAdoptCmd adopts in a goroutine, emitting playAdoptedMsg on success
-// (retries transitionAfterToggle, now finding the slot) or playSetupErrMsg.
+// (so transitionAfterToggle can find the slot) or playSetupErrMsg.
 func (m *playModel) runAdoptCmd() tea.Cmd {
 	name := m.chosen.name
 	branch := m.adoptBranch
@@ -706,7 +709,7 @@ func (m *playModel) viewToggle() string {
 	var b strings.Builder
 	b.WriteString(StyleTitle.Render("kit play — "+m.chosen.name) + "\n\n")
 	ports := liftoff.PortsForSlot(m.chosen.slot)
-	if m.chosen.slot > 0 {
+	if m.chosen.slot > 0 || liftoff.IsMaster(m.chosen.name) {
 		b.WriteString(StyleDim.Render(fmt.Sprintf("local slot %d · website %d · admin %d · API %d · admin API %d\n", m.chosen.slot,
 			ports.App, ports.Admin, ports.API, ports.AdminBE)))
 	} else {
