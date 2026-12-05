@@ -372,9 +372,19 @@ func PauseAll(layout liftoff.Layout) error {
 	if err != nil {
 		return err
 	}
+	names := []string{"master"}
+	for name := range st.Worktrees {
+		if !liftoff.IsMaster(name) {
+			names = append(names, name)
+		}
+	}
 	count := 0
-	for name, meta := range st.Worktrees {
-		ports := liftoff.PortsForSlot(meta.Slot)
+	for _, name := range names {
+		slot, err := st.SlotFor(name)
+		if err != nil {
+			continue // no slot allocated, so no services were started
+		}
+		ports := liftoff.PortsForSlot(slot)
 		for _, svc := range liftoff.AllServices {
 			if !liftoff.IsServiceAlive(name, svc, ports) {
 				continue

@@ -239,3 +239,30 @@ func TestState_SortedNames_RecencyFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestDressSlotStepRecordsCreatedAndSkipsTakenSlots(t *testing.T) {
+	setStateDir(t)
+	if err := WithConfigLock(func(c *Config) error {
+		c.Worktrees["taken"] = WorktreeMeta{Slot: 1}
+		c.Worktrees["fresh"] = WorktreeMeta{DatabaseName: "liftoff_fresh"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var slot int
+	for _, s := range (Layout{}).planSteps(DressPlan{Name: "fresh"}, &slot) {
+		if s.kind == "slot" {
+			if err := s.run(func(string) {}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := cfg.Worktrees["fresh"]
+	if slot < 2 || meta.Slot != slot || meta.Created.IsZero() || meta.DatabaseName != "liftoff_fresh" {
+		t.Fatalf("slot=%d meta=%+v; want slot>=2, Created set, DatabaseName kept", slot, meta)
+	}
+}
