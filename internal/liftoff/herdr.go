@@ -107,12 +107,10 @@ func ReadHerdrState() (HerdrState, error) {
 
 // parseHerdrSnapshot decodes either the enveloped or the legacy flat snapshot.
 //
-// An envelope whose payload we cannot reach is a hard error rather than an
-// empty state: because encoding/json ignores unknown fields, reading the flat
-// shape out of an enveloped response used to yield zero workspaces with no
-// error, which callers could only read as "this workspace doesn't exist" —
-// so a Herdr format change surfaced as a bogus "created it but it isn't in
-// the snapshot" failure instead of a parse problem.
+// An envelope whose payload cannot be reached is an error, not an empty state.
+// encoding/json ignores unknown fields, so decoding an envelope as the flat
+// shape yields zero workspaces and no error. Callers would then report a Herdr
+// format change as a missing workspace instead of a parse problem.
 func parseHerdrSnapshot(out string) (HerdrState, error) {
 	var envelope herdrSnapshotEnvelope
 	if err := json.Unmarshal([]byte(out), &envelope); err == nil && envelope.Result != nil {

@@ -34,8 +34,7 @@ type OpenRequest struct {
 	Name   string
 	Path   string
 
-	// Explicit targets bypass the picker. When multiple are set, the first
-	// matching branch below wins: EditorFlag, Herdr, WorkspaceOnly.
+	// Explicit targets bypass the picker. At most one may be set; see Validate.
 	EditorFlag    string
 	Herdr         bool
 	Rex           bool

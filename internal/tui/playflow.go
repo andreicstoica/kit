@@ -533,7 +533,7 @@ func (m *playModel) updateAdopt(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // runAdoptCmd adopts in a goroutine, emitting playAdoptedMsg on success
-// (retries transitionAfterToggle, now finding the slot) or playSetupErrMsg.
+// (so transitionAfterToggle can find the slot) or playSetupErrMsg.
 func (m *playModel) runAdoptCmd() tea.Cmd {
 	name := m.chosen.name
 	branch := m.adoptBranch

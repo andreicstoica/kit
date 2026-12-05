@@ -509,7 +509,7 @@ func masterYarnInstall(layout liftoff.Layout) error {
 }
 
 // offerLumenRemoval uninstalls the old `lumen` diff viewer if it's still
-// present. kit's `diff` now drives `hunk`; leaving lumen around is harmless
+// present. kit's `diff` uses `hunk`; leaving lumen around is harmless
 // but confusing, so setup offers to clean it up. Skipped silently when lumen
 // isn't installed or brew isn't reachable.
 func offerLumenRemoval() error {

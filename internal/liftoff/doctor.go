@@ -127,8 +127,6 @@ func Summarize(results []CheckResult) Summary {
 	return s
 }
 
-// ---- individual checks ----
-
 func checkBrew() CheckResult {
 	r := CheckResult{Name: "brew"}
 	st := DetectBrew()
@@ -559,8 +557,6 @@ func checkKitConfig() CheckResult {
 	r.Detail = dir
 	return r
 }
-
-// ---- helpers ----
 
 func appExists(app string) bool {
 	for _, root := range []string{"/Applications", filepath.Join(os.Getenv("HOME"), "Applications")} {

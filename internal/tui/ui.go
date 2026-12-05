@@ -9,7 +9,6 @@ import (
 )
 
 // kit UI design language
-// =======================
 //
 // Every interactive prompt in kit is built from one of three primitives so
 // the experience is consistent no matter which command you're in:
@@ -53,8 +52,7 @@ func NewListDelegate() list.DefaultDelegate {
 }
 
 // StyleList applies kit's shared title style and help/filter defaults to a
-// freshly-built list.Model. Centralizes the per-list boilerplate that was
-// previously copy-pasted into every picker.
+// freshly-built list.Model.
 func StyleList(l *list.Model, title string, filtering bool) {
 	l.Title = title
 	l.Styles.Title = TitleStyle
@@ -63,9 +61,8 @@ func StyleList(l *list.Model, title string, filtering bool) {
 	shortcutHelp(l, "")
 }
 
-// NewAltView wraps content in a fullscreen alternate-screen view. Flows
-// whose program previously passed tea.WithAltScreen set this on every
-// View return instead (Bubble Tea v2 moved screen mode into the view).
+// NewAltView wraps content in a fullscreen alternate-screen view. Bubble Tea
+// v2 sets screen mode per view, so full-screen flows return it from every View.
 func NewAltView(content string) tea.View {
 	return NewAltViewWithStatus(content, nil)
 }
