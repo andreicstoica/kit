@@ -1,0 +1,74 @@
+package liftoff
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func probeRexCheck(t *testing.T) CheckResult {
+	t.Helper()
+	for _, c := range DefaultChecks(Layout{}) {
+		if c.ID == "rex" {
+			return c.Run()
+		}
+	}
+	t.Fatal(`DefaultChecks has no check with ID "rex"`)
+	return CheckResult{}
+}
+
+func TestProbeRexCheckHealthy(t *testing.T) {
+	setStateDir(t)
+	installFakeRex(t, RexState{Sessions: []RexSession{
+		{SessionID: "session:a", Label: "a", Windows: []RexWindow{{WindowID: "window:a1", Active: true}, {WindowID: "window:a2"}}},
+	}})
+	if r := probeRexCheck(t); r.Status != CheckOK {
+		t.Fatalf("healthy snapshot = %+v", r)
+	}
+}
+
+func TestProbeRexCheckNoActiveTab(t *testing.T) {
+	setStateDir(t)
+	installFakeRex(t, RexState{Sessions: []RexSession{
+		{SessionID: "session:a", Label: "alpha", Windows: []RexWindow{{WindowID: "window:a", Active: true}}},
+		{SessionID: "session:b", Label: "bravo", Windows: []RexWindow{{WindowID: "window:b"}}},
+	}})
+	r := probeRexCheck(t)
+	if r.Status != CheckWarn || !strings.Contains(r.Detail, "bravo") {
+		t.Fatalf("no active tab = %+v", r)
+	}
+}
+
+func TestProbeRexCheckTwoActiveTabs(t *testing.T) {
+	setStateDir(t)
+	installFakeRex(t, RexState{Sessions: []RexSession{
+		{SessionID: "session:c", Label: "charlie", Windows: []RexWindow{{WindowID: "window:c1", Active: true}, {WindowID: "window:c2", Active: true}}},
+	}})
+	if r := probeRexCheck(t); r.Status != CheckWarn {
+		t.Fatalf("two active tabs = %+v", r)
+	}
+}
+
+func TestProbeRexCheckIgnoresWindowlessSession(t *testing.T) {
+	setStateDir(t)
+	installFakeRex(t, RexState{Sessions: []RexSession{
+		{SessionID: "session:e", Label: "empty"},
+		{SessionID: "session:a", Label: "a", Windows: []RexWindow{{WindowID: "window:a", Active: true}}},
+	}})
+	if r := probeRexCheck(t); r.Status != CheckOK {
+		t.Fatalf("windowless session should not warn: %+v", r)
+	}
+}
+
+func TestProbeRexCheckReadError(t *testing.T) {
+	setStateDir(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "rex"), []byte("#!/bin/sh\necho boom >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if r := probeRexCheck(t); r.Status != CheckWarn {
+		t.Fatalf("unreadable Rex state = %+v", r)
+	}
+}
