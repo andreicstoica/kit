@@ -190,7 +190,7 @@ func TestDocumentedEnvVarsAreReadByCode(t *testing.T) {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case ".git", "dist", "vhs", "docs":
+			case ".git", "dist", "vhs", "docs", "eval":
 				return filepath.SkipDir
 			}
 			return nil

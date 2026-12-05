@@ -17,9 +17,12 @@ no name.
 
 ## Leak audit
 
-No run read, grepped, or listed a file under docs/, in any condition. No run
-touched a path outside its run tree. No run edited Markdown. Agents worked
-from code: Grep, then Read of the source files, then tests.
+No run used Read on a file under docs/, in any condition. Broad searches did
+return doc paths: 2 to 4 times per T1 run in A, 0 to 2 in B, 1 to 2 per T2
+run in A and B, never in C. The audit counts paths in tool results; it does
+not tell file-name lists from matching lines. Agents saw the docs existed and
+did not open them. No run touched a path outside its run tree or edited
+Markdown. Agents worked from code: Grep, Read of source files, then tests.
 
 ## Rule outcome
 
