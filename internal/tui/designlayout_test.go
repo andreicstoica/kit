@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/bubbles/v2/spinner"
 	"charm.land/lipgloss/v2"
 	"github.com/andreicstoica/kit/internal/liftoff"
 )
@@ -24,7 +23,7 @@ func mkDesignModel(width int) *designModel {
 	return &designModel{
 		answers:       &designAnswers{name: "user-prof-intro-preferences"},
 		worktree:      "/Users/acs/liftoff/user-prof-intro-preferences",
-		spinner:       spinner.New(),
+		spinner:       NewSpinner(),
 		anim:          NewAnimation(),
 		help:          NewHelp(),
 		stepTitles:    titles,

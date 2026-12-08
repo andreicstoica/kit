@@ -215,17 +215,13 @@ func NewWashModelFor(layout liftoff.Layout, preselected string) (tea.Model, erro
 	l := list.New(items, NewListDelegate(), 0, 0)
 	StyleList(&l, "kit wash — pick a workspace to delete", true)
 
-	sp := spinner.New()
-	sp.Spinner = spinner.Dot
-	sp.Style = lipgloss.NewStyle().Foreground(colorAccent)
-
 	m := &washModel{
 		layout:     layout,
 		stage:      washStageSelect,
 		list:       l,
 		dropDB:     true,
 		removeGtab: true,
-		spinner:    sp,
+		spinner:    NewSpinner(),
 		help:       NewHelp(),
 	}
 	if preselectedItem != nil {
@@ -534,20 +530,7 @@ func (m *washModel) viewRunning() string {
 	var b strings.Builder
 	b.WriteString(StyleTitle.Render("kit wash — "+m.selected.name) + "\n\n")
 	for i, t := range m.stepTitles {
-		var marker string
-		switch m.stepStatuses[i] {
-		case liftoff.StepRunning:
-			marker = m.spinner.View()
-		case liftoff.StepDone:
-			marker = StyleOK.Render(Glyph("done"))
-		case liftoff.StepSkipped:
-			marker = StyleDim.Render(Glyph("skipped"))
-		case liftoff.StepFailed:
-			marker = StyleErr.Render(Glyph("failed"))
-		default:
-			marker = StyleDim.Render(Glyph("pending"))
-		}
-		b.WriteString(fmt.Sprintf("  %s  %s\n", marker, t))
+		b.WriteString(fmt.Sprintf("  %s %s\n", stepMarker(m.stepStatuses[i], m.spinner), t))
 	}
 	if m.failed {
 		b.WriteString("\n" + StyleErr.Render("failed: "+m.failureErr.Error()) + "\n")

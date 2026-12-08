@@ -2,12 +2,15 @@ package tui
 
 import (
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/list"
+	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/andreicstoica/kit/internal/liftoff"
 )
 
 // kit UI design language
@@ -61,6 +64,39 @@ func StyleList(l *list.Model, title string, filtering bool) {
 	l.SetShowHelp(true)
 	l.SetFilteringEnabled(filtering)
 	shortcutHelp(l, "")
+}
+
+// circleSpinner is a 3x3 Braille full-circle spinner (two cells wide,
+// hollow center, 1-dot gap rotating clockwise around the 8-dot ring).
+var circleSpinner = spinner.Spinner{
+	Frames: []string{"⠮⠇", "⠧⠇", "⠯⠆", "⠯⠅", "⠯⠃", "⠏⠇", "⠫⠇", "⠭⠇"},
+	FPS:    time.Second / 10,
+}
+
+// NewSpinner returns kit's shared loading spinner styled with the current
+// accent color.
+func NewSpinner() spinner.Model {
+	return spinner.New(
+		spinner.WithSpinner(circleSpinner),
+		spinner.WithStyle(lipgloss.NewStyle().Foreground(colorAccent)),
+	)
+}
+
+// stepMarker returns a fixed 2-cell status marker for step lists so titles
+// stay aligned across pending, running, done, skipped, and failed rows.
+func stepMarker(status liftoff.StepStatus, sp spinner.Model) string {
+	switch status {
+	case liftoff.StepRunning:
+		return sp.View()
+	case liftoff.StepDone:
+		return StyleOK.Render(Glyph("done")) + " "
+	case liftoff.StepSkipped:
+		return StyleDim.Render(Glyph("skipped")) + " "
+	case liftoff.StepFailed:
+		return StyleErr.Render(Glyph("failed")) + " "
+	default:
+		return StyleDim.Render(Glyph("pending")) + " "
+	}
 }
 
 // NewAltView wraps content in a fullscreen alternate-screen view. Bubble Tea

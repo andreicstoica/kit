@@ -311,18 +311,7 @@ func (m *designModel) View() tea.View {
 		if m.stepStatuses[i] == liftoff.StepSkipped {
 			continue
 		}
-		var marker string
-		switch m.stepStatuses[i] {
-		case liftoff.StepRunning:
-			marker = m.spinner.View()
-		case liftoff.StepDone:
-			marker = StyleOK.Render(Glyph("done"))
-		case liftoff.StepFailed:
-			marker = StyleErr.Render(Glyph("failed"))
-		default:
-			marker = StyleDim.Render(Glyph("pending"))
-		}
-		line := fmt.Sprintf("  %s  %s", marker, friendlyDesignStepTitle(title))
+		line := fmt.Sprintf("  %s %s", stepMarker(m.stepStatuses[i], m.spinner), friendlyDesignStepTitle(title))
 		if m.stepElapsed[i] > 0 && m.stepStatuses[i] == liftoff.StepDone {
 			line += StyleDim.Render(fmt.Sprintf("  (%s)", m.stepElapsed[i].Round(10*time.Millisecond)))
 		}
@@ -496,10 +485,6 @@ func RunDesignTUI(layout liftoff.Layout, prefillName, checkoutBackend string) er
 		return errors.New("no name given")
 	}
 
-	sp := spinner.New()
-	sp.Spinner = spinner.Dot
-	sp.Style = lipgloss.NewStyle().Foreground(colorAccent)
-
 	sw := stopwatch.New(stopwatch.WithInterval(time.Second))
 
 	m := &designModel{
@@ -507,7 +492,7 @@ func RunDesignTUI(layout liftoff.Layout, prefillName, checkoutBackend string) er
 		answers:         answers,
 		worktree:        layout.WorktreePath(answers.name),
 		checkoutBackend: checkoutBackend,
-		spinner:         sp,
+		spinner:         NewSpinner(),
 		stopwatch:       sw,
 		anim:            NewAnimation(),
 		help:            NewHelp(),

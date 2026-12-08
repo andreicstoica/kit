@@ -57,9 +57,6 @@ func newMergedModel(layout liftoff.Layout) (tea.Model, error) {
 		// wash by default; anything else needs an explicit selection.
 		sel[i] = c.Safe()
 	}
-	sp := spinner.New()
-	sp.Spinner = spinner.Dot
-	sp.Style = lipgloss.NewStyle().Foreground(colorAccent)
 	return &mergedModel{
 		layout:     layout,
 		stage:      mergedStageSelect,
@@ -67,7 +64,7 @@ func newMergedModel(layout liftoff.Layout) (tea.Model, error) {
 		warnings:   scan.Warnings,
 		selected:   sel,
 		results:    map[string]string{},
-		spinner:    sp,
+		spinner:    NewSpinner(),
 		help:       NewHelp(),
 	}, nil
 }

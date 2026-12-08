@@ -173,10 +173,7 @@ func NewPlayModel(layout liftoff.Layout, cfg PlayConfig) (tea.Model, error) {
 	name := cfg.Name
 	only := cfg.Only
 
-	sp := spinner.New()
-	sp.Spinner = spinner.Dot
-	sp.Style = lipgloss.NewStyle().Foreground(colorAccent)
-	m.spinner = sp
+	m.spinner = NewSpinner()
 	m.stopwatch = stopwatch.New(stopwatch.WithInterval(time.Second))
 	m.help = NewHelp()
 
@@ -793,20 +790,7 @@ func (m *playModel) viewRun() string {
 	}
 	for _, svc := range m.runOrder {
 		st := m.runStatuses[svc]
-		var marker string
-		switch st {
-		case liftoff.StepRunning:
-			marker = m.spinner.View()
-		case liftoff.StepDone:
-			marker = StyleOK.Render(Glyph("done"))
-		case liftoff.StepSkipped:
-			marker = StyleDim.Render(Glyph("skipped"))
-		case liftoff.StepFailed:
-			marker = StyleErr.Render(Glyph("failed"))
-		default:
-			marker = StyleDim.Render(Glyph("pending"))
-		}
-		line := fmt.Sprintf("  %s  %s", marker, svc.Label())
+		line := fmt.Sprintf("  %s %s", stepMarker(st, m.spinner), svc.Label())
 		if u, ok := m.runURLs[svc]; ok {
 			line += "  " + StyleDim.Render(u)
 		} else if pid, ok := m.runPIDs[svc]; ok && st == liftoff.StepDone {

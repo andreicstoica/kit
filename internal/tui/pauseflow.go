@@ -61,10 +61,7 @@ func NewPauseModel(layout liftoff.Layout, cfg PauseConfig) (tea.Model, error) {
 		onlyServices:    cfg.Only,
 	}
 	name := cfg.Name
-	sp := spinner.New()
-	sp.Spinner = spinner.Dot
-	sp.Style = lipgloss.NewStyle().Foreground(colorAccent)
-	m.spinner = sp
+	m.spinner = NewSpinner()
 	m.help = NewHelp()
 
 	if name != "" {
@@ -334,20 +331,7 @@ func (m *pauseModel) viewRun() string {
 	b.WriteString(StyleTitle.Render("kit pause — "+m.chosen.name) + "\n\n")
 	for _, svc := range m.running {
 		st := m.statuses[svc]
-		var marker string
-		switch st {
-		case liftoff.StepRunning:
-			marker = m.spinner.View()
-		case liftoff.StepDone:
-			marker = StyleOK.Render(Glyph("done"))
-		case liftoff.StepSkipped:
-			marker = StyleDim.Render(Glyph("skipped"))
-		case liftoff.StepFailed:
-			marker = StyleErr.Render(Glyph("failed"))
-		default:
-			marker = StyleDim.Render(Glyph("pending"))
-		}
-		b.WriteString(fmt.Sprintf("  %s  %s\n", marker, svc.Label()))
+		b.WriteString(fmt.Sprintf("  %s %s\n", stepMarker(st, m.spinner), svc.Label()))
 	}
 	return b.String()
 }
