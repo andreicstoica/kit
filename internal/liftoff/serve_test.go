@@ -81,9 +81,33 @@ func TestSpecFor_API_ShellWrap(t *testing.T) {
 }
 
 func TestSpecFor_Celery(t *testing.T) {
+	setStateDir(t)
 	spec := SpecFor("voice-agent", "/wt", SvcCelery, PortsForSlot(1), CeleryBroker{})
 	if !strings.Contains(spec.Argv[2], "celery -A common.celery worker") {
 		t.Errorf("celery cmd = %s", spec.Argv[2])
+	}
+	if strings.Contains(spec.Argv[2], "--concurrency") || strings.Contains(spec.Argv[2], "--max-tasks-per-child") {
+		t.Errorf("unset limits must keep Celery defaults: %s", spec.Argv[2])
+	}
+}
+
+func TestSpecFor_Celery_ConfigLimits(t *testing.T) {
+	setStateDir(t)
+	if err := WithConfigLock(func(c *Config) error {
+		c.Settings.CeleryConcurrency = 2
+		c.Settings.CeleryMaxTasksPerChild = 50
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range []CeleryBroker{{}, {VHost: "kit-voice-agent"}} {
+		spec := SpecFor("voice-agent", "/wt", SvcCelery, PortsForSlot(1), b)
+		cmd := spec.Argv[2]
+		for _, want := range []string{" --concurrency=2", " --max-tasks-per-child=50"} {
+			if !strings.Contains(cmd, want) {
+				t.Errorf("broker=%+v cmd missing %q: %s", b, want, cmd)
+			}
+		}
 	}
 }
 

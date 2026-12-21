@@ -160,9 +160,28 @@ func SpecFor(worktree, worktreePath string, svc Service, p Ports, b CeleryBroker
 	if svc == SvcCelery && b.Isolated() {
 		// Only on a kit vhost: on the shared default vhost these queues hold
 		// every worktree's tasks, and this worker would run them with its code.
-		spec.Argv = shellWrap("celery -A common.celery worker --loglevel=INFO -Q " + CeleryQueues(worktreePath))
+		spec.Argv = shellWrap(celeryWorkerCmd(CeleryQueues(worktreePath)))
 	}
 	return spec
+}
+
+// celeryWorkerCmd builds the dev worker command. Celery defaults to one child
+// per CPU core, so every idle worktree otherwise keeps a full prefork pool
+// resident. The config.toml limits cap that; zero keeps Celery's default.
+func celeryWorkerCmd(queues string) string {
+	cmd := "celery -A common.celery worker --loglevel=INFO"
+	if queues != "" {
+		cmd += " -Q " + queues
+	}
+	if c, err := LoadConfig(); err == nil {
+		if c.Settings.CeleryConcurrency > 0 {
+			cmd += fmt.Sprintf(" --concurrency=%d", c.Settings.CeleryConcurrency)
+		}
+		if c.Settings.CeleryMaxTasksPerChild > 0 {
+			cmd += fmt.Sprintf(" --max-tasks-per-child=%d", c.Settings.CeleryMaxTasksPerChild)
+		}
+	}
+	return cmd
 }
 
 func baseSpec(worktree, worktreePath string, svc Service, p Ports) LaunchSpec {
@@ -225,7 +244,7 @@ func baseSpec(worktree, worktreePath string, svc Service, p Ports) LaunchSpec {
 			Worktree: worktree,
 			Service:  svc,
 			Cwd:      filepath.Join(worktreePath, "backend"),
-			Argv:     shellWrap("celery -A common.celery worker --loglevel=INFO"),
+			Argv:     shellWrap(celeryWorkerCmd("")),
 		}
 	case SvcBeat:
 		// celery beat writes its schedule shelve (celerybeat-schedule.{db,dir,

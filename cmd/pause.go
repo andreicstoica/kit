@@ -11,6 +11,7 @@ import (
 var (
 	pauseOnly []string
 	pauseAll  bool
+	pauseYes  bool
 )
 
 var pauseCmd = &cobra.Command{
@@ -30,21 +31,23 @@ Without a terminal, kit pause <name> stops the services with no confirm step.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		layout := liftoff.DefaultLayout()
 		if pauseAll {
-			if !interactive() {
-				return errors.New("kit pause --all needs a terminal to confirm")
-			}
-			accept, err := tui.RunConfirm(tui.ConfirmConfig{
-				Title:       "Stop every running service across every worktree?",
-				Description: "Destructive — kit-managed dev servers everywhere will be killed.",
-				Affirmative: "Yes, stop all",
-				Negative:    "Cancel",
-				Default:     true,
-			})
-			if err != nil {
-				return err
-			}
-			if !accept {
-				return nil
+			if !pauseYes {
+				if !interactive() {
+					return errors.New("kit pause --all needs a terminal to confirm (or pass --yes)")
+				}
+				accept, err := tui.RunConfirm(tui.ConfirmConfig{
+					Title:       "Stop every running service across every worktree?",
+					Description: "Destructive — kit-managed dev servers everywhere will be killed.",
+					Affirmative: "Yes, stop all",
+					Negative:    "Cancel",
+					Default:     true,
+				})
+				if err != nil {
+					return err
+				}
+				if !accept {
+					return nil
+				}
 			}
 			return tui.PauseAll(layout)
 		}
@@ -69,5 +72,7 @@ func init() {
 		"comma-separated services to stop (app,admin,api,admin_be,mcp,celery,beat)")
 	pauseCmd.Flags().BoolVar(&pauseAll, "all", false,
 		"stop every running service across every worktree (no picker)")
+	pauseCmd.Flags().BoolVar(&pauseYes, "yes", false,
+		"skip the confirmation prompt for --all")
 	rootCmd.AddCommand(pauseCmd)
 }

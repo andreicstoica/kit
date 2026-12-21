@@ -22,19 +22,21 @@ const (
 // existing env-var override; env wins at read time when set. Persisted by
 // `kit setup` and editable by hand.
 type Settings struct {
-	Root                 string `toml:"root,omitempty"`
-	MasterDir            string `toml:"master_dir,omitempty"`
-	GtabDir              string `toml:"gtab_dir,omitempty"`
-	MainBranch           string `toml:"main_branch,omitempty"`
-	PyVenv               string `toml:"py_venv,omitempty"`
-	Editor               string `toml:"editor,omitempty"`
-	LiftoffRepo          string `toml:"liftoff_repo,omitempty"`
-	HerdrSession         string `toml:"herdr_session,omitempty"`
-	HerdrLayout          string `toml:"herdr_layout,omitempty"`
-	WorkspaceBackend     string `toml:"workspace_backend,omitempty"`
-	WorkspaceLayout      string `toml:"workspace_layout,omitempty"`
-	RexMasterSession     string `toml:"rex_master_session_id,omitempty"`
-	RexMasterShellWindow string `toml:"rex_master_shell_window_id,omitempty"`
+	Root                   string `toml:"root,omitempty"`
+	MasterDir              string `toml:"master_dir,omitempty"`
+	GtabDir                string `toml:"gtab_dir,omitempty"`
+	MainBranch             string `toml:"main_branch,omitempty"`
+	PyVenv                 string `toml:"py_venv,omitempty"`
+	CeleryConcurrency      int    `toml:"celery_concurrency,omitempty"`
+	CeleryMaxTasksPerChild int    `toml:"celery_max_tasks_per_child,omitempty"`
+	Editor                 string `toml:"editor,omitempty"`
+	LiftoffRepo            string `toml:"liftoff_repo,omitempty"`
+	HerdrSession           string `toml:"herdr_session,omitempty"`
+	HerdrLayout            string `toml:"herdr_layout,omitempty"`
+	WorkspaceBackend       string `toml:"workspace_backend,omitempty"`
+	WorkspaceLayout        string `toml:"workspace_layout,omitempty"`
+	RexMasterSession       string `toml:"rex_master_session_id,omitempty"`
+	RexMasterShellWindow   string `toml:"rex_master_shell_window_id,omitempty"`
 }
 
 // CleanupIntent keeps retry behavior within the user's original cleanup choices.

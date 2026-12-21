@@ -264,6 +264,7 @@ func TestPrepareCeleryBroker_RespectsOverrides(t *testing.T) {
 }
 
 func TestSpecFor_Broker(t *testing.T) {
+	setStateDir(t)
 	b := CeleryBroker{VHost: "kit-google"}
 	p := PortsForSlot(1)
 
