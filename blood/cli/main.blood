@@ -11,6 +11,50 @@ pub enum Command {
         @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
         name: Option<str>,
     },
+    @cli.Command(help: "Start a worktree's services", alias: "start")
+    Play {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Services to start, comma-separated: app,admin,api,admin_be,mcp,celery,beat")
+        only: Option<str>,
+        @cli.Command(long: "no-celery", help: "Leave out the celery worker and beat")
+        no_celery: bool,
+    },
+    @cli.Command(help: "Stop a worktree's services", alias: "stop")
+    Pause {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Services to stop, comma-separated")
+        only: Option<str>,
+        @cli.Command(help: "Stop every service of every worktree; needs --yes")
+        all: bool,
+        @cli.Command(help: "Confirm --all")
+        yes: bool,
+    },
+    @cli.Command(help: "Stop services, then start them again", alias: "bounce")
+    Restart {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Services to restart, comma-separated; defaults to those running")
+        only: Option<str>,
+        @cli.Command(long: "keep-cache", help: "Keep the frontend's Vite cache")
+        keep_cache: bool,
+    },
+    @cli.Command(help: "Print a worktree's service logs", alias: "logs")
+    Log {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Services to show, comma-separated")
+        only: Option<str>,
+        @cli.Command(short: "n", default: "50", help: "Past lines to show per service")
+        lines: u64,
+        @cli.Command(short: "f", help: "Keep printing new lines")
+        follow: bool,
+        @cli.Command(long: "delete-all", help: "Empty every log instead; needs --yes")
+        delete_all: bool,
+        @cli.Command(help: "Confirm --delete-all")
+        yes: bool,
+    },
     @cli.Command(help: "List worktree names, one per line", hidden: true)
     Names,
 }
@@ -30,35 +74,61 @@ priv fn target(name: Option<str>, l: kitcore.Layout) -> str
     fail kitcore.Problem { message: "which worktree? Pass a name, or run this inside one" }
 }
 
-priv fn dispatch(cmd: Command, p: Paint) -> str
-    needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.ProcSys, std.sys.Net }
+/// The master checkout only counts when named, because play and pause there are rarely meant.
+priv fn feature_target(name: Option<str>, l: kitcore.Layout) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.FsSys }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let who = target(name, l)?
+    if name is .None && who == "master" { fail kitcore.Problem { message: "this is the master checkout; pass a worktree name, or `master`" } }
+    who
+}
+
+priv fn dispatch(cmd: Command, p: Paint)
+    needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.os.Libc }
     fails { kitcore.Problem, std.sys.IoError }
 {
     let c = kitcore.load_config()?
+    let l = kitcore.Layout.resolve(c.settings)
     match cmd {
-        .Slots => slots_text(c, p)
-        .Links { name } => {
-            let who = target(name, kitcore.Layout.resolve(c.settings))?
-            links(c, who, p)
+        .Slots => print(slots_text(c, p))?
+        .Links { name } => print(links(c, target(name, l)?, p))?
+        .Names => say(std.text.join(kitcore.known_names(c, l), "\n"))?
+        .Play { name, only, no_celery } => play(c, l, feature_target(name, l)?, only ?? "", no_celery, p)?
+        .Pause { name, only, all, yes } => {
+            if !all { return pause(c, feature_target(name, l)?, only ?? "", p)? }
+            if !yes { fail kitcore.Problem { message: "this stops every worktree's services; add --yes to go ahead" } }
+            if name.is_some() || only.is_some() { fail kitcore.Problem { message: "--all takes no name and no --only" } }
+            pause_all(c, p)?
         }
-        .Names => {
-            let out = std.text.join(kitcore.known_names(c, kitcore.Layout.resolve(c.settings)), "\n")
-            "$out\n"
+        .Restart { name, only, keep_cache } => restart(c, l, target(name, l)?, only ?? "", keep_cache, p)?
+        .Log { name, only, lines, follow, delete_all, yes } => {
+            let who = target(name, l)?
+            if !delete_all { return log(who, only ?? "", lines, follow, p)? }
+            if !yes { fail kitcore.Problem { message: "this empties every log of ${who}; add --yes to go ahead" } }
+            say("cleared ${kitcore.clear_logs(who)?} log file(s)")?
         }
     }
 }
 
+priv fn print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?
+}
+
 priv fn run(cmd: Command) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Stdio, std.os.Libc }
+    needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.os.Libc }
 {
     let auto = std.sys.ColorMode.Auto
     try {
-        let out = dispatch(cmd, Paint { on: auto.is_enabled(1), dark: true })?
-        std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())?
+        dispatch(cmd, Paint { on: auto.is_enabled(1), dark: true })?
         0
     } catch {
         kitcore.Problem { message } => complain(message)
-        std.sys.IoError { kind, path } => complain("${path}: ${std.sys.IoKind.message(kind)}")
+        std.sys.IoError { kind, path } => {
+            // The reader went away, as in `bkit log alpha | head`.
+            if kind == std.sys.IoKind.BrokenPipe { return 0 }
+            complain("${path}: ${std.sys.IoKind.message(kind)}")
+        }
     }
 }
 
@@ -70,7 +140,7 @@ priv fn complain(message: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.os.
 }
 
 pub fn main() -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Stdio, std.os.Libc }
+    needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.os.Libc }
 {
     cli.run<Command>() { cmd => run(cmd) }
 }

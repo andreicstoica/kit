@@ -70,6 +70,33 @@ priv fn real_path(p: str) -> str needs { std.sys.Fs } {
     try { std.sys.Fs.resolve(p)? } catch { std.sys.IoError { .. } => p.clone() }
 }
 
+priv fn exists(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+/// The checkout directory of `name`: the usual places first, then the recorded path, then git,
+/// which still knows a worktree that was moved or renamed.
+pub fn Layout.path_of(l: Layout, c: Config, name: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Problem } {
+    if name == "master" { return l.master.clone() }
+    let usual = std.path.join(l.root, name)
+    if exists(usual) { return usual }
+    let old = std.path.join(l.root, "liftoff-${name}")
+    if exists(old) { return old }
+    let known = c.find(name) ?? Worktree { name: name.clone() }
+    if exists(known.path) { return known.path.clone() }
+    let all = l.checkouts()
+    for k in all {
+        if !k.bare && k.name() == name && exists(k.path) { return k.path.clone() }
+    }
+    for k in all {
+        if !k.bare && !k.branch.is_empty() && (k.branch == name || k.branch == known.branch) && exists(k.path) { return k.path.clone() }
+    }
+    fail Problem { message: "worktree not found: ${usual}" }
+}
+
+pub fn Layout.master_is_repo(l: Layout) -> bool needs { std.sys.Fs } { exists(std.path.join(l.master, ".git")) }
+
 /// Every name a command accepts: master, then configured worktrees, then other checkouts.
 pub fn known_names(c: Config, l: Layout) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
     let names: Vec<str> = ["master"]

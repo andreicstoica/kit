@@ -3,6 +3,44 @@ namespace kitcore
 @derive(Copy, Eq)
 pub enum Service { App, Admin, Api, AdminBe, Mcp, Celery, Beat }
 
+/// Every service, in the order they start.
+pub fn all_services() -> Vec<Service> { [.App, .Admin, .Api, .AdminBe, .Mcp, .Celery, .Beat] }
+
+/// The name shown to people.
+pub fn Service.label(s: Service) -> str {
+    match s {
+        .App => "app frontend"
+        .Admin => "admin frontend"
+        .Api => "app backend"
+        .AdminBe => "admin backend"
+        .Mcp => "mcp"
+        .Celery => "celery worker"
+        .Beat => "celery beat"
+    }
+}
+
+/// Whether the service runs Liftoff's Python code, and so talks to the Celery broker.
+pub fn Service.is_backend(s: Service) -> bool { s != .App && s != .Admin }
+
+/// A comma-separated list as typed after `--only`.
+pub fn parse_services(list: str) -> Vec<Service> fails { Problem } {
+    let out: Vec<Service> = []
+    for part in list.split(",") {
+        let word = std.text.ascii_lower_str(part.trim())
+        if word.is_empty() { continue }
+        let found: Option<Service> = .None
+        for s in all_services() {
+            if s.id() == word { found = .Some(s) }
+        }
+        if word == "adminbe" || word == "admin-be" { found = .Some(.AdminBe) }
+        let .Some(s) = found else {
+            fail Problem { message: "unknown service \"${word}\" (valid: app, admin, api, admin_be, mcp, celery, beat)" }
+        }
+        if !out.contains(s) { out.push(s) }
+    }
+    out
+}
+
 /// The name used in PID, log and command file names. Go Kit reads the same files.
 pub fn Service.id(s: Service) -> str {
     match s {
@@ -34,9 +72,12 @@ pub fn run_dir(name: str) -> str needs { std.sys.Env } {
     std.path.join(std.path.join(std.sys.home_dir() ?? "/", ".config/kit/run"), name)
 }
 
+pub fn run_path(name: str, s: Service, ext: str) -> str needs { std.sys.Env } {
+    std.path.join(run_dir(name), "${s.id()}.$ext")
+}
+
 priv fn run_file(name: str, s: Service, ext: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    let path = std.path.join(run_dir(name), "${s.id()}.$ext")
-    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+    try { .Some(std.sys.Fs.read_text(run_path(name, s, ext))?) } catch {
         std.sys.IoError { .. } => .None
         std.Malformed { .. } => .None
     }
@@ -65,6 +106,38 @@ pub fn service_alive(name: str, s: Service, p: Ports) -> bool needs { std.sys.En
     if s.port(p) is .Some(port) { return port_listening(port) }
     if s == .Celery { return recorded_alive(name, .Celery) || recorded_alive(name, .Beat) }
     recorded_alive(name, s)
+}
+
+/// Like [[service_alive]], but Celery means the worker alone.
+pub fn service_up(name: str, s: Service, p: Ports) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net } {
+    if s == .Celery { recorded_alive(name, s) } else { service_alive(name, s, p) }
+}
+
+/// The broker that Kit passed to a service's last launch, or `""`.
+pub fn recorded_broker(name: str, s: Service) -> str needs { std.sys.Env, std.sys.Fs } {
+    let .Some(record) = run_file(name, s, "cmd") else { return "" }
+    broker_in(record) ?? ""
+}
+
+/// When Kit last launched the service.
+pub fn recorded_start(name: str, s: Service) -> Option<std.time.Timestamp> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(record) = run_file(name, s, "cmd") else { return .None }
+    for line in record.lines() {
+        if !line.starts_with("started: ") { continue }
+        let at: Option<std.time.Timestamp> = try std.time.parse_rfc3339(line["started: ".len()..line.len()].trim())
+        return at
+    }
+    .None
+}
+
+/// Deletes the PID file. A missing one is fine.
+pub fn forget_pid(name: str, s: Service) needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let path = run_path(name, s, "pid")
+    try { std.sys.Fs.remove(path)? } catch {
+        std.sys.IoError { kind, path: _ } => {
+            if kind != std.sys.IoKind.NotFound { fail Problem { message: "remove ${path}: ${std.sys.IoKind.message(kind)}" } }
+        }
+    }
 }
 
 priv fn broker_in(record: str) -> Option<str> {

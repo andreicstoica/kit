@@ -1,0 +1,169 @@
+/// The process table, and which processes belong to a service.
+namespace kitcore
+
+@derive(Copy)
+pub struct Proc {
+    pid: i32
+    ppid: i32
+    pgid: i32
+    zombie: bool
+    /// Seconds since the process started.
+    age: u64
+}
+
+pub struct Tag { pid: i32, tag: str }
+
+/// One read of the process table.
+pub struct Procs {
+    all: Vec<Proc>
+    tags: Vec<Tag>
+    /// This process, which no stop may ever signal.
+    own_pid: i32
+}
+
+/// Every process Kit starts carries this variable, and its children inherit it.
+pub fn service_tag(name: str, s: Service) -> str { "KIT_SERVICE=${name}/${s.id()}" }
+
+priv fn words(line: str) -> Vec<str> { [w.clone() for w in line.split(" ") if !w.is_empty()] }
+
+/// A decimal that fits a PID.
+priv fn number(s: str) -> Option<i32> {
+    let n = std.num.parse_i64(s.trim()) ?? -1
+    if n >= 0 && n <= 2147483647 { .Some(n.to_i32()) } else { .None }
+}
+
+/// `[[dd-]hh:]mm:ss`
+priv fn parse_age(s: str) -> Option<u64> {
+    let rest = s.clone()
+    let total: u64 = 0
+    if (try std.text.find(s, "-")) is .Ok(i) {
+        let .Some(days) = number(s[0..i]) else { return .None }
+        total = days.to_u64() * 86400
+        rest = s[i + 1..s.len()].clone()
+    }
+    let clock: u64 = 0
+    for part in rest.split(":") {
+        let .Some(n) = number(part) else { return .None }
+        clock = clock * 60 + n.to_u64()
+    }
+    .Some(total + clock)
+}
+
+priv fn parse_table(out: str) -> Vec<Proc> {
+    let all: Vec<Proc> = []
+    for line in out.lines() {
+        let f = words(line)
+        if f.len() < 5 { continue }
+        let .Some(pid) = number(f[0]) else { continue }
+        let .Some(ppid) = number(f[1]) else { continue }
+        let .Some(pgid) = number(f[2]) else { continue }
+        let .Some(age) = parse_age(f[4]) else { continue }
+        all.push(Proc { pid, ppid, pgid, zombie: f[3].starts_with("Z"), age })
+    }
+    all
+}
+
+priv fn parse_tags(out: str) -> Vec<Tag> {
+    let tags: Vec<Tag> = []
+    for line in out.lines() {
+        if !line.contains("KIT_SERVICE=") { continue }
+        let f = words(line)
+        let .Some(pid) = number(f[0]) else { continue }
+        for w in f {
+            if w.starts_with("KIT_SERVICE=") { tags.push(Tag { pid, tag: w.clone() }) }
+        }
+    }
+    tags
+}
+
+priv fn ps(args: Vec<str>) -> str needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command("/bin/ps")
+    for a in args { std.sys.arg(mut cmd, a) }
+    try { std.sys.Process.run_status(cmd)?.stdout } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "cannot read the process table: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+priv const COLUMNS: str = "pid=,ppid=,pgid=,stat=,etime="
+
+/// Fails when the table cannot be read, so that nothing gets signalled on a guess.
+pub fn Procs.read() -> Procs needs { std.sys.Process, std.sys.Fs } fails { Problem } {
+    let all = parse_table(ps(["-axo", COLUMNS])?)
+    if all.is_empty() { fail Problem { message: "cannot read the process table" } }
+    // `ps -E` appends each process's environment to its command. macOS hides it for its own
+    // programs, so a missing tag proves nothing.
+    let tags = parse_tags(ps(["-E", "-ww", "-axo", "pid=,command="])?)
+    // std has no public getpid.
+    let (own_pid, _) = std.sys.Fs.temp_seed("")
+    Procs { all, tags, own_pid }
+}
+
+pub fn Procs.find(t: Procs, pid: i32) -> Option<Proc> {
+    for p in t.all {
+        if p.pid == pid && !p.zombie { return .Some(p) }
+    }
+    .None
+}
+
+pub fn Procs.tagged(t: Procs, pid: i32, tag: str) -> bool {
+    for g in t.tags {
+        if g.pid == pid && g.tag == tag { return true }
+    }
+    false
+}
+
+/// A service's live processes. `groups` holds the members that lead a process group.
+pub struct Tree { pids: Vec<i32>, groups: Vec<i32> }
+
+/// Starts from `root` and every process tagged `tag`, then adds children and the members of
+/// groups that the tree leads, until nothing new turns up.
+pub fn Procs.tree(t: Procs, root: Option<i32>, tag: str) -> Tree {
+    let tree = Tree { pids: [], groups: [] }
+    loop {
+        let before = tree.pids.len()
+        for p in t.all {
+            if p.zombie || p.pid <= 1 || p.pid == t.own_pid || tree.pids.contains(p.pid) { continue }
+            let seed = root == .Some(p.pid) || t.tagged(p.pid, tag)
+            if seed || tree.pids.contains(p.ppid) || tree.groups.contains(p.pgid) {
+                tree.pids.push(p.pid)
+                if p.pgid == p.pid { tree.groups.push(p.pid) }
+            }
+        }
+        if tree.pids.len() == before { break }
+    }
+    tree
+}
+
+/// Which of `pids` still run. Zombies only wait for their parent, so they count as gone.
+pub fn running(pids: Vec<i32>) -> Vec<i32> needs { std.sys.Process } fails { Problem } {
+    if pids.is_empty() { return [] }
+    let list = std.text.join(["${p}" for p in pids], ",")
+    let live = parse_table(ps(["-p", list, "-o", COLUMNS])?)
+    [p.pid for p in live if !p.zombie]
+}
+
+priv fn table(rows: str, tags: str) -> Procs { Procs { all: parse_table(rows), tags: parse_tags(tags), own_pid: 99 } }
+
+test "ages" {
+    assert parse_age("00:05") == .Some(5)
+    assert parse_age("01:02:03") == .Some(3723)
+    assert parse_age("2-00:00:01") == .Some(172801)
+    assert parse_age("") == .None
+}
+
+test "a tree takes in grandchildren, their groups and tagged strays, and nothing else" {
+    let t = table(
+        "10 1 10 Ss 01:00\n11 10 10 S 01:00\n12 11 12 S 00:50\n13 1 12 S 00:50\n14 1 14 S 00:40\n15 11 10 Z 00:01\n20 1 20 S 00:40\n99 10 10 S 00:01\n",
+        "14 node KIT_SERVICE=a/api\n20 node KIT_SERVICE=a/app\n",
+    )
+    let tree = t.tree(.Some(10), "KIT_SERVICE=a/api")
+    tree.pids.sort()
+    assert tree.pids == [10, 11, 12, 13, 14]
+    tree.groups.sort()
+    assert tree.groups == [10, 12, 14]
+}
+
+test "a tag must match whole" {
+    let t = table("5 1 5 S 00:01\n", "5 node KIT_SERVICE=a/api2\n")
+    assert t.tree(.None, "KIT_SERVICE=a/api").pids.is_empty()
+}

@@ -1,0 +1,151 @@
+/// Which Celery broker a worktree's backend uses.
+namespace kitcore
+
+/// Liftoff's default broker, which every worktree shares.
+priv const LOCAL_BROKER: str = "pyamqp://guest@localhost:5672"
+
+/// The queues Liftoff pins tasks to. A worker only consumes the queues it is told to, so a new
+/// pinned queue in Liftoff has to be added here and in Go Kit.
+priv const PINNED_QUEUES: str = "celery,linkedin_import_only,interactive,signals_llm,signals_regen"
+
+/// `.None` means Kit leaves the broker alone.
+pub struct Broker { vhost: Option<str> }
+
+pub struct BrokerPlan { broker: Broker, note: str }
+
+pub fn broker_url(b: Broker) -> str {
+    if b.vhost is .Some(v) { "${LOCAL_BROKER}/${v}" } else { "" }
+}
+
+/// Eager tasks queued from async handlers are skipped, so an isolated worktree turns them off.
+pub fn broker_env(b: Broker) -> Vec<str> {
+    if b.vhost is .None { return [] }
+    ["CELERY_BROKER_URL=${broker_url(b)}", "CELERY_TASK_ALWAYS_EAGER=false"]
+}
+
+/// Characters outside this set would need escaping in a URL.
+priv fn vhost_for(name: str) -> str {
+    let out = "kit-"
+    for c in name.chars() {
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+        std.text.push_scalar(mut out, if plain { c } else { '-' })
+    }
+    out
+}
+
+/// Liftoff routes unpinned tasks to `dev.<checkout directory>`.
+pub fn queues(path: str) -> str needs { std.sys.Fs } { "dev.${base_name(real_path(path))},${PINNED_QUEUES}" }
+
+/// Kit may swap out an unset broker, Liftoff's default one, or the `memory://` placeholder that
+/// no worker can reach. Anything else is the user's choice.
+priv fn replaceable(raw: str) -> bool {
+    let url = raw.trim().clone()
+    if url.is_empty() { return true }
+    let .Ok(at) = try std.text.find(url, "://") else { return false }
+    let scheme = url[0..at].clone()
+    if scheme == "memory" { return true }
+    if scheme != "amqp" && scheme != "pyamqp" { return false }
+    let rest = url[at + 3..url.len()].clone()
+    let slash = std.text.find(rest, "/") ?? rest.len()
+    let vhost = rest[slash..rest.len()].clone()
+    let authority = rest[0..slash].clone()
+    let parts = authority.split("@")
+    let host = parts[parts.len() - 1].clone()
+    let bare = if host.starts_with("[") { host[0..(std.text.find(host, "]") ?? 0)].clone() } else { host[0..(std.text.find(host, ":") ?? host.len())].clone() }
+    let local = bare == "localhost" || bare == "127.0.0.1" || bare == "[::1" || bare == ""
+    local && (vhost == "" || vhost == "/" || vhost == "//")
+}
+
+/// The value a dotenv line gives `key`: any letter case, optional `export`, quotes, comments.
+priv fn dotenv_value(line: str, key: str) -> Option<str> {
+    let text = line.trim().clone()
+    if text.starts_with("export ") { text = text["export ".len()..text.len()].clone() }
+    let .Ok(eq) = try std.text.find(text, "=") else { return .None }
+    if std.text.ascii_lower_str(text[0..eq].trim()) != std.text.ascii_lower_str(key) { return .None }
+    let v = text[eq + 1..text.len()].trim().clone()
+    for q in ["\"", "'"] {
+        if v.starts_with(q) {
+            let inner = v[1..v.len()].clone()
+            if (try std.text.find(inner, q)) is .Ok(end) { return .Some(inner[0..end].clone()) }
+        }
+    }
+    if (try std.text.find(v, " #")) is .Ok(i) { return .Some(v[0..i].trim().clone()) }
+    .Some(v)
+}
+
+/// Whether `backend/.env` names a broker of the user's own. A file that cannot be read counts,
+/// because nothing proves that Kit may replace its broker.
+priv fn env_file_overrides(path: str) -> bool needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, path: _ } => { return kind != std.sys.IoKind.NotFound }
+        std.Malformed { .. } => { return true }
+    }
+    let found: Option<str> = .None
+    for line in text.lines() {
+        if dotenv_value(line, "CELERY_BROKER_URL") is .Some(v) { found = .Some(v) }
+    }
+    if found is .Some(v) { !replaceable(v) } else { false }
+}
+
+/// The broker Kit would give a worktree, without creating anything.
+pub fn plan_broker(name: str, path: str) -> BrokerPlan needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("CELERY_BROKER_URL") is .Some(raw) && !replaceable(raw) {
+        return BrokerPlan { broker: Broker { vhost: .None }, note: "celery broker: CELERY_BROKER_URL from your shell (not isolated by kit)" }
+    }
+    if env_file_overrides(std.path.join(path, "backend/.env")) {
+        return BrokerPlan { broker: Broker { vhost: .None }, note: "celery broker: CELERY_BROKER_URL from backend/.env (not isolated by kit)" }
+    }
+    let v = vhost_for(name)
+    BrokerPlan { broker: Broker { vhost: .Some(v.clone()) }, note: "celery broker: vhost ${v}" }
+}
+
+priv fn rabbitmqctl(args: Vec<str>) -> std.sys.Output needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let bin = std.sys.which("rabbitmqctl", .AllowScripts)
+    for p in ["/opt/homebrew/sbin/rabbitmqctl", "/usr/local/sbin/rabbitmqctl"] {
+        if bin is .None && (try std.sys.Fs.exists(p)).unwrap_or(false) { bin = .Some(p.clone()) }
+    }
+    let .Some(program) = bin else { fail Problem { message: "rabbitmqctl not found" } }
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 20_000_000_000)
+    try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "rabbitmqctl ${args[0]}: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+/// Creates the vhost and lets `guest` use it. Both steps may be repeated.
+pub fn ensure_vhost(vhost: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let steps: Vec<Vec<str>> = [["add_vhost", vhost.clone()], ["set_permissions", "-p", vhost.clone(), "guest", ".*", ".*", ".*"]]
+    for s in steps {
+        let out = rabbitmqctl(s)?
+        if (out.status == std.sys.Exit.Code { code: 0 }) { continue }
+        let said = "${out.stdout}${out.stderr}".trim().clone()
+        // Older RabbitMQ versions report an existing vhost as an error.
+        if s[0] == "add_vhost" && std.text.ascii_lower_str(said).contains("already") { continue }
+        let lines = said.split("\n")
+        fail Problem { message: "rabbitmqctl ${s[0]}: ${lines[lines.len() - 1]}" }
+    }
+}
+
+test "only Liftoff's own default broker is replaceable" {
+    for u in ["", "  ", "memory://", "pyamqp://guest@localhost:5672", "pyamqp://guest@localhost:5672/", "amqp://guest:guest@127.0.0.1:5672//", "amqp://guest@[::1]:5672"] {
+        assert replaceable(u)
+    }
+    for u in ["pyamqp://guest@localhost:5672/kit-google", "amqps://user:pw@mq.example.com:5671", "redis://localhost:6379/0", "not a url"] {
+        assert !replaceable(u)
+    }
+}
+
+test "dotenv lines" {
+    let k = "CELERY_BROKER_URL"
+    assert dotenv_value("CELERY_BROKER_URL=amqp://h", k) == .Some("amqp://h")
+    assert dotenv_value("  export CELERY_BROKER_URL = amqp://h  ", k) == .Some("amqp://h")
+    assert dotenv_value("CELERY_BROKER_URL=\"amqp://h#x\" # note", k) == .Some("amqp://h#x")
+    assert dotenv_value("celery_broker_url='amqp://h'", k) == .Some("amqp://h")
+    assert dotenv_value("CELERY_BROKER_URL=amqp://h # note", k) == .Some("amqp://h")
+    assert dotenv_value("# CELERY_BROKER_URL=amqp://h", k) == .None
+}
+
+test "vhost names need no escaping" {
+    assert vhost_for("fix_a.b/c") == "kit-fix_a.b-c"
+}

@@ -1,0 +1,63 @@
+/// File locks shared with Go Kit: same paths, same key names, same limits.
+namespace kitcore
+
+/// Polls without blocking until the lock is free or `limit_ms` has passed.
+priv fn poll_lock(path: str, limit_ms: u64, step_ms: i64, busy: str) -> std.os.Fd
+    needs { std.os.Libc, std.sys.Clock }
+    fails { Problem }
+{
+    let t0 = std.sys.Clock.now()
+    loop {
+        let got = try std.os.lock_file(path)
+        match move got {
+            .Ok(fd) => { return fd }
+            .Err(e) => {
+                if e.code != std.os.EAGAIN && e.code != std.os.EINTR {
+                    fail Problem { message: "lock ${path}: ${std.os.Errno.message(e)}" }
+                }
+            }
+        }
+        if (std.sys.Clock.now() - t0) / 1_000_000 > limit_ms { fail Problem { message: busy.clone() } }
+        std.sys.Clock.sleep(std.time.millis(step_ms))
+    }
+}
+
+priv fn make_dirs(path: str) needs { std.sys.Fs } fails { Problem } {
+    try { std.sys.Fs.make_dir_all(path)? } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "create ${path}: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+/// The lock Go Kit takes around every read-modify-write of `config.toml`.
+pub fn lock_config() -> std.os.Fd
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock }
+    fails { Problem }
+{
+    make_dirs(state_dir())?
+    let path = std.path.join(state_dir(), "config.lock")
+    poll_lock(path, 5000, 50, "config busy: timed out acquiring ${path}")?
+}
+
+/// Go Kit names a workspace lock file by the SHA-256 of its key.
+priv fn lock_name(key: str) -> str {
+    let hex = std.bytes.Bytes.new()
+    let digest = std.crypto.sha256(std.bytes.of_str(key).view_of())
+    for i in 0u64..32 { hex.push_hex(digest[i].to_u64(), 2, .Lower) }
+    "${hex.into_str_lossy()}.lock"
+}
+
+/// Serializes work on one named resource, such as `start:alpha:api`.
+pub fn lock_workspace(key: str) -> std.os.Fd
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock }
+    fails { Problem }
+{
+    let dir = std.path.join(state_dir(), "workspace-locks")
+    make_dirs(dir)?
+    poll_lock(std.path.join(dir, lock_name(key)), 15000, 20, "workspace \"${key}\" is busy; retry after the other operation completes")?
+}
+
+pub fn unlock(move fd: std.os.Fd) needs { std.sys.Fs } { std.sys.Fs.close_quiet(move fd) }
+
+test "lock names match Go" {
+    assert lock_name("start:alpha:api") == "7270d2f8422b7eed9365410318fe8b24badcf8a32fc24783d2c6980b6e7b48f6.lock"
+}

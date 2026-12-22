@@ -30,8 +30,8 @@ const config = `schema = 2
     parked = true
 `
 
-// goKit is built once for the whole package.
-var goKit string
+// Built once for the whole package.
+var goKit, fakeSvc string
 
 func TestMain(m *testing.M) { os.Exit(runAll(m)) }
 
@@ -44,9 +44,11 @@ func runAll(m *testing.M) int {
 		panic(err)
 	}
 	defer os.RemoveAll(dir)
-	goKit = filepath.Join(dir, "kit")
-	if out, err := exec.Command("go", "build", "-o", goKit, "github.com/andreicstoica/kit").CombinedOutput(); err != nil {
-		panic(string(out))
+	goKit, fakeSvc = filepath.Join(dir, "kit"), filepath.Join(dir, "fakesvc")
+	for out, pkg := range map[string]string{goKit: "github.com/andreicstoica/kit", fakeSvc: "github.com/andreicstoica/kit/blood/parity/fakesvc"} {
+		if msg, err := exec.Command("go", "build", "-o", out, pkg).CombinedOutput(); err != nil {
+			panic(string(msg))
+		}
 	}
 	return m.Run()
 }
@@ -107,6 +109,11 @@ func (f fixture) write(t *testing.T, name, body string, mode os.FileMode) {
 
 func (f fixture) run(t *testing.T, bin, cwd string, args ...string) result {
 	t.Helper()
+	for _, key := range []string{"HOME=", "KIT_STATE_DIR=", "KIT_RUN_DIR=", "KIT_ROOT="} {
+		if !strings.Contains(strings.Join(f.env, "\n"), key+f.dir) {
+			t.Fatalf("refusing to run without an isolated %s", key)
+		}
+	}
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = filepath.Join(f.dir, cwd)
 	cmd.Env = f.env
