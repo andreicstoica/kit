@@ -2,7 +2,7 @@ PREFIX ?= $(HOME)/.local
 BIN := kit
 DIST := dist
 
-.PHONY: all build install uninstall test test-race test-live fmt vet tidy clean run demo
+.PHONY: all build install uninstall test test-race test-live fmt vet tidy clean run demo blood blood-check
 
 all: build
 
@@ -57,3 +57,13 @@ demo:
 	@mkdir -p $(DIST)
 	go build -o $(DIST)/animgallery ./dev/animgallery
 	vhs vhs/anim.tape
+
+blood:
+	cd blood && blood build bkit.main -o bkit
+
+blood-check:
+	cd blood && blood check && blood lint && blood test
+	$(MAKE) blood
+	@# bkit must not pull in the GUI: libSystem is the only library it links.
+	@test "$$(otool -L blood/bkit | tail -n +2 | grep -vc libSystem)" = 0
+	BKIT="$(CURDIR)/blood/bkit" go test -count=1 ./blood/parity

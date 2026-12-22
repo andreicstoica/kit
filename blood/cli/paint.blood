@@ -1,0 +1,50 @@
+/// Colors for plain command output.
+namespace bkit
+
+@derive(Copy, Eq)
+pub enum Ink { Accent, Muted, Dim, Ok, Warn, Err }
+
+/// Text for a terminal, or the same text without escapes for a pipe or `NO_COLOR`.
+@derive(Copy)
+pub struct Paint { on: bool, dark: bool }
+
+/// Light and dark values of Kit's palette, as SGR `r;g;b`.
+priv fn rgb(i: Ink, dark: bool) -> str {
+    match i {
+        .Accent => if dark { "93;211;158" } else { "15;138;78" }
+        .Muted => if dark { "154;165;177" } else { "63;71;80" }
+        .Dim => if dark { "108;112;134" } else { "124;133;144" }
+        .Ok => if dark { "166;227;161" } else { "31;127;63" }
+        .Warn => if dark { "249;226;175" } else { "154;103;0" }
+        .Err => if dark { "243;139;168" } else { "185;28;28" }
+    }
+}
+
+pub fn Paint.ink(p: Paint, i: Ink, s: str) -> str {
+    if !p.on { return s.clone() }
+    "\x1b[38;2;${rgb(i, p.dark)}m$s\x1b[0m"
+}
+
+pub fn Paint.bold(p: Paint, i: Ink, s: str) -> str {
+    if !p.on { return s.clone() }
+    "\x1b[1;38;2;${rgb(i, p.dark)}m$s\x1b[0m"
+}
+
+/// An OSC 8 link, which terminals make clickable.
+pub fn Paint.link(p: Paint, url: str) -> str {
+    if !p.on { return url.clone() }
+    "\x1b]8;;$url\x1b\\$url\x1b]8;;\x1b\\"
+}
+
+/// `s` followed by spaces up to `width` columns, measured before color is added.
+pub fn pad(s: str, width: u64) -> str {
+    let out = s.clone()
+    for _ in s.len()..std.num.max(width, s.len()) { out.push(" ") }
+    out
+}
+
+test "no escapes reach a pipe" {
+    let p = Paint { on: false, dark: true }
+    assert p.bold(.Accent, "x") == "x" && p.link("http://a") == "http://a"
+    assert Paint { on: true, dark: true }.ink(.Dim, "x") == "\x1b[38;2;108;112;134mx\x1b[0m"
+}

@@ -1,0 +1,46 @@
+namespace kitcore
+
+/// The five ports assigned to one slot.
+@derive(Copy, Eq)
+pub struct Ports {
+    slot: u64
+    app: u16
+    admin: u16
+    api: u16
+    admin_be: u16
+    mcp: u16
+}
+
+/// Slot 0 is master (3000, 3001, 9000, 9001, 9002). Each later slot adds 10.
+pub fn Ports.for_slot(slot: u64) -> Ports {
+    let off = slot * 10
+    Ports {
+        slot: slot
+        app: (3000 + off).to_u16()
+        admin: (3001 + off).to_u16()
+        api: (9000 + off).to_u16()
+        admin_be: (9001 + off).to_u16()
+        mcp: (9002 + off).to_u16()
+    }
+}
+
+priv fn accepts(addr: std.sys.SocketAddr) -> bool needs { std.sys.Net } {
+    try {
+        let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 0, nsec: 50_000_000 }))?
+        std.sys.Net.close(move fd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Whether something listens on `port`. Vite binds `[::1]` and uvicorn `127.0.0.1`, so both count.
+pub fn port_listening(port: u16) -> bool needs { std.sys.Net } {
+    accepts(std.sys.SocketAddr.localhost(port)) || accepts(std.sys.SocketAddr.localhost_v6(port))
+}
+
+test "slots offset every port by ten" {
+    let p = Ports.for_slot(3)
+    assert p.app == 3030 && p.admin == 3031 && p.api == 9030 && p.admin_be == 9031 && p.mcp == 9032
+    assert Ports.for_slot(0).app == 3000
+}

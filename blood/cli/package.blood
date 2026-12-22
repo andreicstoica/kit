@@ -1,0 +1,8 @@
+/// The `bkit` command.
+Package {
+    name: "bkit"
+    version: "0.1.0"
+    entry: "bkit.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "kitcore" }]
+}

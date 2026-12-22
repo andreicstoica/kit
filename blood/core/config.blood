@@ -1,0 +1,101 @@
+/// `config.toml`, shared with Go Kit.
+namespace kitcore
+
+pub struct Settings {
+    root: str = ""
+    master_dir: str = ""
+    gtab_dir: str = ""
+    main_branch: str = ""
+    py_venv: str = ""
+    editor: str = ""
+}
+
+pub struct Worktree {
+    name: str
+    slot: u64 = 0
+    branch: str = ""
+    path: str = ""
+    parked: bool = false
+}
+
+pub struct Config {
+    settings: Settings
+    worktrees: Vec<Worktree>
+}
+
+priv fn text_of(t: toml.Value, key: str) -> str { t.get_str(key) ?? "" }
+
+/// Missing keys take their defaults, and unknown keys are ignored.
+pub fn Config.parse(text: str) -> Config fails { toml.Error } {
+    let doc = toml.parse(text)?
+    let c = Config { settings: Settings {}, worktrees: [] }
+    if doc.get_table("settings") is .Some(s) {
+        c.settings = Settings {
+            root: text_of(s, "root")
+            master_dir: text_of(s, "master_dir")
+            gtab_dir: text_of(s, "gtab_dir")
+            main_branch: text_of(s, "main_branch")
+            py_venv: text_of(s, "py_venv")
+            editor: text_of(s, "editor")
+        }
+    }
+    if doc.get_table("worktrees") is .Some(.Table(entries)) {
+        for e in entries {
+            let slot = e.value.get_int("slot") ?? 0
+            c.worktrees.push(Worktree {
+                name: e.key.clone()
+                slot: if slot > 0 { slot.to_u64() } else { 0 }
+                branch: text_of(e.value, "branch")
+                path: text_of(e.value, "path")
+                parked: e.value.get_bool("parked") ?? false
+            })
+        }
+    }
+    c
+}
+
+pub fn Config.find(c: Config, name: str) -> Option<Worktree> {
+    for w in c.worktrees {
+        if w.name == name { return .Some(w.clone()) }
+    }
+    .None
+}
+
+/// Master rides slot 0. A feature worktree without a slot has none, because slot 0's ports
+/// belong to master.
+pub fn Config.slot_for(c: Config, name: str) -> Option<u64> {
+    if name == "master" { return .Some(0) }
+    if c.find(name) is .Some(w) && w.slot > 0 { return .Some(w.slot) }
+    .None
+}
+
+/// `KIT_STATE_DIR`, else `~/.config/kit`.
+pub fn state_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("KIT_STATE_DIR") is .Some(d) { return d }
+    std.path.join(std.sys.home_dir() ?? "/", ".config/kit")
+}
+
+pub fn config_path() -> str needs { std.sys.Env } { std.path.join(state_dir(), "config.toml") }
+
+/// A missing file is an empty config.
+pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let path = config_path()
+    try {
+        if !std.sys.Fs.exists(path)? { return Config { settings: Settings {}, worktrees: [] } }
+        Config.parse(std.sys.Fs.read_text(path)?)?
+    } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "read ${path}: ${std.sys.IoKind.message(kind)}" },
+        std.Malformed { at } => fail Problem { message: "read ${path}: invalid UTF-8 at byte ${at}" },
+        toml.Error { line, col, offset: _, msg } => fail Problem { message: "parse ${path}: line ${line}, column ${col}: ${msg}" },
+    }
+}
+
+test "parse reads what Go Kit writes" {
+    let c = Config.parse("schema = 2\n\n[settings]\n  root = \"/w\"\n\n[worktrees]\n  [worktrees.alpha]\n    slot = 1\n    created = 2026-01-02T03:04:05Z\n    parked = true\n    future_key = 9\n  [worktrees.\"b.c\"]\n    slot = 0\n")?
+    assert c.settings.root == "/w"
+    assert c.worktrees.len() == 2
+    assert c.slot_for("alpha") == .Some(1)
+    assert c.slot_for("b.c") == .None
+    assert c.slot_for("master") == .Some(0)
+    assert c.slot_for("ghost") == .None
+}

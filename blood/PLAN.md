@@ -1,0 +1,73 @@
+# Porting Kit to Blood
+
+## Goal
+
+Port Kit from Go to [Blood](https://blood-lang.org) to test the language on a real app, find its limits and report them upstream. Speed is not a goal. A native GUI is a later addition.
+
+Status on 2026-12-22: feasibility checked with Blood 0.0.19 on macOS arm64, and this plan reviewed twice. The port has not started.
+
+## Decisions
+
+1. **UI library:** `pkg/tui` for the terminal, `pkg/ui` for the GUI. Rune and OpenTUI are not used.
+2. **Side by side:** Blood code lives in `blood/` and builds a binary called `bkit`. Go `kit` stays the released tool until cutover.
+3. **Workspace of separate packages:** `kit.core` (no UI), `kit.cli` (builds `bkit`, CLI and TUI) and `kit.gui`. Only `kit.gui` depends on `ui`: in one shared package, the CLI binary linked AppKit and Metal. CI checks the linked libraries of `bkit`.
+4. **Core reports typed events.** Both UIs show the same events and hold no business logic.
+5. **Go is the reference:** a parity test runs both binaries on the same fixture and compares stdout, exit code and state. It normalizes times, PIDs, temporary paths and ANSI codes, and compares TOML by value, because Go drops comments when it saves.
+6. **Pinned toolchain:** `toolchain: "0.0.19"` in `workspace.blood`. Upgrade between milestones, in its own commit.
+
+## Safety rules
+
+These hold from the first milestone.
+
+- **No automatic cleanup before M7.** Go `play` and `wash` delete old run folders and drop old test databases in the background. `bkit` does neither until M7.
+- **Isolated tests.** Tests override `HOME`, `KIT_STATE_DIR` and `KIT_RUN_DIR`, use disposable Git repos and put fake `launchctl`, `brew`, `gh`, `open`, `osascript`, `codesign`, `dropdb` and similar programs on `PATH`. The harness refuses to run if an override is missing.
+- **Shared locks.** Same paths and key names as Go. Poll without blocking, with Go's limits: 5 seconds for config, 15 for workspaces. Create lock files with mode 0600.
+- **Shared config.** Take the lock, read again, edit, then replace the file atomically. Keep keys that Blood does not know.
+- **Stopping processes.** Set and check Go's `KIT_SERVICE` tag. Refuse to signal a recorded PID that is not proven to be ours.
+- **No self-update in `bkit` before M8.** Go's `update` builds Go code and replaces the running binary.
+
+## What the test programs showed
+
+| Area | Result |
+|---|---|
+| Detached services, group signals, timeouts, exec, signals | Work. Group signals need the low-level `ProcSys` and `ffi` in the manifest. |
+| File locks and TOML shared with Go | Work in both directions. |
+| JSON, subcommands, completions | Work. No way was found to omit empty JSON fields. |
+| Table, filter, resize, spinner, spring, inline mode, light/dark, headless tests | Work. |
+| Select, multi-select, forms, filterable list, tree, styled table printed to stdout | Must be built. |
+| Native window | Builds. Not yet opened. |
+
+## Milestones
+
+Each one ends with `blood check`, `blood test`, `blood lint`, a build of every binary, the Go tests and the parity tests passing, plus new entries in `blood/LIMITS.md`. Building matters: upstream has open bugs where `check` passes and `build` fails.
+
+| # | Scope | Done when |
+|---|---|---|
+| M0 | Workspace, version pin, CI job, isolated parity harness, `bkit --version`. Throwaway probe: one background task streaming events into a terminal UI and a real window | CI passes and the probe works in both, or its limits are recorded |
+| M1 | Read-only core: config, paths, slots, ports, process liveness. Commands: `slots`, `links`. Shell completions | Output matches Go Kit on named fixtures |
+| M2 | Config writes, every lock type, process wrapper. Headless `play`, `pause`, `restart`, `log` for worktrees already in the config | Go and Blood respect each other's locks with no lost updates, and stop each other's test services. Tests cover reused PIDs, zombies and grandchildren |
+| M3 | TUI base: theme, select, multi-select, form, filterable list. The five animations. Root menu built from the commands that exist | Headless frame tests pass and you approve the look |
+| M4 | TUI log viewer, `play` and `pause`, without the adopt prompt | You use `bkit` for start, stop and logs for five working days with no orphaned process or damaged state file |
+| M5 | GUI prototype: worktree list, status, links, start and stop | The window controls fixture worktrees, and you decide whether to continue it |
+| M6 | Git, GitHub, Rex, Herdr (including the `kit-herdr` name), Ghostty and editors. `lineup`, `open`, `focus`, `swap`, `close`, `park`, `resume`, `remote`, `agent` with `install` and `launch`, `enter`, `diff`, `submit`, `rex`, `adopt` and its prompt in `play` | Fake-program tests pass, plus one opt-in live Rex run |
+| M7 | `design`, `db`, `sync`, `wash`, `reconcile`, `migrate`, `slots renumber`, `idle` with `enable` and `disable`, `doctor`, `setup`, background cleanup | Every Go safety test maps to a named Blood test, and you approve before the first live run |
+| M8 | `update`, installer, release binaries, cutover of the `kit` name and the idle launch agent | Install, update and rollback each rehearsed, then you approve |
+
+## When to stop
+
+Pause and decide together if any of these happens:
+
+- A compiler bug blocks a milestone with no safe workaround.
+- Safe Blood code corrupts memory, or writes wrong data to a state file.
+- A Blood upgrade needs more rework than the milestone it interrupts.
+
+M7 does not start until M4's five days have passed. Blood is pre-alpha, and M7 deletes worktrees and databases.
+
+## Contributing upstream
+
+Blood does not take outside pull requests, so we contribute issues. For each problem: reduce it to a small example, retest on the latest release, search for duplicates, log it in `blood/LIMITS.md`, then ask before posting. Memory-safety problems go through GitHub's private advisory form.
+
+## Open decisions
+
+1. **Platform:** Blood binaries need macOS 15+ on Apple Silicon. Does anyone run Kit on an Intel Mac? Needed by M8.
+2. **Distribution:** Go Kit installs with `go install`. Blood Kit would ship prebuilt binaries instead. Needed by M8.

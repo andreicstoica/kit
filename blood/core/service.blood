@@ -1,0 +1,112 @@
+namespace kitcore
+
+@derive(Copy, Eq)
+pub enum Service { App, Admin, Api, AdminBe, Mcp, Celery, Beat }
+
+/// The name used in PID, log and command file names. Go Kit reads the same files.
+pub fn Service.id(s: Service) -> str {
+    match s {
+        .App => "app"
+        .Admin => "admin"
+        .Api => "api"
+        .AdminBe => "admin_be"
+        .Mcp => "mcp"
+        .Celery => "celery"
+        .Beat => "beat"
+    }
+}
+
+pub fn Service.port(s: Service, p: Ports) -> Option<u16> {
+    match s {
+        .App => .Some(p.app)
+        .Admin => .Some(p.admin)
+        .Api => .Some(p.api)
+        .AdminBe => .Some(p.admin_be)
+        .Mcp => .Some(p.mcp)
+        .Celery => .None
+        .Beat => .None
+    }
+}
+
+/// `KIT_RUN_DIR/<name>`, else `~/.config/kit/run/<name>`.
+pub fn run_dir(name: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("KIT_RUN_DIR") is .Some(d) { return std.path.join(d, name) }
+    std.path.join(std.path.join(std.sys.home_dir() ?? "/", ".config/kit/run"), name)
+}
+
+priv fn run_file(name: str, s: Service, ext: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.path.join(run_dir(name), "${s.id()}.$ext")
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+    }
+}
+
+/// The recorded PID, whether or not it still runs.
+pub fn read_pid(name: str, s: Service) -> Option<i32> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(text) = run_file(name, s, "pid") else { return .None }
+    let n = std.num.parse_i64(text.trim()) ?? 0
+    if n > 0 && n <= 2147483647 { .Some(n.to_i32()) } else { .None }
+}
+
+/// Signal 0 checks that a process exists without touching it.
+pub fn pid_alive(pid: i32) -> bool needs { std.sys.ProcSys } {
+    if pid <= 0 { return false }
+    try { let _ = std.sys.ProcSys.send_signal(pid, 0)?; true } catch { std.os.Errno { .. } => false }
+}
+
+priv fn recorded_alive(name: str, s: Service) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys } {
+    if read_pid(name, s) is .Some(pid) { pid_alive(pid) } else { false }
+}
+
+/// A listening port counts as alive: `uvicorn --reload` replaces the recorded process.
+/// Celery has no port and counts as alive while its worker or its beat runs.
+pub fn service_alive(name: str, s: Service, p: Ports) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net } {
+    if s.port(p) is .Some(port) { return port_listening(port) }
+    if s == .Celery { return recorded_alive(name, .Celery) || recorded_alive(name, .Beat) }
+    recorded_alive(name, s)
+}
+
+priv fn broker_in(record: str) -> Option<str> {
+    for line in record.lines() {
+        if !line.starts_with("env: ") { continue }
+        let env = line.clone()
+        for kv in env.split(" ") {
+            if kv.starts_with("CELERY_BROKER_URL=") {
+                return .Some(kv["CELERY_BROKER_URL=".len()..kv.len()].clone())
+            }
+        }
+    }
+    .None
+}
+
+/// The vhost of the broker that the running backend services started with. The outer `None`
+/// means nothing runs, and the inner one that Kit did not isolate the broker.
+pub fn running_vhost(name: str, p: Ports) -> Option<Option<str>> needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net } {
+    let order: Vec<Service> = [.Celery, .Api, .AdminBe, .Mcp]
+    for s in order {
+        if !service_alive(name, s, p) { continue }
+        let .Some(record) = run_file(name, s, "cmd") else { return .Some(.None) }
+        let .Some(url) = broker_in(record) else { return .Some(.None) }
+        let parts = url.split("/")
+        return .Some(.Some(parts[parts.len() - 1].clone()))
+    }
+    .None
+}
+
+test "broker comes from the env line" {
+    let rec = "cwd: /x\nargv: bash -lc CELERY_BROKER_URL=no\nenv: A=1 CELERY_BROKER_URL=amqp://h/kit-alpha B=2\nstarted: x\n"
+    assert broker_in(rec) == .Some("amqp://h/kit-alpha")
+    assert broker_in("env: A=1\n") == .None
+}
+
+test "a pid file must hold a positive number" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("KIT_RUN_DIR", "/run")])?) } {
+        std.sys.Fs.make_dir_all("/run/a")?
+        std.sys.write_text("/run/a/app.pid", "4242\n")?
+        std.sys.write_text("/run/a/api.pid", "-1\n")?
+        assert read_pid("a", .App) == .Some(4242)
+        assert read_pid("a", .Api) == .None
+        assert read_pid("a", .Mcp) == .None
+    }
+}
