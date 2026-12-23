@@ -115,12 +115,18 @@ priv fn Scrub.chore_lines(w: Scrub) -> Vec<Vec<Bit>> {
     out
 }
 
-/// The outcome. It is also printed after the screen closes.
+/// What went wrong, for the error that ends the command.
+pub fn Scrub.failure(w: Scrub) -> str {
+    "${w.name} was not ${if w.chores.is_empty() { "washed" } else { "completely washed" }}\n${w.problem}"
+}
+
+/// The outcome. A good one is also printed after the screen closes.
 pub fn Scrub.summary(w: Scrub) -> Vec<Vec<Bit>> {
     if w.stage != .Over { return [[inked("cancelled; nothing was removed", .Warn)]] }
     if !w.problem.is_empty() {
-        let out: Vec<Vec<Bit>> = [[strong("✗ ${w.name} was not ${if w.chores.is_empty() { "washed" } else { "completely washed" }}", .Err)]]
-        for l in w.problem.lines() { out.push([inked("  ${l}", .Text)]) }
+        let rows = w.failure().split("\n")
+        let out: Vec<Vec<Bit>> = [[strong("✗ ${rows[0]}", .Err)]]
+        for l in rows[1..rows.len()] { out.push([inked("  ${l}", .Text)]) }
         return out
     }
     let out: Vec<Vec<Bit>> = [[strong("✓ ${w.name} is washed", .Ok)]]

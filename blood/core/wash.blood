@@ -198,6 +198,10 @@ priv fn removable(c: Config, l: Layout, name: str, here: str) -> WashScan
     if has_session(w, s.path) && (inside == home || inside.starts_with("${home}/")) {
         fail Problem { message: "this would close the terminal it runs in; start it from outside ${name}" }
     }
+    // The folder says nothing about whose session a pane belongs to.
+    if in_own_session(w, s.path) {
+        fail Problem { message: "this terminal is in the Rex session of ${name}, which wash closes; start it from another session" }
+    }
     s
 }
 

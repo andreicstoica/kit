@@ -3,6 +3,7 @@ package parity
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -193,6 +194,32 @@ func TestWashIsNeverStuck(t *testing.T) {
 	if r := f.run(t, f.bkit, "root/"+name+"-two", "wash", name, "--yes"); r.code != 0 {
 		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
 	}
+
+	// The pane belongs to a session, whichever folder it is in.
+	name += "-two"
+	f.set(t, name, `rex_session_id = "own"`)
+	f.write(t, "home/rex.json", `{"sessions":[{"session_id":"own","label":"x","windows":[]},{"session_id":"other","label":"y","windows":[]}]}`, 0o600)
+	inside := f
+	inside.env = append(slices.Clone(f.env), "REX_BLOCK=block:own")
+	if r := inside.run(t, f.bkit, "root", "wash", name, "--yes"); r.code != 1 || !strings.Contains(r.out+r.err, "from another session") || !f.exists("root/"+name) {
+		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
+	}
+	f.didNot(t, "rex kill")
+	s := inside.open(t, "wash", name)
+	s.wait("enter exit")
+	s.press("\r")
+	s.end(1)
+	// Said once more after the screen, as the error, and nothing beside it.
+	if _, after, _ := strings.Cut(s.text(), "ERROR"); !strings.Contains(after, "was not washed") || strings.Contains(s.text(), "did not finish") {
+		t.Errorf("%s", s.text())
+	}
+	outside := f
+	outside.env = append(slices.Clone(f.env), "REX_BLOCK=block:other")
+	outside.ok(t, f.bkit, "wash", name, "--yes")
+	f.gone(t, name)
+	mustContain(t, f.calls(t), "rex kill own")
+	f.shared(t, name)
+	name = wt + "fix"
 
 	// With the folder gone too, the record still says which session to close.
 	name += "-two"

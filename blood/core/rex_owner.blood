@@ -50,6 +50,19 @@ pub fn rex_owner(session: str) -> str needs { std.sys.Env, std.sys.Fs } fails { 
     fail Problem { message: "Rex session ${session} is not mapped to one Kit workspace; use Rex's sidebar or Cmd+K to select one" }
 }
 
+/// Whether this process runs in a pane of a Rex session that belongs to `w`. Closing that session
+/// would end the process.
+priv fn in_own_session(w: Worktree, path: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var_non_empty("REX_BLOCK").is_none() { return false }
+    let mine: Vec<str> = []
+    if !w.rex_session.is_empty() { mine.push(w.rex_session.clone()) }
+    if (try live_imports(w.name, path)) is .Ok(ids) { for id in ids { mine.push(id.clone()) } }
+    if mine.is_empty() { return false }
+    let said = try { text_at(parse_json(run_rex(["do", "-e", "return {session_id=rex.session_id}"], false)?, "Rex session")?, "session_id") }
+    // When Rex does not answer, it does not close a session either.
+    said is .Ok(id) && mine.contains(id)
+}
+
 /// Closes the Rex tab that this process runs in, if nothing else is in it. That ends the process,
 /// so it must be the last thing done. Outside Rex it does nothing.
 pub fn close_own_rex_tab() needs { std.sys.Env, std.sys.Fs, std.sys.Process } {

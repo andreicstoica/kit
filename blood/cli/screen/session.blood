@@ -187,9 +187,8 @@ priv fn run_screen(mut h: Home, name: str, remote: bool, d: Desk, p: Paint)
         return
     }
     if h.page == .Wash {
-        print(printed(h.scrub.summary(), ink))?
-        if !h.scrub.problem.is_empty() { fail kitcore.Problem { message: "bkit wash did not finish" } }
-        return
+        if !h.scrub.problem.is_empty() { fail kitcore.Problem { message: h.scrub.failure() } }
+        return print(printed(h.scrub.summary(), ink))?
     }
     if !h.problem.is_empty() { fail kitcore.Problem { message: h.problem.clone() } }
     // The list stays on screen, as Go Kit leaves it.

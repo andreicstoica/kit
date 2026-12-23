@@ -170,6 +170,8 @@ func fakeRex(args []string) error {
 	kind := ""
 	switch {
 	case script == "":
+	case script == "return {session_id=rex.session_id}":
+		kind = "own session"
 	case strings.Contains(script, "rex.layout.horizontal"):
 		kind = "simple"
 	case strings.Contains(script, "session.create"):
@@ -274,6 +276,8 @@ func fakeRex(args []string) error {
 		s.Windows = append(s.Windows, fakeWindow{ID: id, Label: in.Label})
 		store("rex.json", state)
 		print(map[string]string{"window_id": id})
+	case kind == "own session":
+		print(map[string]string{"session_id": strings.TrimPrefix(os.Getenv("REX_BLOCK"), "block:")})
 	case kind == "own tab":
 		note("rex own tab " + os.Getenv("REX_BLOCK"))
 		if knob("rex-fail-own-tab") {

@@ -138,7 +138,7 @@ priv fn setup(dry_run: bool, yes: bool, dark: Option<bool>, p: Paint) -> bool
     say(findings_text(found, p))?
     let todo = unhealthy(found)
     say(p.bold(.Accent, "planned actions"))?
-    for f in todo { say("  • ${f.name}\n      ${kitcore.planned(f, k)}")? }
+    for f in todo { say("  • ${f.name}\n      ${std.text.join(kitcore.planned(f, k).split("\n"), "\n      ")}")? }
     if todo.is_empty() { say(p.ink(.Ok, "  nothing to do; all checks pass."))? }
     if dry_run {
         say(p.ink(.Dim, "\nrerun without --dry-run to apply."))?
