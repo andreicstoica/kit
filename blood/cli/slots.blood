@@ -30,11 +30,12 @@ priv fn renumber_plan(moves: Vec<kitcore.SlotMove>) -> Vec<Vec<Bit>> {
 /// Whether the user agrees on a screen of its own.
 priv fn agrees(plan: Vec<Vec<Bit>>, d: Desk) -> bool
     needs { Machine, Terminal }
+    fails { kitcore.Problem }
 {
     let body = [[b.clone() for b in l] for l in plan]
     body.push([])
     body.push([inked("Kit will remember the new port numbers. Restart workspaces with `bkit play` after.", .Muted)])
-    confirm("bkit · clean up port numbers?", body, "clean up", d)
+    confirm("bkit · clean up port numbers?", body, "clean up", d)?
 }
 
 /// `bkit slots renumber`.
@@ -47,7 +48,7 @@ priv fn renumber_slots(yes: bool, d: Desk, p: Paint)
     if changed == 0 { return print("${p.ink(.Ok, "slots are already sequential; nothing to do.")}\n")? }
     let plan = renumber_plan(moves)
     let ask = !yes && interactive()
-    if ask && !agrees(plan, d) { return print("nothing was changed\n")? }
+    if ask && !agrees(plan, d)? { return print("nothing was changed\n")? }
     print("${printed(plan, p)}\n")?
     if !yes && !ask { fail kitcore.Problem { message: "nothing was changed; add --yes to go ahead" } }
     kitcore.renumber(moves)?

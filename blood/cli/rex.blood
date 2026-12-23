@@ -157,7 +157,7 @@ priv fn remote(name: Option<str>, backend: str, d: Desk)
             if herdr && !open[i].is_empty() { row.push(inked("  ${open[i]}", .Dim)) }
             rows.push(Choice { name: all[i].name.clone(), row: move row })
         }
-        let .Some(i) = pick_one("bkit remote · pick a ${if herdr { "Herdr" } else { "Rex" }} workspace", move rows, d) else { return }
+        let .Some(i) = pick_one("bkit remote · pick a ${if herdr { "Herdr" } else { "Rex" }} workspace", move rows, d)? else { return }
         who = all[i].name.clone()
     }
     let t = kitcore.OpenTarget { name: if herdr { "Herdr" } else { "Rex" }, desc: "", kind: if herdr { .Herdr } else { .Rex } }

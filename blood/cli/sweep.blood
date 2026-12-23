@@ -16,6 +16,7 @@ priv fn run_sweep(d: Desk, known: Option<kitcore.Finds>, p: Paint)
     for n in end.late { let _ = w.hear(n) }
     print(printed(w.summary(), Paint { on: p.on, dark: end.dark }))?
     if w.failed() { fail kitcore.Problem { message: "bkit wash --merged did not finish" } }
+    end.check()?
 }
 
 /// Without a screen, only what nothing speaks against is washed.

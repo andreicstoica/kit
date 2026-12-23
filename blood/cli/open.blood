@@ -14,11 +14,12 @@ priv struct OpenWith {
 }
 
 /// Runs one page until it is answered.
-priv fn ask_page(mut o: Opener, d: Desk) needs { Machine, Terminal } {
-    let _ = session(mut o, d, .None, 100,
+priv fn ask_page(mut o: Opener, d: Desk) needs { Machine, Terminal } fails { kitcore.Problem } {
+    let end = session(mut o, d, .None, 100,
         { st, v, dark => let a = area(mut v); show(mut v, st.picker.lines(a.0, a.1), dark) },
         { _, _ => Reply.Nothing },
         { st, k => st.key(k) })
+    end.check()?
 }
 
 /// The layout for a first Herdr workspace, asked only when nobody chose one and there is a
@@ -29,7 +30,7 @@ priv fn herdr_layout(name: str, path: str, asked: str, command: str, d: Desk) ->
 {
     if !asked.is_empty() || !interactive() || kitcore.herdr_has_workspace(name, path)? { return .Some(asked.clone()) }
     let o = Opener.layouts(command, name)
-    ask_page(mut o, d)
+    ask_page(mut o, d)?
     if !o.answered { return .None }
     .Some(if o.detailed { "detailed" } else { "simple" })
 }

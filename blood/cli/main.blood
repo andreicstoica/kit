@@ -434,7 +434,7 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
             let names = if new { [l.kit_name(k) for k in l.adopt_candidates(c)] } else { kitcore.known_names(c, l) }
             say(std.text.join([n.clone() for n in names if !new || n != "master"], "\n"))?
         }
-        .Gallery => run_gallery(d)
+        .Gallery => run_gallery(d)?
         .Play { name, only, no_celery } => {
             if interactive() { return flow(.Play, name, only ?? "", no_celery, d, p)? }
             play(c, l, feature_target(name, l)?, only ?? "", no_celery, p)?
@@ -447,7 +447,7 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
             if name.is_some() || only.is_some() { fail kitcore.Problem { message: "--all takes no name and no --only" } }
             if !yes {
                 if !interactive() { fail kitcore.Problem { message: "bkit pause --all needs a terminal to confirm (or pass --yes)" } }
-                if !confirm("Stop every running service across every worktree?", [[inked("This kills the dev servers that Kit runs, everywhere.", .Dim)]], "stop them all", d) { return say("cancelled")? }
+                if !confirm("Stop every running service across every worktree?", [[inked("This kills the dev servers that Kit runs, everywhere.", .Dim)]], "stop them all", d)? { return say("cancelled")? }
             }
             pause_all(c, p)?
         }
@@ -466,7 +466,7 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
             if !delete_all && !follow && !plain && interactive() {
                 let asked = kitcore.parse_services(only ?? "")?
                 if name.is_none() { return run_home("log", asked, "", "", d, p)? }
-                return run_logs(target(name, l)?, asked, d)
+                return run_logs(target(name, l)?, asked, d)?
             }
             let who = target(name, l)?
             if !delete_all {

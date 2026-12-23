@@ -206,6 +206,8 @@ pub fn Flow.hear(mut f: Flow, news: News) -> Reply {
 }
 
 pub fn Flow.failed(f: Flow) -> bool {
+    // Left unfinished without being told to, as when the terminal stops working.
+    if !f.cancelled && f.stage != .Over { return true }
     if !f.problem.is_empty() { return true }
     for t in f.tasks { if t.step is .Some(s) && s == .Failed { return true } }
     false
@@ -243,7 +245,9 @@ priv fn Flow.heading(f: Flow) -> Bit { strong("bkit ${verb(f.job)} · ${f.name}"
 pub fn Flow.summary(f: Flow, logs: str) -> Vec<Vec<Bit>> {
     if f.cancelled { return [[inked("cancelled", .Warn)]] }
     let out: Vec<Vec<Bit>> = []
-    if f.failed() { out.push([strong("✗ bkit ${verb(f.job)} ${f.name} failed", .Err)]) }
+    if f.stage == .Pick { return out }
+    if f.stage != .Over { out.push([strong("✗ bkit ${verb(f.job)} ${f.name} did not finish", .Err)]) }
+    else if f.failed() { out.push([strong("✗ bkit ${verb(f.job)} ${f.name} failed", .Err)]) }
     else if f.job == .Play { out.push([strong("✓ ${f.name} is playing", .Ok), inked("  slot ${f.slot}", .Dim)]) }
     else { out.push([strong("✓ ${f.name} is paused", .Ok)]) }
     if !f.problem.is_empty() { out.push([inked("  ${f.problem}", .Text)]) }
@@ -362,6 +366,18 @@ test "a worker elsewhere is moved only after a yes" {
     assert text_of_lines(f.lines("", 80, 24)).contains("master runs the background worker")
     assert f.key(Key { code: 'x' }) is .Nothing
     assert f.key(Key { code: 'y' }) is .Do(.Move { owner, .. }) && owner == "master"
+}
+
+test "work that was cut off is never called finished" {
+    let f = Flow.new(.Play, spots(), "otter", [.App])
+    let _ = f.hear(News.Live([]))
+    let _ = f.key(Key { code: terminal.KEY_ENTER })
+    let cut = text_of_lines(f.summary("/l"))
+    assert f.failed() && cut.contains("bkit play otter did not finish") && !cut.contains("is playing")
+    let p = Flow.new(.Pause, spots(), "otter", [])
+    assert p.failed() && !text_of_lines(p.summary("")).contains("is paused")
+    let _ = p.key(Key { code: terminal.KEY_ESCAPE })
+    assert !p.failed() && text_of_lines(p.summary("")) == "cancelled"
 }
 
 test "a failure names its reason" {
