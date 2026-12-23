@@ -53,7 +53,8 @@ Each one ends with `blood check`, `blood test`, `blood lint`, a build of every b
 | M4b | `design`, moved up from M7: the form, and headless with `--db none` and `--db shared`. A failure deletes nothing and leaves a marked worktree for `kit wash` | It leaves the same files, branch and config record as Go Kit, and you approve before the first live run |
 | M4c | `wash` for worktrees without a database of their own, moved up from M7. It needs a second enter when work would be lost, and scripts can only wash when none would | Real Graphite on throwaway repositories, the same leftovers as Go Kit, a review by Neon, and `login-fix` as the first live run. Done on Dec 22, 2026: the review's cases are in `parity/wash_review_test.go` |
 | M7a | `wash --merged`, `reconcile`, `slots renumber`, `doctor`, moved up from M7 | Go's safety tests by name, a review by Neon. Built on Dec 22, 2026 |
-| M7 | `design --db empty` and `--db copy`, `db`, `sync`, `wash` with a database, `migrate`, `idle` with `enable` and `disable`, `setup`, background cleanup | Every Go safety test maps to a named Blood test, and you approve before the first live run |
+| M7b | `sync`, `idle`, `log --wait`, `agent`, `enter`, `remote`, `rex`, `migrate rex`, `design --db empty` and `--db copy`, `db`, and dropping a worktree's database in `wash` and `reconcile` | Go's safety tests by name, and a review by Neon. Built on Dec 22, 2026. Still to do before the first live run: real Postgres and real Rex |
+| M7 | `setup`, background cleanup, and what M7b still needs | Every Go safety test maps to a named Blood test, and you approve before the first live run |
 | M8 | `update`, installer, release binaries, cutover of the `kit` name and the idle launch agent | Install, update and rollback each rehearsed, then you approve |
 
 ## When to stop
