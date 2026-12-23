@@ -34,7 +34,7 @@ func (f fixture) fails(t *testing.T, why string, args ...string) string {
 	t.Helper()
 	r := f.run(t, f.bkit, "root", args...)
 	if r.code != 1 || !strings.Contains(r.out+r.err, why) {
-		t.Fatalf("bkit %v: exit %d, without %q\n%s%s", args, r.code, why, r.out, r.err)
+		t.Fatalf("kit %v: exit %d, without %q\n%s%s", args, r.code, why, r.out, r.err)
 	}
 	return r.out + r.err
 }
@@ -295,7 +295,7 @@ func TestCopyNeverDumpsWithoutPermission(t *testing.T) {
 	f.server(t, "source-busy", "")
 	out := f.fails(t, "--allow-pg-dump", "design", name, "--db", "copy")
 	mustContain(t, out, "accessed by other users")
-	mustContain(t, out, "bkit wash "+name)
+	mustContain(t, out, "kit wash "+name)
 	if strings.Contains(f.asked(), "pg_dump") || f.dropped() || f.databases(t) != "liftoff" {
 		t.Errorf("it dumped, or dropped something:\n%s", f.asked())
 	}
@@ -417,7 +417,7 @@ func TestDBCommandRefusesUnsafeTargets(t *testing.T) {
 		{"not-deferred", "not created with a database of its own", func(t *testing.T, f fixture) {
 			f.write(t, "state/config.toml", strings.Replace(f.read(t, "state/config.toml"), "database_deferred = true", "", 1), 0o600)
 		}},
-		{"cleanup-pending", "bkit wash", func(t *testing.T, f fixture) { f.set(t, name, "cleanup_pending = true") }},
+		{"cleanup-pending", "kit wash", func(t *testing.T, f fixture) { f.set(t, name, "cleanup_pending = true") }},
 		{"claimed-by-other", "reserved by " + wt + "old", func(t *testing.T, f fixture) { f.set(t, wt+"old", `database_name = "`+owned(name)+`"`) }},
 		{"unknown-db-state", "Postgres did not answer", func(t *testing.T, f fixture) { f.server(t, "server-down", "") }},
 	} {

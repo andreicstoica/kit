@@ -56,7 +56,7 @@ priv fn place_picker(title: str, places: Vec<kitcore.Place>) -> Picker {
 /// Starts at the picker, or at the services when `name` is not empty. `ticks` is what is ticked
 /// at first.
 pub fn Flow.new(job: Job, places: Vec<kitcore.Place>, name: str, ticks: Vec<kitcore.Service>) -> Flow {
-    let title = if job == .Play { "bkit play · pick a worktree to start" } else { "bkit pause · pick a worktree to stop" }
+    let title = if job == .Play { "kit play · pick a worktree to start" } else { "kit pause · pick a worktree to stop" }
     let f = Flow {
         job, stage: .Pick, picker: place_picker(title, places), places: places.clone(), name: "", slot: 0
         services: choosable(), ticks: Ticks { on: [ticks.contains(s) for s in choosable()] }, live: .None, tasks: [], notes: [], owner: .None
@@ -76,7 +76,7 @@ priv fn Flow.choose(mut f: Flow, p: kitcore.Place) {
         // Without a slot there are no ports to look at, and nothing has been started.
         if !f.adopted { f.live = .Some([]) }
     } else {
-        f.problem = "${p.name} has no kit slot yet; run `bkit adopt ${p.name}` first"
+        f.problem = "${p.name} has no kit slot yet; run `kit adopt ${p.name}` first"
         f.stage = .Over
     }
 }
@@ -239,15 +239,15 @@ priv fn Flow.task_lines(f: Flow) -> Vec<Vec<Bit>> {
     out
 }
 
-priv fn Flow.heading(f: Flow) -> Bit { strong("bkit ${verb(f.job)} · ${f.name}", .Accent) }
+priv fn Flow.heading(f: Flow) -> Bit { strong("kit ${verb(f.job)} · ${f.name}", .Accent) }
 
 /// The outcome. It is also printed after the screen closes, so the URLs stay in the scrollback.
 pub fn Flow.summary(f: Flow, logs: str) -> Vec<Vec<Bit>> {
     if f.cancelled { return [[inked("cancelled", .Warn)]] }
     let out: Vec<Vec<Bit>> = []
     if f.stage == .Pick { return out }
-    if f.stage != .Over { out.push([strong("✗ bkit ${verb(f.job)} ${f.name} did not finish", .Err)]) }
-    else if f.failed() { out.push([strong("✗ bkit ${verb(f.job)} ${f.name} failed", .Err)]) }
+    if f.stage != .Over { out.push([strong("✗ kit ${verb(f.job)} ${f.name} did not finish", .Err)]) }
+    else if f.failed() { out.push([strong("✗ kit ${verb(f.job)} ${f.name} failed", .Err)]) }
     else if f.job == .Play { out.push([strong("✓ ${f.name} is playing", .Ok), inked("  slot ${f.slot}", .Dim)]) }
     else { out.push([strong("✓ ${f.name} is paused", .Ok)]) }
     if !f.problem.is_empty() { out.push([inked("  ${f.problem}", .Text)]) }
@@ -283,7 +283,7 @@ pub fn Flow.lines(f: Flow, logs: str, width: u64, height: u64) -> Vec<Vec<Bit>> 
             hints = [hint("ctrl+c", if f.job == .Play { "leave it starting" } else { "leave it stopping" })]
         }
         .Adopt => {
-            out.push([strong("bkit play · adopt ${f.name}?", .Accent)])
+            out.push([strong("kit play · adopt ${f.name}?", .Accent)])
             out.push([])
             out.push([inked("Kit does not know this worktree yet.", .Text)])
             out.push([inked("Adopting reserves a port slot for it. Its files and databases are not touched.", .Dim)])
@@ -291,7 +291,7 @@ pub fn Flow.lines(f: Flow, logs: str, width: u64, height: u64) -> Vec<Vec<Bit>> 
         }
         .Takeover => {
             let o = f.owner.clone() ?? ("", 0)
-            out.push([strong("bkit play · ${o.0} runs the background worker", .Accent)])
+            out.push([strong("kit play · ${o.0} runs the background worker", .Accent)])
             out.push([])
             out.push([inked("Its worker (pid ${o.1}) shares a broker with ${f.name}, so a second one would take its tasks.", .Text)])
             out.push([inked("Everything else you picked has started.", .Dim)])
@@ -345,7 +345,7 @@ test "play asks to adopt a worktree without a slot, and pause explains" {
     assert n.key(Key { code: 'n' }) is .Quit
     assert n.cancelled
     let p = Flow.new(.Pause, spots(), "stray", [])
-    assert p.failed() && p.problem.contains("bkit adopt stray")
+    assert p.failed() && p.problem.contains("kit adopt stray")
 }
 
 test "pause ticks what runs, and stops only that" {
@@ -373,7 +373,7 @@ test "work that was cut off is never called finished" {
     let _ = f.hear(News.Live([]))
     let _ = f.key(Key { code: terminal.KEY_ENTER })
     let cut = text_of_lines(f.summary("/l"))
-    assert f.failed() && cut.contains("bkit play otter did not finish") && !cut.contains("is playing")
+    assert f.failed() && cut.contains("kit play otter did not finish") && !cut.contains("is playing")
     let p = Flow.new(.Pause, spots(), "otter", [])
     assert p.failed() && !text_of_lines(p.summary("")).contains("is paused")
     let _ = p.key(Key { code: terminal.KEY_ESCAPE })

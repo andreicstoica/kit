@@ -122,7 +122,7 @@ priv fn rex_work(action: str, name: str, log: str, c: kitcore.Config, l: kitcore
             if run.done() { break }
             std.sys.Clock.sleep(std.time.millis(100))
         }
-        if failed { fail kitcore.Problem { message: "a service of ${name} failed to start; see `bkit log ${name}`" } }
+        if failed { fail kitcore.Problem { message: "a service of ${name} failed to start; see `kit log ${name}`" } }
         return
     }
     let live = kitcore.live_services(name, ports, [])
@@ -145,9 +145,9 @@ priv fn remote(name: Option<str>, backend: str, d: Desk)
     let who = ""
     if name is .Some(_) { who = wash_target(name, d.config, d.layout)? }
     else {
-        if !interactive() { fail kitcore.Problem { message: "which worktree? Use `bkit remote <name>`" } }
+        if !interactive() { fail kitcore.Problem { message: "which worktree? Use `kit remote <name>`" } }
         let all = kitcore.places(d.config, d.layout)
-        if all.is_empty() { fail kitcore.Problem { message: "there are no worktrees yet; run `bkit design` first" } }
+        if all.is_empty() { fail kitcore.Problem { message: "there are no worktrees yet; run `kit design` first" } }
         let open: Vec<str> = if herdr { kitcore.herdr_summaries(d.layout, d.config, [q.name.clone() for q in all])? } else { [] }
         let wide: u64 = 0
         for q in all { wide = std.num.max(wide, cells(q.name) + 3) }
@@ -157,7 +157,7 @@ priv fn remote(name: Option<str>, backend: str, d: Desk)
             if herdr && !open[i].is_empty() { row.push(inked("  ${open[i]}", .Dim)) }
             rows.push(Choice { name: all[i].name.clone(), row: move row })
         }
-        let .Some(i) = pick_one("bkit remote · pick a ${if herdr { "Herdr" } else { "Rex" }} workspace", move rows, d)? else { return }
+        let .Some(i) = pick_one("kit remote · pick a ${if herdr { "Herdr" } else { "Rex" }} workspace", move rows, d)? else { return }
         who = all[i].name.clone()
     }
     let t = kitcore.OpenTarget { name: if herdr { "Herdr" } else { "Rex" }, desc: "", kind: if herdr { .Herdr } else { .Rex } }

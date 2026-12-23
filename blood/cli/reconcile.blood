@@ -37,7 +37,7 @@ priv fn reconcile(c: kitcore.Config, l: kitcore.Layout, yes: bool, p: Paint)
     let stopped = stop.came()
     Interrupts.close(move stop)
     let failed = went?
-    if stopped { fail kitcore.Problem { message: "stopped; run `bkit reconcile` again to go on" } }
+    if stopped { fail kitcore.Problem { message: "stopped; run `kit reconcile` again to go on" } }
     if failed > 0 { fail kitcore.Problem { message: "${kitcore.count(failed, "record")} could not be cleaned" } }
     let kept = [o.name.clone() for o in all if !o.kept.is_empty()]
     if !kept.is_empty() { fail kitcore.Problem { message: "left alone, for the reasons above: ${std.text.join(kept, ", ")}" } }

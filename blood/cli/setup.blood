@@ -1,8 +1,10 @@
-/// `bkit setup`. It shows what `doctor` finds, then asks before each thing that it changes.
+/// `kit setup`. It shows what `doctor` finds, then asks before each thing that it changes.
 namespace bkit
 
 priv fn findings_text(found: Vec<kitcore.Finding>, p: Paint) -> str {
-    std.text.join([finding_text(f, p) for f in found], "")
+    let listed = found.clone()
+    listed.sort_by { a, b => a.name.cmp(b.name) }
+    std.text.join([finding_text(f, p) for f in listed], "")
 }
 
 priv fn unhealthy(found: Vec<kitcore.Finding>) -> Vec<kitcore.Finding> {
@@ -66,7 +68,7 @@ priv fn remedy(f: kitcore.Finding, k: kitcore.Clinic, a: Consent, p: Paint) -> b
         }
         .Manual => {
             if f.name == "brew" {
-                say("${p.ink(.Warn, "Homebrew is missing, and setup cannot install other tools without it.")}\nRun this, then `bkit setup` again:\n\n  /bin/bash -c \"$$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"\n")?
+                say("${p.ink(.Warn, "Homebrew is missing, and setup cannot install other tools without it.")}\nRun this, then `kit setup` again:\n\n  /bin/bash -c \"$$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"\n")?
             }
             false
         }
@@ -106,7 +108,7 @@ priv fn adopt_all(a: Consent, p: Paint) -> u64
     say("\n${p.bold(.Accent, "found ${kitcore.count(found.len(), "existing workspace")}")}")?
     for k in found { say("  ${l.kit_name(k)}  ${p.ink(.Dim, "(${k.branch})")}")? }
     if !a.tty {
-        say(p.ink(.Dim, "`bkit adopt <name>` registers one."))?
+        say(p.ink(.Dim, "`kit adopt <name>` registers one."))?
         return 0
     }
     if !a.agrees("Set up all existing workspaces?", "Kit remembers each one and reserves ports for it. Stop running apps first.")? { return 0 }
@@ -130,7 +132,7 @@ priv fn setup(dry_run: bool, yes: bool, dark: Option<bool>, p: Paint) -> bool
     needs { Machine, Terminal, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
-    let title = if dry_run { "bkit setup: check and install  (dry run)" } else { "bkit setup: check and install" }
+    let title = if dry_run { "kit setup: check and install  (dry run)" } else { "kit setup: check and install" }
     say(p.bold(.Accent, title))?
     say(p.ink(.Dim, if dry_run { "nothing will be changed; preview only.\n" } else { "nothing is changed without your confirmation.\n" }))?
     let k = kitcore.Clinic.open()
@@ -150,7 +152,7 @@ priv fn setup(dry_run: bool, yes: bool, dark: Option<bool>, p: Paint) -> bool
     let failing = todo.any({ f => f.health == .Fail })
     if !a.tty && !a.yes {
         if todo.is_empty() { return false }
-        say("\nnothing was changed. Run `bkit setup` in a terminal, or add --yes to install without asking.")?
+        say("\nnothing was changed. Run `kit setup` in a terminal, or add --yes to install without asking.")?
         return failing
     }
     let applied: u64 = 0
@@ -170,7 +172,7 @@ priv fn setup(dry_run: bool, yes: bool, dark: Option<bool>, p: Paint) -> bool
     let failed = [f.name.clone() for f in after if f.health == .Fail]
     if failed.any({ n => waiting.contains(n) }) { say(p.ink(.Warn, "PATH updated; restart your terminal or run `source ${kitcore.shell_profile()}`."))? }
     if failed.any({ n => !waiting.contains(n) }) {
-        say(p.ink(.Warn, "still has failures; see the fix lines above or run `bkit setup` again."))?
+        say(p.ink(.Warn, "still has failures; see the fix lines above or run `kit setup` again."))?
         return true
     }
     if applied > 0 || !kitcore.configured() {
@@ -183,7 +185,7 @@ priv fn setup(dry_run: bool, yes: bool, dark: Option<bool>, p: Paint) -> bool
         kitcore.Problem { message } => say(p.ink(.Dim, "(adoption skipped: ${message})"))?
         std.sys.IoError { kind, path } => fail std.sys.io(kind, path)
     }
-    say("\n${p.ink(.Ok, "✓ ready to go.")}${p.ink(.Dim, " make a new workspace with `bkit design my-first-kit`")}")?
+    say("\n${p.ink(.Ok, "✓ ready to go.")}${p.ink(.Dim, " make a new workspace with `kit design my-first-kit`")}")?
     false
 }
 
@@ -196,9 +198,9 @@ priv fn offer_setup(cmd: Command, dark: Option<bool>, p: Paint)
     if cmd is .Completion { .. } || cmd is .Names { .. } || !interactive() || kitcore.configured() { return }
     let c = kitcore.load_config()?
     let d = Desk { config: c.clone(), layout: kitcore.Layout.resolve(c.settings), dark }
-    let body: Vec<Vec<Bit>> = [[inked("`bkit setup` installs missing tools, clones master and adopts existing worktrees.", .Dim)]]
-    if !confirm("bkit has not been set up on this machine yet.", body, "run setup", d)? {
-        fail kitcore.Problem { message: "setup required; run `bkit setup` when ready" }
+    let body: Vec<Vec<Bit>> = [[inked("`kit setup` installs missing tools, clones master and adopts existing worktrees.", .Dim)]]
+    if !confirm("kit has not been set up on this machine yet.", body, "run setup", d)? {
+        fail kitcore.Problem { message: "setup required; run `kit setup` when ready" }
     }
     let _ = setup(false, false, dark, p)?
 }

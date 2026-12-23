@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -65,6 +66,13 @@ func report(out string) string {
 	return strings.ReplaceAll(rest, " — ", "; ")
 }
 
+// sorted is a report without its order, which is alphabetical here and not in Go Kit.
+func sorted(report string) string {
+	lines := strings.Split(report, "\n")
+	slices.Sort(lines)
+	return strings.Join(lines, "\n")
+}
+
 // withoutHunk takes the viewer of `kit diff`, which bkit does not have, out of Go Kit's report. The
 // fixture always has it, so it counts as one that is fine.
 func withoutHunk(report string) string {
@@ -78,11 +86,11 @@ func withoutHunk(report string) string {
 func (f fixture) doctors(t *testing.T) string {
 	t.Helper()
 	want, got := f.run(t, f.kit, "root", "doctor"), f.run(t, f.bkit, "root", "physio")
-	if w, g := withoutHunk(report(want.out)), report(got.out); w != g || want.code != got.code {
+	if w, g := withoutHunk(report(want.out)), report(got.out); sorted(w) != sorted(g) || want.code != got.code {
 		t.Errorf("exit kit=%d bkit=%d\n--- kit\n%s\n--- bkit\n%s", want.code, got.code, w, g)
 	}
 	if strings.Contains(got.out, "\x1b") {
-		t.Error("bkit doctor wrote escape codes to a pipe")
+		t.Error("kit doctor wrote escape codes to a pipe")
 	}
 	return report(got.out)
 }
@@ -140,7 +148,7 @@ func TestDoctorSelfTest(t *testing.T) {
 	}
 	got := f.run(t, f.bkit, "root", "doctor", "--self-test")
 	if f.read(t, "home/.config/kit/config.toml") != before {
-		t.Error("bkit doctor rewrote the config")
+		t.Error("kit doctor rewrote the config")
 	}
 	want := f.run(t, f.kit, "root", "doctor", "--self-test")
 	if w, g := tests(normalize(want.out)), tests(normalize(got.out)); w != g || want.code != got.code || g == "" {
@@ -152,19 +160,28 @@ func TestDoctorSelfTest(t *testing.T) {
 	}
 }
 
-// A terminal shows each check as it finishes, and a pipe keeps the report order.
+// The list is alphabetical everywhere, and a terminal shows what is ahead of a slow check.
 func TestDoctorShowsChecksAsTheyFinish(t *testing.T) {
 	t.Parallel()
 	f := clinic(t)
 	f.write(t, "bin/git", "#!/bin/sh\nsleep 2\necho git version 9\n", 0o755)
 	s := f.open(t, "doctor")
-	s.wait("ruff 0.1")
+	s.wait("✓ gh ")
+	if strings.Contains(s.text(), "ruff 0.1") {
+		t.Errorf("a check is ahead of its place:\n%s", s.text())
+	}
 	s.wait("git version 9")
 	s.wait("0 failure")
 	s.wait("exit=0")
 	out := normalize(f.run(t, f.bkit, "root", "doctor").out)
-	if strings.Index(out, "git version 9") > strings.Index(out, "ruff 0.1") {
-		t.Errorf("a pipe got the checks out of order:\n%s", out)
+	var names []string
+	for _, line := range strings.Split(out, "\n") {
+		if mark, rest, _ := strings.Cut(line, " "); mark == "✓" || mark == "⚠" || mark == "✗" {
+			names = append(names, rest)
+		}
+	}
+	if len(names) < 10 || !slices.IsSorted(names) {
+		t.Errorf("the checks are out of order:\n%s", out)
 	}
 }
 
@@ -209,7 +226,7 @@ func TestDoctorReportsLeftovers(t *testing.T) {
 		mustContain(t, out, want)
 	}
 	if records() != before || f.read(t, "home/.config/kit/config.toml") != cfg {
-		t.Error("bkit doctor changed what it reported")
+		t.Error("kit doctor changed what it reported")
 	}
 }
 

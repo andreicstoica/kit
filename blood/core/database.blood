@@ -177,7 +177,7 @@ priv fn unproven(name: str, db: str) -> DatabaseFate needs { std.sys.Env, std.sy
 
 /// How to go on without the database. `kit wash` does not follow it, because it writes its own choice there.
 priv fn keep_it(name: str) -> str needs { std.sys.Env } {
-    "To remove ${name} and keep the database, set drop_db = false under [${worktree_key(name)}.cleanup] in ${config_path()}, then run `bkit wash ${name}`."
+    "To remove ${name} and keep the database, set drop_db = false under [${worktree_key(name)}.cleanup] in ${config_path()}, then run `kit wash ${name}`."
 }
 
 /// Why the backend of `w` cannot start yet and what to do about it, or nothing.
@@ -185,15 +185,15 @@ pub fn unready(w: Worktree) -> str needs { std.sys.Env } {
     let n = w.name
     if w.database_uncertain { return uncertain(w) }
     if !w.database_deferred { return "" }
-    if w.cleanup_pending || (!w.database_name.is_empty() && !w.database_proven) { return "the database of ${n} was never finished; remove the worktree with `bkit wash ${n}`" }
-    let how = "`bkit db ${n} --mode empty` or `bkit db ${n} --mode copy`"
+    if w.cleanup_pending || (!w.database_name.is_empty() && !w.database_proven) { return "the database of ${n} was never finished; remove the worktree with `kit wash ${n}`" }
+    let how = "`kit db ${n} --mode empty` or `kit db ${n} --mode copy`"
     if w.database_proven { return "the database of ${n} was never finished; start it over with ${how}" }
     "${n} has an unprovisioned database; run ${how} before starting backend services"
 }
 
 priv fn uncertain(w: Worktree) -> str needs { std.sys.Env } {
     let db = if w.intent_name.is_empty() { database_name(w.name) } else { w.intent_name.clone() }
-    "creating database ${db} for ${w.name} was never confirmed, so bkit neither uses nor drops it. Look for it on the Postgres server and drop it there if it exists, then remove database_create_intent of ${w.name} from ${config_path()}. After that, `bkit wash ${w.name}` can remove the worktree."
+    "creating database ${db} for ${w.name} was never confirmed, so kit neither uses nor drops it. Look for it on the Postgres server and drop it there if it exists, then remove database_create_intent of ${w.name} from ${config_path()}. After that, `kit wash ${w.name}` can remove the worktree."
 }
 
 /// Changes a worktree's record, if its database is still as `was` has it.
@@ -245,7 +245,7 @@ priv fn create_database(name: str, what: Database, allow_dump: bool, log: str, h
             hear("cannot copy its files (${why}), so dumping it instead")
             dump = true
         } else {
-            let hint = if ended is .Refused(why) && why.contains("being accessed by other users") { "\nStop what uses master's database, such as with `bkit pause master`, or allow the slower way with --allow-pg-dump." } else { "" }
+            let hint = if ended is .Refused(why) && why.contains("being accessed by other users") { "\nStop what uses master's database, such as with `kit pause master`, or allow the slower way with --allow-pg-dump." } else { "" }
             settle_creation(name, ended, hint)?
         }
     }
@@ -336,7 +336,7 @@ pub fn provision(l: Layout, name: str, what: Database, allow_dump: bool, halt: |
     if w.database_uncertain { fail Problem { message: uncertain(w) } }
     let unfinished = w.database_proven && w.database_deferred
     if !unfinished && (w.database_proven || !w.database_name.is_empty()) { fail Problem { message: "${name} already has a database" } }
-    if w.cleanup_pending { fail Problem { message: "${name} is being removed; finish that with `bkit wash ${name}`" } }
+    if w.cleanup_pending { fail Problem { message: "${name} is being removed; finish that with `kit wash ${name}`" } }
     if !w.database_deferred { fail Problem { message: "${name} was not created with a database of its own, so there is none to create" } }
     let path = l.path_of(c, name)?
     let bound = if database_setting(path)? is .Named(v) { v == db } else { false }

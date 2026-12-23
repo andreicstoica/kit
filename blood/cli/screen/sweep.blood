@@ -7,7 +7,7 @@ pub enum SweepStage { Look, Pick, Ask, Work, Over }
 pub struct Sweep {
     stage: SweepStage = .Look
     here: str
-    /// Those that can be washed, and those that `bkit` leaves alone.
+    /// Those that can be washed, and those that `kit` leaves alone.
     rows: Vec<kitcore.Finished>
     stuck: Vec<kitcore.Finished>
     warnings: Vec<str>
@@ -99,7 +99,7 @@ priv fn indented(l: Vec<Bit>) -> Vec<Bit> {
 priv fn stuck_lines(stuck: Vec<kitcore.Finished>) -> Vec<Vec<Bit>> {
     let out: Vec<Vec<Bit>> = []
     if stuck.is_empty() { return out }
-    out.push([inked("bkit cannot wash these:", .Dim)])
+    out.push([inked("kit cannot wash these:", .Dim)])
     for f in stuck {
         out.push([inked("  ${titled(f.emoji, f.name)}", .Text), inked("  ${f.why}", .Dim)])
         out.push([inked("      ${f.refused}", .Dim)])
@@ -145,7 +145,7 @@ pub fn Sweep.summary(w: Sweep) -> Vec<Vec<Bit>> {
 pub fn Sweep.lines(mut w: Sweep, now: u64, width: u64, height: u64) -> Vec<Vec<Bit>> {
     w.now = now
     if w.stage == .Work && w.began == 0 { w.began = now }
-    let title = match w.stage { .Ask => "bkit wash --merged · confirm", _ => "bkit wash --merged" }
+    let title = match w.stage { .Ask => "kit wash --merged · confirm", _ => "kit wash --merged" }
     let heading: Vec<Bit> = [strong(title, .Accent)]
     if w.stage == .Work { heading.push(elapsed(w.began, now)) }
     let body: Vec<Vec<Bit>> = []

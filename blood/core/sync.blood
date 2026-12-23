@@ -43,7 +43,7 @@ priv fn tip_of(tips: Vec<Tip>, branch: str) -> Option<str> {
 
 /// A commit that holds the uncommitted changes of tracked files, or `""`. Nothing else changes.
 pub fn Layout.save_changes(l: Layout) -> str needs { std.sys.Env, std.sys.Process } {
-    (output_of(l.master, ["git", "stash", "create", "bkit sync"]) ?? "").trim().clone()
+    (output_of(l.master, ["git", "stash", "create", "kit sync"]) ?? "").trim().clone()
 }
 
 /// The uncommitted changes of tracked files, down to their content.

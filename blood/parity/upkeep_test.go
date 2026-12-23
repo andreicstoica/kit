@@ -82,7 +82,7 @@ exec /usr/bin/git "$@"
 	}
 	folder := filepath.Join(f.dir, "root", name)
 	mustContain(t, r.err, "Git left a folder at "+folder+" that it does not know as a worktree")
-	if strings.Contains(r.err, "bkit wash") {
+	if strings.Contains(r.err, "kit wash") {
 		t.Errorf("offers a wash that cannot work: %s", r.err)
 	}
 	if strings.Contains(f.read(t, "state/config.toml"), name) {
@@ -100,25 +100,25 @@ func TestCompletionCoversEveryCommandWithAWorktree(t *testing.T) {
 	const all, features = "master\nalpha\nlogin-fix", "alpha\nlogin-fix"
 	for _, shell := range []string{"zsh", "bash"} {
 		for _, word := range []string{"links", "ports", "urls", "stop", "bounce", "logs", "submit", "open", "swap", "gtab", "focus", "close"} {
-			if got := f.complete(t, shell, "bkit", word, ""); got != all {
+			if got := f.complete(t, shell, "kit", word, ""); got != all {
 				t.Errorf("%s %s: %q", shell, word, got)
 			}
 		}
 		for _, word := range []string{"rm", "remove", "park", "resume", "db"} {
-			if got := f.complete(t, shell, "bkit", word, ""); got != features {
+			if got := f.complete(t, shell, "kit", word, ""); got != features {
 				t.Errorf("%s %s: %q", shell, word, got)
 			}
 		}
-		if got := f.complete(t, shell, "bkit", "agent", "launch", "--harness", "fx", ""); got != features {
+		if got := f.complete(t, shell, "kit", "agent", "launch", "--harness", "fx", ""); got != features {
 			t.Errorf("%s agent launch: %q", shell, got)
 		}
 		for _, words := range [][]string{{"open", "--layout", "simple", ""}, {"swap", "-e", "zed", ""}, {"focus", "--backend", "rex", ""}} {
-			if got := f.complete(t, shell, append([]string{"bkit"}, words...)...); got != all {
+			if got := f.complete(t, shell, append([]string{"kit"}, words...)...); got != all {
 				t.Errorf("%s %v: %q", shell, words, got)
 			}
 		}
 		for _, words := range [][]string{{"open", "--layout", ""}, {"swap", "-e", ""}, {"close", "alpha", ""}, {"new", ""}, {"slots", ""}, {"agent", ""}, {"agent", "install", ""}, {"agent", "launch", "alpha", ""}, {"agent", "launch", "--model", ""}} {
-			if got := f.complete(t, shell, append([]string{"bkit"}, words...)...); strings.Contains(got, "alpha") {
+			if got := f.complete(t, shell, append([]string{"kit"}, words...)...); strings.Contains(got, "alpha") {
 				t.Errorf("%s %v offered names: %q", shell, words, got)
 			}
 		}
@@ -129,7 +129,7 @@ func TestCompletionCoversEveryCommandWithAWorktree(t *testing.T) {
 func TestCompletionOffersOnlyNewWorktreesToAdopt(t *testing.T) {
 	t.Parallel()
 	f := repo(t)
-	if err := os.Symlink(f.bkit, filepath.Join(f.dir, "bin/bkit")); err != nil {
+	if err := os.Symlink(f.bkit, filepath.Join(f.dir, "bin/kit")); err != nil {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(f.dir, master)
@@ -139,7 +139,7 @@ func TestCompletionOffersOnlyNewWorktreesToAdopt(t *testing.T) {
 	f.write(t, "state/config.toml", "schema = 2\n[worktrees."+wt+"known]\nslot = 60\n", 0o600)
 	for _, shell := range []string{"zsh", "bash"} {
 		for _, word := range []string{"adopt", "register"} {
-			if got := f.complete(t, shell, "bkit", word, ""); got != wt+"new" {
+			if got := f.complete(t, shell, "kit", word, ""); got != wt+"new" {
 				t.Errorf("%s %s: %q", shell, word, got)
 			}
 		}
@@ -153,11 +153,11 @@ func TestBashCompletesWorktreeNames(t *testing.T) {
 	shell := f
 	shell.bkit = "/bin/bash"
 	s := shell.open(t, "--noprofile", "--norc", "-i")
-	s.press("PS1='> '; eval \"$(bkit completion bash)\"; echo rea''dy\r")
+	s.press("PS1='> '; eval \"$(kit completion bash)\"; echo rea''dy\r")
 	s.wait("ready")
-	s.press("bkit urls al\t\r")
+	s.press("kit urls al\t\r")
 	s.wait("http://localhost:3970")
-	s.press("bkit links log\t\r")
+	s.press("kit links log\t\r")
 	s.wait("http://localhost:3980")
 	s.press("exit\r")
 	s.wait("exit=0")

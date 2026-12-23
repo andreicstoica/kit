@@ -1,9 +1,9 @@
 /// Shell completion. `std.cli` writes a script that only knows fixed words, so each one is wrapped
-/// in a function that offers worktree names, from `bkit names`, where a command takes one.
+/// in a function that offers worktree names, from `kit names`, where a command takes one.
 namespace bkit
 
-/// The zsh script works both from `fpath` and from `eval "$(bkit completion zsh)"`.
-priv const ZSH_NAMES: str = r#"_bkit() {
+/// The zsh script works both from `fpath` and from `eval "$(kit completion zsh)"`.
+priv const ZSH_NAMES: str = r#"_kit() {
     local i named=0 command=${words[2]} first=3
     case "$command ${words[3]}" in @NESTED@) command="$command ${words[3]}" first=4 ;; esac
     if (( CURRENT >= first )) && [[ ${words[CURRENT]} != -* ]]; then
@@ -19,8 +19,8 @@ priv const ZSH_NAMES: str = r#"_bkit() {
                 if (( ! named )) && [[ ${words[CURRENT-1]} != (@OPTIONS@) ]]; then
                     local -a names
                     case $command in
-                        @ADOPT@) names=(${(f)"$(bkit names --new 2>/dev/null)"}) ;;
-                        *) names=(${(f)"$(bkit names 2>/dev/null)"}) ;;
+                        @ADOPT@) names=(${(f)"$(kit names --new 2>/dev/null)"}) ;;
+                        *) names=(${(f)"$(kit names 2>/dev/null)"}) ;;
                     esac
                     case $command in @NOT_MASTER@) names=(${names:#master}) ;; esac
                     compadd -a names
@@ -28,16 +28,16 @@ priv const ZSH_NAMES: str = r#"_bkit() {
                 fi ;;
         esac
     fi
-    _bkit_complete "$@"
+    _kit_complete "$@"
 }
-if [[ ${funcstack[1]} == _bkit ]]; then
-    _bkit "$@"
+if [[ ${funcstack[1]} == _kit ]]; then
+    _kit "$@"
 elif (( $+functions[compdef] )); then
-    compdef _bkit bkit
+    compdef _kit kit
 fi
 "#
 
-priv const BASH_NAMES: str = r#"_bkit() {
+priv const BASH_NAMES: str = r#"_kit() {
     local cur="${COMP_WORDS[COMP_CWORD]}" prev="${COMP_WORDS[COMP_CWORD-1]}" i name named=0 command="${COMP_WORDS[1]}" first=2 new=
     case "$command ${COMP_WORDS[2]}" in @NESTED@) command="$command ${COMP_WORDS[2]}" first=3 ;; esac
     if (( COMP_CWORD >= first )) && [[ $cur != -* ]]; then
@@ -57,17 +57,17 @@ priv const BASH_NAMES: str = r#"_bkit() {
                     while IFS= read -r name; do
                         case "$command" in @NOT_MASTER@) [[ $name == master ]] && continue ;; esac
                         [[ $name == "$cur"* ]] && COMPREPLY+=("$name")
-                    done < <(bkit names $new 2>/dev/null)
+                    done < <(kit names $new 2>/dev/null)
                     return 0
                 fi ;;
         esac
     fi
-    _bkit_complete "$@"
+    _kit_complete "$@"
 }
-complete -o default -F _bkit bkit
+complete -o default -F _kit kit
 "#
 
-priv const FISH_NAMES: str = r#"function __bkit_command
+priv const FISH_NAMES: str = r#"function __kit_command
     set -l words (commandline -opc)
     if contains -- "$words[2] $words[3]" @NESTED@
         echo "$words[2] $words[3]"
@@ -75,9 +75,9 @@ priv const FISH_NAMES: str = r#"function __bkit_command
         echo "$words[2]"
     end
 end
-function __bkit_needs_name
+function __kit_needs_name
     set -l words (commandline -opc)
-    set -l command (__bkit_command)
+    set -l command (__kit_command)
     contains -- $command @COMMANDS@; or return 1
     set -l i (math 2 + (count (string split ' ' $command)))
     while test $i -le (count $words)
@@ -92,17 +92,17 @@ function __bkit_needs_name
     end
     test $i -eq (math (count $words) + 1)
 end
-function __bkit_names
-    set -l command (__bkit_command)
+function __kit_names
+    set -l command (__kit_command)
     if contains -- $command @ADOPT@
-        bkit names --new 2>/dev/null
+        kit names --new 2>/dev/null
     else if contains -- $command @NOT_MASTER@
-        bkit names 2>/dev/null | string match -v master
+        kit names 2>/dev/null | string match -v master
     else
-        bkit names 2>/dev/null
+        kit names 2>/dev/null
     end
 end
-complete -c bkit -n __bkit_needs_name -f -a '(__bkit_names)'
+complete -c kit -n __kit_needs_name -f -a '(__kit_names)'
 "#
 
 /// `std.cli`'s script for `shell`. It arrives as the help of a parse.
@@ -121,8 +121,8 @@ priv fn completion_script(shell: str) -> str {
     part = std.text.replace(part, "@NOT_MASTER@", std.text.join(names.not_master, between))
     part = std.text.replace(part, "@OPTIONS@", std.text.join(value_options(), between))
     match shell {
-        "zsh" => without_last(script, "_bkit_complete \"$$@\"\n", part)
-        "bash" => without_last(script, "complete -o default -F _bkit_complete 'bkit'\n", part)
+        "zsh" => without_last(script, "_kit_complete \"$$@\"\n", part)
+        "bash" => without_last(script, "complete -o default -F _kit_complete 'kit'\n", part)
         _ => "${script}${part}"
     }
 }
@@ -139,7 +139,7 @@ priv struct Takers {
 
 /// A command takes one when it has an argument called `name`. Only `design` means a new name by it.
 priv fn takers() -> Takers {
-    let spec = cli.describe<Command>("bkit")
+    let spec = cli.describe<Command>("kit")
     let out = Takers { commands: [], not_master: [], adopt: [], nested: [] }
     let root = cli.ROOT_CMD
     // The spec keeps aliases private too, and the fish script has one line for each word.
@@ -195,10 +195,10 @@ priv fn without_last(script: str, line: str, instead: str) -> str {
 }
 
 test "every script offers names and no longer registers the generated function alone" {
-    for shell in ["zsh", "bash", "fish"] { assert completion_script(shell).contains("bkit names") }
-    assert !completion_script("zsh").contains("\n_bkit_complete \"$$@\"\nif")
-    assert completion_script("zsh").ends_with("compdef _bkit bkit\nfi\n")
-    assert !completion_script("bash").contains("-F _bkit_complete")
+    for shell in ["zsh", "bash", "fish"] { assert completion_script(shell).contains("kit names") }
+    assert !completion_script("zsh").contains("\n_kit_complete \"$$@\"\nif")
+    assert completion_script("zsh").ends_with("compdef _kit kit\nfi\n")
+    assert !completion_script("bash").contains("-F _kit_complete")
 }
 
 test "names go to every command with a worktree argument, under every spelling" {

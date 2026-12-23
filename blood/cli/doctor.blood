@@ -1,5 +1,5 @@
-/// `bkit doctor`. The checks run at once; a terminal shows each as it finishes, and a pipe gets
-/// them in a fixed order.
+/// `kit doctor`. The checks run at once; a terminal shows each once those
+/// before it in the list have finished, and a pipe gets them together.
 namespace bkit
 
 priv fn finding_text(f: kitcore.Finding, p: Paint) -> str {
@@ -47,9 +47,11 @@ priv fn diagnose(self_test: bool, p: Paint) -> bool
     fails { std.sys.IoError }
 {
     let live = std.sys.Stdio.is_tty(1)
-    print("${p.bold(.Accent, "bkit doctor: checking your setup")}\n\n")?
+    print("${p.bold(.Accent, "kit doctor: checking your setup")}\n\n")?
     let clinic = kitcore.Clinic.open()
-    let checks = kitcore.all_checks()
+    let checks = kitcore.listed_checks()
+    let shown: u64 = 0
+    let done = [false for _ in 0..checks.len()]
     let news = std.sync.Channel.new<(u64, kitcore.Finding)>(0)
     let texts: Vec<str> = ["" for _ in 0..checks.len()]
     let ok: u64 = 0
@@ -68,7 +70,11 @@ priv fn diagnose(self_test: bool, p: Paint) -> bool
             }
             texts[i] = finding_text(f, p)
             // A lost terminal is reported by the summary below.
-            if live && (try print(texts[i])) is .Err(_) { live = false }
+            done[i] = true
+            while live && shown < checks.len() && done[shown] {
+                if (try print(texts[shown])) is .Err(_) { live = false }
+                shown = shown + 1
+            }
         }
         let _ = std.tasks.Task.join(move all)
     }

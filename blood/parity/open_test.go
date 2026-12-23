@@ -28,7 +28,7 @@ var ownCommand = regexp.MustCompile(`'[^'\n]*/b?kit[^/'\n]*' log '([^'\n]*)'( --
 
 func (f fixture) plain(s string) string {
 	s = ownCommand.ReplaceAllString(strings.ReplaceAll(s, f.dir, "DIR"), "KIT log '$1'")
-	return strings.ReplaceAll(s, "bkit ", "kit ")
+	return strings.ReplaceAll(s, "kit ", "kit ")
 }
 
 // calls is what the fake programs were asked to change, in order.

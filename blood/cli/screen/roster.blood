@@ -169,7 +169,7 @@ priv fn details(b: kitcore.Board, name: str) -> Vec<Vec<Bit>> {
 }
 
 pub fn Roster.lines(mut r: Roster, width: u64, height: u64) -> Vec<Vec<Bit>> {
-    let out: Vec<Vec<Bit>> = [[strong(if r.parked { "bkit lineup · parked" } else { "bkit lineup" }, .Accent)], []]
+    let out: Vec<Vec<Bit>> = [[strong(if r.parked { "kit lineup · parked" } else { "kit lineup" }, .Accent)], []]
     let hints: Vec<Hint> = [hint("↑/↓", "move"), hint("enter", "actions"), hint("t", if r.tree { "table" } else { "tree" }), hint("p", if r.parked { "active" } else { "parked" }), hint("r", "refresh"), hint("esc", "exit")]
     let foot = footer(hints, width)
     let .Some(b) = r.board.clone() else {

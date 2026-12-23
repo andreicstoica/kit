@@ -67,7 +67,7 @@ func TestOpenHerdrNeedsARegisteredWorktree(t *testing.T) {
 	name := wt + "unknown"
 	f.loose(t, name)
 	before := f.read(t, "state/config.toml")
-	f.refused(t, "run `bkit adopt "+name+"` first", "focus", name, "--backend", "herdr", "--no-attach")
+	f.refused(t, "run `kit adopt "+name+"` first", "focus", name, "--backend", "herdr", "--no-attach")
 	if f.read(t, "state/config.toml") != before {
 		t.Error("it wrote a record without a slot")
 	}
@@ -201,7 +201,7 @@ func TestUnfinishedCleanupsNameTheRightCommand(t *testing.T) {
 	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+add, 0o600)
 	out := f.run(t, f.bkit, "root", "doctor").out
 	for _, name := range []string{here, gone} {
-		mustContain(t, out, "bkit wash "+name)
+		mustContain(t, out, "kit wash "+name)
 		f.ok(t, f.bkit, "wash", name, "--yes")
 		f.gone(t, name)
 	}

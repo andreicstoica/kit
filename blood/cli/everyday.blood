@@ -22,9 +22,9 @@ priv fn adopt(c: kitcore.Config, l: kitcore.Layout, name: Option<str>, o: kitcor
     let who = if name is .Some(_) { wash_target(name, c, l)? } else if here != "master" { here.clone() } else {
         let found = l.adopt_candidates(c)
         if found.is_empty() { return say(p.ink(.Ok, "all worktrees are already adopted."))? }
-        if !interactive() { fail kitcore.Problem { message: "which worktree? Use `bkit adopt <name>`" } }
+        if !interactive() { fail kitcore.Problem { message: "which worktree? Use `kit adopt <name>`" } }
         let rows = [Choice { name: l.kit_name(k), row: [inked(fit(l.kit_name(k), 24), .Text), inked(" ${k.branch}", .Dim)] } for k in found]
-        let .Some(i) = pick_one("bkit adopt · pick a worktree", move rows, d)? else { return }
+        let .Some(i) = pick_one("kit adopt · pick a worktree", move rows, d)? else { return }
         l.kit_name(found[i])
     }
     // A record without a slot is what `play` adopts too, so it goes on.
@@ -33,7 +33,7 @@ priv fn adopt(c: kitcore.Config, l: kitcore.Layout, name: Option<str>, o: kitcor
         return say(p.ink(.Warn, "${who} is already adopted (slot ${w.slot})."))?
     }
     let k = l.checkout_of(who)?
-    say("${p.bold(.Accent, "bkit adopt")}\n  name:   ${who}\n  branch: ${k.branch}\n  path:   ${k.path}\n")?
+    say("${p.bold(.Accent, "kit adopt")}\n  name:   ${who}\n  branch: ${k.branch}\n  path:   ${k.path}\n")?
     if !yes {
         if !interactive() { fail kitcore.Problem { message: "add --yes to adopt ${who} without a terminal" } }
         if !confirm("Adopt ${who} as a worktree that Kit manages?", [[inked("branch ${k.branch}", .Dim)], [inked(k.path, .Dim)]], "adopt", d)? { return }
@@ -47,7 +47,7 @@ priv fn adopt(c: kitcore.Config, l: kitcore.Layout, name: Option<str>, o: kitcor
     if done.shared_frontend { say(p.ink(.Dim, "  symlinked frontend node_modules from master"))? }
     if !done.tabs.is_empty() { say(p.ink(.Dim, "  wrote ${done.tabs}"))? }
     if done.tracked { say(p.ink(.Dim, "  tracked in graphite"))? }
-    say("\n${p.ink(.Dim, "next: `bkit play ${who}`")}")?
+    say("\n${p.ink(.Dim, "next: `kit play ${who}`")}")?
 }
 
 priv fn park(l: kitcore.Layout, name: str)
@@ -63,7 +63,7 @@ priv fn resume(l: kitcore.Layout, name: str)
     fails { kitcore.Problem, std.sys.IoError }
 {
     kitcore.resume_parked(l, name)?
-    say("resumed ${name}; use bkit play ${name} to start services")?
+    say("resumed ${name}; use kit play ${name} to start services")?
 }
 
 priv fn submit(c: kitcore.Config, l: kitcore.Layout, name: str, stack: bool, draft: bool, no_edit: bool)

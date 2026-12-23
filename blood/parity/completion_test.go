@@ -12,7 +12,7 @@ import (
 func onPath(t *testing.T) fixture {
 	t.Helper()
 	f := newFixture(t)
-	if err := os.Symlink(f.bkit, filepath.Join(f.dir, "bin/bkit")); err != nil {
+	if err := os.Symlink(f.bkit, filepath.Join(f.dir, "bin/kit")); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -25,11 +25,11 @@ func TestZshCompletesWorktreeNames(t *testing.T) {
 	shell := f
 	shell.bkit = "/bin/zsh"
 	s := shell.open(t, "-f", "-i")
-	s.press("PS1='> '; autoload -Uz compinit; compinit -D -u; eval \"$(bkit completion zsh)\"; echo rea''dy\r")
+	s.press("PS1='> '; autoload -Uz compinit; compinit -D -u; eval \"$(kit completion zsh)\"; echo rea''dy\r")
 	s.wait("ready")
-	s.press("bkit links al\t\r")
+	s.press("kit links al\t\r")
 	s.wait("http://localhost:3970")
-	s.press("bkit ports log\t\r")
+	s.press("kit ports log\t\r")
 	s.wait("http://localhost:3980")
 	s.press("exit\r")
 	s.wait("exit=0")
@@ -44,10 +44,10 @@ func (f fixture) complete(t *testing.T, shell string, words ...string) string {
 	case "zsh":
 		// Stubs stand in for the completion system, which only runs inside the line editor.
 		script = `compdef() { }; compadd() { local -a v; v=(${(P)2}); print -rl -- $v }; _arguments() { print static }
-eval "$(bkit completion zsh)"; words=("$@"); CURRENT=$#; _bkit`
+eval "$(kit completion zsh)"; words=("$@"); CURRENT=$#; _kit`
 		args = []string{"-f", "-c", script, "zsh"}
 	case "bash":
-		script = `eval "$(bkit completion bash)"; COMP_WORDS=("$@"); COMP_CWORD=$(($# - 1)); _bkit; printf '%s\n' "${COMPREPLY[@]}"`
+		script = `eval "$(kit completion bash)"; COMP_WORDS=("$@"); COMP_CWORD=$(($# - 1)); _kit; printf '%s\n' "${COMPREPLY[@]}"`
 		args = []string{"--noprofile", "--norc", "-c", script, "bash"}
 	}
 	cmd := f.command(t, "/bin/"+shell, append(args, words...)...)
@@ -68,21 +68,21 @@ func TestCompletionOffersNamesOnlyWhereOneGoes(t *testing.T) {
 			words []string
 			want  string
 		}{
-			{[]string{"bkit", "play", ""}, all},
-			{[]string{"bkit", "log", "--only", "app", "-f", ""}, all},
-			{[]string{"bkit", "wash", ""}, "alpha\nlogin-fix"},
+			{[]string{"kit", "play", ""}, all},
+			{[]string{"kit", "log", "--only", "app", "-f", ""}, all},
+			{[]string{"kit", "wash", ""}, "alpha\nlogin-fix"},
 		} {
 			if got := f.complete(t, shell, c.words...); got != c.want {
 				t.Errorf("%s %v: got %q, want %q", shell, c.words, got, c.want)
 			}
 		}
-		for _, words := range [][]string{{"bkit", "play", "alpha", ""}, {"bkit", "log", "--only", ""}, {"bkit", "design", ""}, {"bkit", "play", "--"}} {
+		for _, words := range [][]string{{"kit", "play", "alpha", ""}, {"kit", "log", "--only", ""}, {"kit", "design", ""}, {"kit", "play", "--"}} {
 			if got := f.complete(t, shell, words...); strings.Contains(got, "alpha") {
 				t.Errorf("%s %v offered names: %q", shell, words, got)
 			}
 		}
 	}
-	if got := f.complete(t, "bash", "bkit", "play", "al"); got != "alpha" {
+	if got := f.complete(t, "bash", "kit", "play", "al"); got != "alpha" {
 		t.Errorf("bash prefix: %q", got)
 	}
 }
@@ -92,7 +92,7 @@ func TestEveryWayToAskForCompletionAgrees(t *testing.T) {
 	f := onPath(t)
 	for _, shell := range []string{"zsh", "bash", "fish"} {
 		a, b := f.run(t, f.bkit, "root", "completion", shell), f.run(t, f.bkit, "root", "--completions", shell)
-		if a.code != 0 || a.out != b.out || !strings.Contains(a.out, "bkit names") {
+		if a.code != 0 || a.out != b.out || !strings.Contains(a.out, "kit names") {
 			t.Errorf("%s: exit %d, same %v", shell, a.code, a.out == b.out)
 		}
 		if fish, err := exec.LookPath("fish"); err == nil && shell == "fish" {

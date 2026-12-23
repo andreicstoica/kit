@@ -17,7 +17,7 @@ pub enum CompletionShell { Zsh, Bash, Fish }
 pub enum IdleAction { Enable, Disable }
 
 @derive(cli.Command)
-@cli.Command(name: "bkit", about: "Run every Liftoff branch at once", version: "1.0.0-beta.4")
+@cli.Command(name: "kit", about: "Run every Liftoff branch at once", version: "1.0.0-beta.5")
 pub enum Command {
     @cli.Command(help: "Choose from a menu; the same as no command at all")
     Menu,
@@ -91,7 +91,7 @@ pub enum Command {
         json: bool,
         @cli.Command(long: "dry-run", help: "Check and print the plan without changing anything")
         dry_run: bool,
-        @cli.Command(help: "none: a database name of its own, created later with `bkit db`; shared: master's database; empty: one of its own without tables; copy: one of its own with master's data [default: none]")
+        @cli.Command(help: "none: a database name of its own, created later with `kit db`; shared: master's database; empty: one of its own without tables; copy: one of its own with master's data [default: none]")
         db: Option<str>,
         @cli.Command(long: "allow-pg-dump", help: "Let --db copy dump and restore when the files cannot be copied, which is much slower")
         allow_pg_dump: bool,
@@ -183,13 +183,13 @@ pub enum Command {
         @cli.Command(help: "Install and clone without asking; startup files are still only changed on your answer")
         yes: bool,
     },
-    @cli.Command(help: "Replace this bkit with the newest release; the old one is kept")
+    @cli.Command(help: "Replace this kit with the newest release; the old one is kept")
     Update {
         @cli.Command(help: "Only say whether there is a newer release")
         check: bool,
         @cli.Command(help: "Take betas too; a beta does this by itself")
         beta: bool,
-        @cli.Command(help: "Go back to the bkit that the last update replaced")
+        @cli.Command(help: "Go back to the kit that the last update replaced")
         rollback: bool,
     },
     @cli.Command(help: "Print a shell completion script")
@@ -264,7 +264,7 @@ pub enum Command {
         after: str,
         @cli.Command(help: "Remember what was seen, and stop the services of worktrees unused for that long")
         apply: bool,
-        @cli.Command(help: "With enable: also remove, once a day, what `bkit tidy` lists")
+        @cli.Command(help: "With enable: also remove, once a day, what `kit tidy` lists")
         tidy: bool,
         @cli.Command(help: "Print the details as JSON")
         json: bool,
@@ -293,7 +293,7 @@ pub enum Command {
     Migrate { what: MigrateCommand },
     @cli.Command(help: "List worktree names, one per line", hidden: true)
     Names {
-        @cli.Command(help: "Only worktrees that bkit adopt can take")
+        @cli.Command(help: "Only worktrees that kit adopt can take")
         new: bool,
     },
     @cli.Command(help: "Show the animations", hidden: true)
@@ -373,7 +373,7 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
                 if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
                 return run_home("design", [], name ?? "", "", d, p)?
             }
-            let .Some(n) = name else { fail kitcore.Problem { message: "which name? Use `bkit design <name>`" } }
+            let .Some(n) = name else { fail kitcore.Problem { message: "which name? Use `kit design <name>`" } }
             let mode = db ?? "none"
             let database = match mode {
                 "none" => kitcore.Database.Later
@@ -396,12 +396,12 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
                 if !yes && interactive() { return run_sweep(d, .None, p)? }
                 return sweep(c, l, yes, p)?
             }
-            if name is .Some(n) && n == "master" { fail kitcore.Problem { message: "that is the master checkout, which bkit never removes" } }
+            if name is .Some(n) && n == "master" { fail kitcore.Problem { message: "that is the master checkout, which kit never removes" } }
             if !yes && interactive() {
                 if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
                 return run_home("wash", [], if name is .Some(_) { wash_target(name, c, l)? } else { "" }, "", d, p)?
             }
-            if name is .None { fail kitcore.Problem { message: "which worktree? Use `bkit wash <name>`" } }
+            if name is .None { fail kitcore.Problem { message: "which worktree? Use `kit wash <name>`" } }
             wash(c, l, wash_target(name, c, l)?, yes, interactive(), p)?
         }
         // Handled in `run`, because they must work when the config cannot be read.
@@ -432,7 +432,7 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
         .Reconcile { yes } => reconcile(c, l, yes, p)?
         .Tidy { yes } => tidy_up(c, l, yes, p)?
         .Idle { action, after, apply, tidy: tidies, json } => {
-            if tidies && !apply && !(action is .Some(.Enable)) { fail kitcore.Problem { message: "--tidy goes with `idle enable`; `bkit tidy` does it now" } }
+            if tidies && !apply && !(action is .Some(.Enable)) { fail kitcore.Problem { message: "--tidy goes with `idle enable`; `kit tidy` does it now" } }
             if action.is_some() && (apply || json) { fail kitcore.Problem { message: "enable and disable take no --apply or --json" } }
             if tidies && json { fail kitcore.Problem { message: "--tidy says what it removed, which is not JSON; leave out one of them" } }
             let span = kitcore.parse_span(after)?
@@ -462,7 +462,7 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
             }
             if name.is_some() || only.is_some() { fail kitcore.Problem { message: "--all takes no name and no --only" } }
             if !yes {
-                if !interactive() { fail kitcore.Problem { message: "bkit pause --all needs a terminal to confirm (or pass --yes)" } }
+                if !interactive() { fail kitcore.Problem { message: "kit pause --all needs a terminal to confirm (or pass --yes)" } }
                 if !confirm("Stop every running service across every worktree?", [[inked("This kills the dev servers that Kit runs, everywhere.", .Dim)]], "stop them all", d)? { return say("cancelled")? }
             }
             pause_all(c, p)?
@@ -523,7 +523,7 @@ priv fn run(cmd: Command) -> u8
     } catch {
         kitcore.Problem { message } => complain(message)
         std.sys.IoError { kind, path } => {
-            // The reader went away, as in `bkit log alpha | head`.
+            // The reader went away, as in `kit log alpha | head`.
             if kind == std.sys.IoKind.BrokenPipe { return 0 }
             complain("${path}: ${std.sys.IoKind.message(kind)}")
         }

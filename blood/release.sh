@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds bkit from the pushed commit and publishes it as a GitHub release.
+# Builds kit from the pushed commit and publishes it as a GitHub release.
 #
 #   blood/release.sh 0.2.0-beta.1            build and check, publish nothing
 #   blood/release.sh 0.2.0-beta.1 --publish
@@ -42,11 +42,11 @@ if [ $# -lt 2 ]; then
 fi
 kind=()
 case $version in *-beta.*) kind=(--prerelease) ;; esac
-gh release create "$tag" "$work/$program" "$work/$program.sha256" --repo andreicstoica/kit --target "$commit" --title "bkit $version" --latest=false ${kind[@]+"${kind[@]}"} \
-  --notes "Kit rewritten in Blood, for Apple silicon and macOS 15 or newer. It installs as \`bkit\` beside \`kit\`.
+gh release create "$tag" "$work/$program" "$work/$program.sha256" --repo andreicstoica/kit --target "$commit" --title "kit $version" --latest=false ${kind[@]+"${kind[@]}"} \
+  --notes "Kit rewritten in Blood, for Apple silicon and macOS 15 or newer. It installs as \`kit\`, and keeps a Go \`kit\` in the same folder as \`kit-go\`.
 
 \`\`\`sh
-curl -fsSL https://raw.githubusercontent.com/andreicstoica/kit/$commit/blood/install.sh | BKIT_VERSION=$version bash
+curl -fsSL https://raw.githubusercontent.com/andreicstoica/kit/$commit/blood/install.sh | KIT_VERSION=$version bash
 \`\`\`"
 
 # For a few minutes GitHub can answer a new download with 404.

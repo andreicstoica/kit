@@ -105,7 +105,7 @@ func TestRenumberWithNoGaps(t *testing.T) {
 	want := strings.ReplaceAll(normalize(f.run(t, f.kit, "root", "slots", "renumber").out), " — ", "; ")
 	got := f.ok(t, f.bkit, "slots", "renumber")
 	if want != got {
-		t.Errorf("kit %q, bkit %q", want, got)
+		t.Errorf("kit %q, kit %q", want, got)
 	}
 }
 

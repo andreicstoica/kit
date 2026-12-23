@@ -1,10 +1,10 @@
-/// What `bkit doctor` checks. Every check only reads.
+/// What `kit doctor` checks. Every check only reads.
 namespace kitcore
 
 @derive(Copy, Eq)
 pub enum Health { Ok, Warn, Fail, Skip }
 
-/// What `bkit setup` can do about a finding.
+/// What `kit setup` can do about a finding.
 pub enum Remedy {
     /// The user has to act; `fix` says how.
     Manual
@@ -20,13 +20,23 @@ pub enum Remedy {
 /// What one check found. `fix` holds one piece of advice per line.
 pub struct Finding { health: Health, name: str, detail: str = "", fix: str = "", remedy: Remedy = .Manual }
 
-/// The checks in report order: Go Kit's, then those of `bkit` alone, which show only when they
-/// have something to say.
+/// The checks in the order in which `kit setup` acts on them: Homebrew installs the rest, and
+/// cloning master needs Git, GitHub and Yarn.
 @derive(Copy, Eq)
 pub enum Check { Brew, BrewPath, KitPath, Git, Gh, NodeYarn, Python, Uv, Ruff, Redis, RabbitMq, Postgres, Ghostty, Herdr, Rex, Editors, LiftoffRepo, KitConfig, Graphite, Cleanups }
 
 pub fn all_checks() -> Vec<Check> {
     [.Brew, .BrewPath, .KitPath, .Git, .Gh, .NodeYarn, .Python, .Uv, .Ruff, .Redis, .RabbitMq, .Postgres, .Ghostty, .Herdr, .Rex, .Editors, .LiftoffRepo, .KitConfig, .Graphite, .Cleanups]
+}
+
+/// The same checks by the names they report, which is how they are listed.
+pub fn listed_checks() -> Vec<Check> {
+    [.Brew, .BrewPath, .Cleanups, .Editors, .Gh, .Ghostty, .Git, .Graphite, .Herdr, .KitConfig, .KitPath, .LiftoffRepo, .NodeYarn, .Postgres, .Python, .RabbitMq, .Redis, .Rex, .Ruff, .Uv]
+}
+
+test "every check is listed" {
+    let listed = listed_checks()
+    assert listed.len() == all_checks().len() && !all_checks().any({ c => !listed.contains(c) })
 }
 
 /// What the checks share, read once before they start.
@@ -134,7 +144,7 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
         }
         .Python => check_python(k.config)
         .Uv => {
-            if !has_program("uv") { return brewed(fail_check("uv", "not installed; `bkit design` can't install backend deps", "brew install uv"), ["uv"]) }
+            if !has_program("uv") { return brewed(fail_check("uv", "not installed; `kit design` can't install backend deps", "brew install uv"), ["uv"]) }
             ok("uv", first_line(printed_by(["uv", "--version"])))
         }
         .Ruff => {
@@ -156,13 +166,13 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
         }
         .Ghostty => {
             if app_path("Ghostty.app") is .Some(p) { return ok("ghostty", p) }
-            casked(warn("ghostty", "not installed", "brew install --cask ghostty"), "ghostty")
+            skip("ghostty")
         }
         .Herdr => {
             if !has_program("herdr") {
                 let chosen = try workspace_backend()
                 if chosen is .Ok(b) && b == .Rex { return Finding { health: .Skip, name: "herdr", detail: "not installed" } }
-                return brewed(warn("herdr", "not installed; `bkit open` and `bkit focus` need Herdr", "brew install herdr"), ["herdr"])
+                return brewed(warn("herdr", "not installed; `kit open` and `kit focus` need Herdr", "brew install herdr"), ["herdr"])
             }
             ok("herdr", first_line(printed_by(["herdr", "--version"])))
         }
@@ -176,7 +186,7 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
         .KitConfig => {
             if !k.broken.is_empty() { return fail_check("kit-config", k.broken, "correct that line in ${config_path()}") }
             let dir = state_dir()
-            if !exists(dir) { return warn("kit-config", "missing: ${dir}", "run `bkit setup` (creates it)") }
+            if !exists(dir) { return warn("kit-config", "missing: ${dir}", "run `kit setup` (creates it)") }
             ok("kit-config", dir)
         }
         .Graphite => check_graphite(k.layout)
@@ -197,18 +207,18 @@ priv fn check_brew_path() -> Finding needs { std.sys.Env, std.sys.Fs } {
     remedied(fail_check("brew-path", "brew at ${bin} but not on PATH", "add to ${shell_profile()}: ${line}"), .Profile { line, marker: "# kit-setup: brew shellenv" })
 }
 
-/// Shown only when typing `bkit` would not reach the binary that runs.
+/// Shown only when typing `kit` would not reach the binary that runs.
 priv fn check_own_path() -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let own = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return skip("kit-path") }
     let me = real_path(own)
     let parts = me.split("/")
     let dir = std.text.join([parts[i].clone() for i in 0..parts.len() - 1], "/")
     // A link on PATH reaches it just as well as its own folder.
-    if std.sys.which("bkit", .AllowScripts) is .Some(found) && real_path(found) == me { return skip("kit-path") }
+    if std.sys.which("kit", .AllowScripts) is .Some(found) && real_path(found) == me { return skip("kit-path") }
     if (std.sys.Env.var("PATH") ?? "").split(":").any({ p => p == dir || p == "${dir}/" }) { return skip("kit-path") }
     let line = "export PATH=\"${dir}:$$PATH\""
     // Not Go Kit's marker: its line may be there for another folder.
-    remedied(fail_check("kit-path", "bkit at ${dir} but not on PATH", "add to ${shell_profile()}: ${line}"), .Profile { line, marker: "# bkit-setup: bkit on PATH" })
+    remedied(fail_check("kit-path", "kit at ${dir} but not on PATH", "add to ${shell_profile()}: ${line}"), .Profile { line, marker: "# kit-setup: kit folder on PATH" })
 }
 
 priv fn check_python(c: Config) -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -232,10 +242,10 @@ priv fn check_rabbitmq() -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Pro
 
 priv fn check_master(l: Layout) -> Finding needs { std.sys.Fs } {
     let name = "liftoff repo"
-    if !exists(l.master) { return remedied(fail_check(name, "master repo not found at ${l.master}", "run `bkit setup` to clone"), .Master) }
-    if !l.master_is_repo() { return fail_check(name, "${l.master} exists but is not a git repo", "move the directory aside and re-run `bkit setup`") }
+    if !exists(l.master) { return remedied(fail_check(name, "master repo not found at ${l.master}", "run `kit setup` to clone"), .Master) }
+    if !l.master_is_repo() { return fail_check(name, "${l.master} exists but is not a git repo", "move the directory aside and re-run `kit setup`") }
     if !exists(std.path.join(l.master, "frontend/app/node_modules")) {
-        return remedied(warn(name, "master clone present but node_modules missing", "run `bkit setup` to finish bootstrapping (yarn install in master)"), .Master)
+        return remedied(warn(name, "master clone present but node_modules missing", "run `kit setup` to finish bootstrapping (yarn install in master)"), .Master)
     }
     ok(name, "ready at ${l.master}")
 }
@@ -291,13 +301,13 @@ priv fn check_cleanups(c: Config, look: |Worktree| -> Option<Remains>) -> Findin
     for w in left {
         if w.database_uncertain { fix.push(uncertain(w)) }
         else if w.cleanup_pending || !w.database_proven {
-            let wash = "bkit wash ${w.name}"
+            let wash = "kit wash ${w.name}"
             match look(w) {
                 .None => fix.push(wash)
-                .Some(r) => fix.push(if r.losses.is_empty() { "${wash}, which loses no work, or bkit adopt ${w.name} to keep it" } else { "bkit adopt ${w.name} to keep it; if you wash it: ${std.text.join(r.losses, "; ")}" })
+                .Some(r) => fix.push(if r.losses.is_empty() { "${wash}, which loses no work, or kit adopt ${w.name} to keep it" } else { "kit adopt ${w.name} to keep it; if you wash it: ${std.text.join(r.losses, "; ")}" })
             }
         }
-        else { fix.push("bkit db ${w.name} --mode empty, or --mode copy, to start it over; bkit wash ${w.name} to remove it") }
+        else { fix.push("kit db ${w.name} --mode empty, or --mode copy, to start it over; kit wash ${w.name} to remove it") }
     }
     warn("cleanups", "unfinished: ${std.text.join([w.name.clone() for w in left], ", ")}", std.text.join(fix, "\n"))
 }
@@ -308,7 +318,7 @@ test "each unfinished cleanup and database names what finishes it" {
         let f = check_cleanups(c, { w => if w.name == "a" { Option<Remains>.Some(Remains { losses: ["1 uncommitted change will be lost"] }) } else { .None } })
         assert f.health == .Warn && f.detail == "unfinished: a, b, c"
         let fix = [x.clone() for x in f.fix.lines()]
-        assert fix.len() == 3 && fix[0] == "bkit adopt a to keep it; if you wash it: 1 uncommitted change will be lost" && fix[1].starts_with("bkit db b --mode empty") && fix[2].contains("remove database_create_intent of c")
+        assert fix.len() == 3 && fix[0] == "kit adopt a to keep it; if you wash it: 1 uncommitted change will be lost" && fix[1].starts_with("kit db b --mode empty") && fix[2].contains("remove database_create_intent of c")
         assert check_cleanups(Config.parse("")?, { _ => .None }).health == .Skip
     }
 }

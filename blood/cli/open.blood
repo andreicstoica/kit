@@ -44,7 +44,7 @@ priv fn connect_herdr(name: str, id: str, connect: Connect)
         .Stay => say("focused ${name} in Herdr (${id})")?
         .Ghostty => {
             let went = try kitcore.herdr_in_ghostty()
-            say(if went is .Ok(_) { "opened ${name} in Herdr (${id})" } else { "opened ${name} in Herdr (${id}); attach with `bkit open --herdr ${name}`" })?
+            say(if went is .Ok(_) { "opened ${name} in Herdr (${id})" } else { "opened ${name} in Herdr (${id}); attach with `kit open --herdr ${name}`" })?
         }
     }
 }
@@ -99,7 +99,7 @@ priv fn open(name: Option<str>, how: OpenWith, editor: Option<str>, rex: bool, h
     let all = kitcore.open_targets()
     let lone = kitcore.lone_editor(all)
     if flags == 0 && lone.is_none() {
-        if !interactive() { fail kitcore.Problem { message: "where? Use --editor or, with `bkit open`, --rex or --herdr" } }
+        if !interactive() { fail kitcore.Problem { message: "where? Use --editor or, with `kit open`, --rex or --herdr" } }
         let named = if name.is_some() { wash_target(name, d.config, d.layout)? } else { d.layout.containing(std.sys.cwd()?) ?? "" }
         if !named.is_empty() { let _ = d.layout.path_of(d.config, named)? }
         return run_home(how.command, [], named, how.layout, d, p)?

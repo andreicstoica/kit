@@ -16,7 +16,7 @@ priv fn refuse_running(c: Config)
     for w in c.worktrees {
         if !moves_slot(w) { continue }
         let up = live_services(w.name, Ports.for_slot(w.slot), []).len()
-        if up > 0 { fail Problem { message: "${w.name} has ${up} running service(s); run `bkit pause --all --yes` first" } }
+        if up > 0 { fail Problem { message: "${w.name} has ${up} running service(s); run `kit pause --all --yes` first" } }
     }
 }
 
@@ -64,7 +64,7 @@ pub fn renumber(moves: Vec<SlotMove>)
     defer unlock(move held)
     let now = plan_for(load_config()?)?
     let same = now.len() == moves.len() && moves.all({ m => now.any({ n => n.name == m.name && n.from == m.from && n.to == m.to }) })
-    if !same { fail Problem { message: "the worktrees or their ports changed while you were looking; run `bkit slots renumber` again" } }
+    if !same { fail Problem { message: "the worktrees or their ports changed while you were looking; run `kit slots renumber` again" } }
     let changes = [Change { key: "${worktree_key(m.name)}.slot", value: .Some("${m.to}") } for m in moves if m.from != m.to]
     rewrite_config(read_file(config_path())?, [], changes)?
 }

@@ -80,7 +80,7 @@ func (f fixture) lineupSame(t *testing.T, args ...string) string {
 	t.Helper()
 	want, got := f.run(t, f.kit, "root", args...), f.run(t, f.bkit, "root", args...)
 	if strings.Contains(got.out, "\x1b") {
-		t.Errorf("bkit %v wrote escape codes to a pipe", args)
+		t.Errorf("kit %v wrote escape codes to a pipe", args)
 	}
 	if want.code != got.code {
 		t.Errorf("%v: exit kit=%d bkit=%d\n%s\n%s", args, want.code, got.code, want.err, got.err)

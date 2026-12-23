@@ -152,7 +152,7 @@ func TestSetupDryRunMatchesGo(t *testing.T) {
 		if !found {
 			t.Fatalf("no plan:\n%s", r.out)
 		}
-		return strings.ReplaceAll(after, "kit setup", "bkit setup")
+		return after
 	}
 	if w, g := plan(want), plan(got); w != g || want.code != got.code {
 		t.Errorf("exit kit=%d bkit=%d\n--- kit\n%s\n--- bkit\n%s", want.code, got.code, w, g)
@@ -182,7 +182,7 @@ func TestSetupWithoutATerminalInstallsNothing(t *testing.T) {
 	before = f.everything(t)
 	f.detached(t, f.bkit, "setup")
 	if f.everything(t) != before {
-		t.Error("bkit setup changed a file without a terminal")
+		t.Error("kit setup changed a file without a terminal")
 	}
 }
 
@@ -199,6 +199,17 @@ func TestSetupOffersEachMissingToolOnce(t *testing.T) {
 	s.end(0)
 	if got := f.installed(); got != "install uv\ninstall ruff\ninstall redis\n" {
 		t.Errorf("brew got:\n%s", got)
+	}
+}
+
+// Rex is where worktrees open, so setup installs it. Ghostty only counts where it is there already.
+func TestSetupInstallsRexAndNotGhostty(t *testing.T) {
+	t.Parallel()
+	f := machine(t)
+	f.remove(t, "bin/rex", "home/Applications/Ghostty.app")
+	r := f.hiding(t, []string{"Ghostty.app", "Rex.app", "Rex Beta.app"}, "setup", "--yes")
+	if got := f.installed(); got != "install --cask rex-app\n" {
+		t.Errorf("brew got:\n%s\n%s%s", got, r.out, r.err)
 	}
 }
 
@@ -282,7 +293,7 @@ func TestSetupAsksBeforeTouchingTheStartupFile(t *testing.T) {
 	if got := f.read(t, "home/.zshrc"); got != "alias x=y\n" {
 		t.Errorf("--yes edited the startup file:\n%s", got)
 	}
-	want := "alias x=y\n\n# bkit-setup: bkit on PATH\nexport PATH=\"" + f.dir + "/apart:$PATH\"\n"
+	want := "alias x=y\n\n# kit-setup: kit folder on PATH\nexport PATH=\"" + f.dir + "/apart:$PATH\"\n"
 	// The second run still cannot see the new PATH, and must not add the line again.
 	for range 2 {
 		s := f.open(t, "setup")
@@ -374,7 +385,7 @@ echo "$1" >> "`+f.dir+`/curl.log"
 func current(t *testing.T) string {
 	t.Helper()
 	if os.Getenv("BKIT") == "" {
-		t.Skip("set BKIT to a built bkit binary")
+		t.Skip("set BKIT to a built kit binary")
 	}
 	out, err := exec.Command(os.Getenv("BKIT"), "--version").Output()
 	if err != nil {
@@ -393,7 +404,7 @@ func (f fixture) untouched(t *testing.T) {
 		t.Fatal(err)
 	}
 	if f.read(t, "install/bkit") != string(old) {
-		t.Error("the installed bkit changed")
+		t.Error("the installed kit changed")
 	}
 	f.tidy(t, "install/bkit install/kit")
 }
@@ -418,7 +429,7 @@ func TestUpdateReplacesBkitAndKeepsTheOldOne(t *testing.T) {
 	f := releases(t, newBkit, "v9.0.0", "bkit-v9.2.0")
 	old := f.read(t, "install/bkit")
 	r := f.detached(t, f.bkit, "update", "--check")
-	mustContain(t, r.out, "bkit 9.2.0 is out, and you have "+current(t))
+	mustContain(t, r.out, "kit 9.2.0 is out, and you have "+current(t))
 	if f.exists("curl.log") {
 		t.Error("--check downloaded something")
 	}
@@ -426,7 +437,7 @@ func TestUpdateReplacesBkitAndKeepsTheOldOne(t *testing.T) {
 	if r = f.detached(t, f.bkit, "update"); r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.out)
 	}
-	mustContain(t, r.out, "bkit "+current(t)+" → 9.2.0\n✓ updated\n")
+	mustContain(t, r.out, "kit "+current(t)+" → 9.2.0\n✓ updated\n")
 	if f.read(t, "install/bkit") != newBkit || f.read(t, "install/bkit.previous") != old || f.read(t, "install/kit") != "go kit\n" {
 		t.Error("the wrong files changed")
 	}
@@ -459,8 +470,8 @@ func TestUpdateKeepsTheOldBkitOnAnyFailure(t *testing.T) {
 		"no checksum":     {newBkit, "download https://", func(t *testing.T, f fixture) { f.remove(t, at+".sha256") }},
 		"empty checksum":  {newBkit, "damaged", func(t *testing.T, f fixture) { f.write(t, at+".sha256", "", 0o644) }},
 		"damaged":         {newBkit, "damaged", func(t *testing.T, f fixture) { f.write(t, at, newBkit[:10], 0o644) }},
-		"does not start":  {"#!/bin/sh\nexit 1\n", "does not run as bkit", nil},
-		"not a program":   {"garbage", "does not run as bkit", nil},
+		"does not start":  {"#!/bin/sh\nexit 1\n", "does not run as kit", nil},
+		"not a program":   {"garbage", "does not run as kit", nil},
 		"another version": {"#!/bin/sh\necho 0.1.0\n", "calls itself 0.1.0", nil},
 		"no network":      {newBkit, "look for releases", func(t *testing.T, f fixture) { f.remove(t, "remote") }},
 	} {
@@ -486,7 +497,7 @@ func TestUpdateTakesBetasOnlyWhenAsked(t *testing.T) {
 	if !strings.Contains(current(t), "-beta.") {
 		mustContain(t, f.detached(t, f.bkit, "update", "--check").out, "no releases yet")
 	}
-	mustContain(t, f.detached(t, f.bkit, "update", "--check", "--beta").out, "bkit 9.0.0-beta.10 is out")
+	mustContain(t, f.detached(t, f.bkit, "update", "--check", "--beta").out, "kit 9.0.0-beta.10 is out")
 	f.untouched(t)
 	r := f.detached(t, f.bkit, "update", "--beta")
 	if r.code != 0 {
@@ -528,7 +539,7 @@ func TestUpdateFollowsALinkToBkitOnly(t *testing.T) {
 		if r.code != 1 || f.read(t, "install/tool") != old || f.exists("curl.log") {
 			t.Errorf("a file named tool was not left alone, exit %d\n%s", r.code, r.out)
 		}
-		mustContain(t, r.out, "not named bkit or kit")
+		mustContain(t, r.out, "not named kit")
 	}
 
 	// The Blood version is going to be called kit one day.
@@ -563,7 +574,7 @@ printf 'HTTP/2 302 \r\ncontent-length: 0\r\n\r\nHTTP/2 200 \r\ncontent-length: 4
 
 func TestLineupTellsAboutAnUpdateOnceItKnows(t *testing.T) {
 	t.Parallel()
-	const hint = "bkit 9.2.0 is out"
+	const hint = "kit 9.2.0 is out"
 	f := lineupFixture(t)
 	f.rexAgent(t, "working")
 	f.remote(t, kitRepo, map[string]string{"README.md": "Kit\n"}, "bkit-v9.2.0")
@@ -612,7 +623,7 @@ func TestUpdateRollsBack(t *testing.T) {
 	t.Parallel()
 	f := releases(t, newBkit)
 	r := f.detached(t, f.bkit, "update", "--rollback")
-	mustContain(t, r.out, "no previous bkit")
+	mustContain(t, r.out, "no previous kit")
 	f.untouched(t)
 
 	f.write(t, "install/bkit.previous", "#!/bin/sh\nexit 1\n", 0o755)
@@ -620,7 +631,7 @@ func TestUpdateRollsBack(t *testing.T) {
 	if r.code != 1 {
 		t.Errorf("rolled back to a broken bkit\n%s", r.out)
 	}
-	mustContain(t, r.out, "does not run as bkit")
+	mustContain(t, r.out, "does not run as kit")
 	f.tidy(t, "install/bkit install/bkit.previous install/kit")
 
 	current := f.read(t, "install/bkit")
@@ -629,7 +640,7 @@ func TestUpdateRollsBack(t *testing.T) {
 	if r = f.detached(t, f.bkit, "update", "--rollback"); r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.out)
 	}
-	mustContain(t, r.out, "back to bkit 0.0.9")
+	mustContain(t, r.out, "back to kit 0.0.9")
 	if f.read(t, "install/bkit") != older || f.read(t, "install/bkit.previous") != current {
 		t.Error("the two were not swapped")
 	}

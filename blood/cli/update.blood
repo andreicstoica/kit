@@ -1,4 +1,4 @@
-/// `bkit update`, and the hint that there is something to update to.
+/// `kit update`, and the hint that there is something to update to.
 namespace bkit
 
 priv fn update(check: bool, beta: bool, rollback: bool, p: Paint)
@@ -8,26 +8,26 @@ priv fn update(check: bool, beta: bool, rollback: bool, p: Paint)
     if rollback {
         if check || beta { fail kitcore.Problem { message: "--rollback takes no other option" } }
         let version = kitcore.roll_back(kitcore.replaceable_binary()?)?
-        return say(p.ink(.Ok, "✓ back to bkit ${version}; `bkit update --rollback` again undoes this"))?
+        return say(p.ink(.Ok, "✓ back to kit ${version}; `kit update --rollback` again undoes this"))?
     }
     let current = kitcore.version_of(kitcore.running_binary()?)?
     // Who runs a beta gets the next one too, and the release that follows.
     let found = kitcore.latest_release(beta || kitcore.is_beta(current))?
     let .Some(latest) = found else {
-        return say("current: ${current}\nbkit has no releases yet, so there is nothing to update to.")?
+        return say("current: ${current}\nkit has no releases yet, so there is nothing to update to.")?
     }
-    if latest == current { return say(p.ink(.Ok, "✓ bkit ${current} is the newest"))? }
-    if !kitcore.newer_version(latest, current) { return say(p.ink(.Ok, "✓ bkit ${current} is newer than the latest release, ${latest}"))? }
-    if check { return say("bkit ${latest} is out, and you have ${current}\n${p.ink(.Dim, "`bkit update` installs it")}")? }
+    if latest == current { return say(p.ink(.Ok, "✓ kit ${current} is the newest"))? }
+    if !kitcore.newer_version(latest, current) { return say(p.ink(.Ok, "✓ kit ${current} is newer than the latest release, ${latest}"))? }
+    if check { return say("kit ${latest} is out, and you have ${current}\n${p.ink(.Dim, "`kit update` installs it")}")? }
     let binary = kitcore.replaceable_binary()?
-    say("bkit ${current} → ${p.bold(.Accent, latest)}")?
+    say("kit ${current} → ${p.bold(.Accent, latest)}")?
     // A lost terminal is reported by the line after.
     let live = std.sys.Stdio.is_tty(1)
     let room = columns()
     let done = try kitcore.install_release(binary, latest, { got, all => if live && (try print("\r\x1b[K${download_line(got, all, room, p)}")) is .Err(_) {} })
     if live { print("\r\x1b[K")? }
     done?
-    say("${p.ink(.Ok, "✓ updated")}\n${p.ink(.Dim, "`bkit update --rollback` goes back")}")?
+    say("${p.ink(.Ok, "✓ updated")}\n${p.ink(.Dim, "`kit update --rollback` goes back")}")?
 }
 
 priv fn columns() -> u64 needs { std.os.Libc } {
@@ -63,6 +63,6 @@ priv fn announce_update(p: Paint)
     if !std.sys.Stdio.is_tty(1) || !std.sys.Stdio.is_tty(2) { return }
     let current = kitcore.version_of(kitcore.running_binary()?)?
     if kitcore.update_waiting(current) is .Some(latest) {
-        std.sys.Stdio.eprintln(p.ink(.Warn, "\nbkit ${latest} is out, and you have ${current}; run `bkit update`"))
+        std.sys.Stdio.eprintln(p.ink(.Warn, "\nkit ${latest} is out, and you have ${current}; run `kit update`"))
     }
 }

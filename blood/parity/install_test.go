@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// install runs install.sh as `curl | bash` does, with bkit going to the fixture's install/.
+// install runs install.sh as `curl | bash` does, with kit going to the fixture's install/.
 func (f fixture) install(t *testing.T, env ...string) result {
 	t.Helper()
 	script, err := os.ReadFile("../install.sh")
@@ -18,7 +18,7 @@ func (f fixture) install(t *testing.T, env ...string) result {
 	cmd := exec.Command("/bin/bash")
 	cmd.Stdin = strings.NewReader(string(script))
 	cmd.Dir = f.dir
-	cmd.Env = append([]string{"HOME=" + f.dir + "/home", "PATH=" + f.dir + "/bin:/usr/bin:/bin:/usr/sbin:/sbin", "BKIT_DIR=" + f.dir + "/install"}, env...)
+	cmd.Env = append([]string{"HOME=" + f.dir + "/home", "PATH=" + f.dir + "/bin:/usr/bin:/bin:/usr/sbin:/sbin", "KIT_INSTALL_DIR=" + f.dir + "/install"}, env...)
 	out, _ := cmd.CombinedOutput()
 	return result{out: string(out), code: cmd.ProcessState.ExitCode()}
 }
@@ -49,12 +49,16 @@ func TestInstallPicksTheNewestRelease(t *testing.T) {
 			if r.code != 0 {
 				t.Fatalf("exit %d\n%s", r.code, r.out)
 			}
-			mustContain(t, r.out, "installed bkit "+want)
+			mustContain(t, r.out, "installed kit "+want)
 			mustContain(t, r.out, "is not on your PATH yet")
-			mustContain(t, f.read(t, "install/bkit"), "echo "+want)
-			f.tidy(t, "install/bkit install/kit")
-			if f.read(t, "install/kit") != "go kit\n" {
-				t.Error("it touched kit")
+			mustContain(t, f.read(t, "install/kit"), "echo "+want)
+			for range 2 {
+				f.tidy(t, "install/bkit install/kit install/kit-go")
+				if f.read(t, "install/kit-go") != "go kit\n" {
+					t.Error("the kit that was there is gone")
+				}
+				// A second run must not take the new kit for the old one.
+				f.install(t)
 			}
 		})
 	}
@@ -66,14 +70,14 @@ func TestInstallReplacesALinkAndNotItsTarget(t *testing.T) {
 	f := releases(t, newBkit, "bkit-v9.2.0")
 	f.mkdir(t, "checkout")
 	f.write(t, "checkout/bkit", "built here\n", 0o755)
-	f.remove(t, "install/bkit")
-	if err := os.Symlink("../checkout/bkit", filepath.Join(f.dir, "install/bkit")); err != nil {
+	f.remove(t, "install/kit")
+	if err := os.Symlink("../checkout/bkit", filepath.Join(f.dir, "install/kit")); err != nil {
 		t.Fatal(err)
 	}
-	if r := f.install(t, "BKIT_VERSION=9.2.0"); r.code != 0 {
+	if r := f.install(t, "KIT_VERSION=9.2.0"); r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.out)
 	}
-	if f.read(t, "install/bkit") != newBkit || f.read(t, "checkout/bkit") != "built here\n" {
+	if f.read(t, "install/kit") != newBkit || f.read(t, "checkout/bkit") != "built here\n" {
 		t.Error("the wrong file was replaced")
 	}
 }
@@ -87,7 +91,7 @@ func TestInstallKeepsTheOldBkitOnAnyFailure(t *testing.T) {
 	}{
 		"Intel":           {newBkit, "Apple silicon", func(t *testing.T, f fixture) { f.write(t, "bin/sysctl", "#!/bin/sh\nexit 1\n", 0o755) }},
 		"old macOS":       {newBkit, "macOS 15 or newer", func(t *testing.T, f fixture) { f.write(t, "bin/sw_vers", "#!/bin/sh\necho 14.7\n", 0o755) }},
-		"no download":     {newBkit, "no download for bkit 9.2.0", func(t *testing.T, f fixture) { f.remove(t, at+".sha256") }},
+		"no download":     {newBkit, "no download for kit 9.2.0", func(t *testing.T, f fixture) { f.remove(t, at+".sha256") }},
 		"broken off":      {newBkit, "broke off", func(t *testing.T, f fixture) { f.remove(t, at) }},
 		"damaged":         {newBkit, "damaged", func(t *testing.T, f fixture) { f.write(t, at, newBkit[:10], 0o644) }},
 		"empty checksum":  {newBkit, "damaged", func(t *testing.T, f fixture) { f.write(t, at+".sha256", "", 0o644) }},

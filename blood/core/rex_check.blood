@@ -6,7 +6,9 @@ priv fn check_rex() -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process 
     if !rex_available() {
         let backend = try workspace_backend()
         if backend is .Ok(b) && b == .Herdr { return Finding { health: .Skip, name: "rex", detail: "not installed" } }
-        return warn("rex", "not installed; Rex is the workspace backend", "install Rex, or set KIT_WORKSPACE_BACKEND=herdr")
+        let app = rex_without_program()
+        if !app.is_empty() { return warn("rex", "${app} has not set up its `rex` command", "open the Rex app") }
+        return casked(warn("rex", "not installed; `kit open` and `kit focus` need Rex", "brew install --cask rex-app"), "rex-app")
     }
     let got = try read_rex("", false)
     match got {

@@ -64,7 +64,7 @@ priv fn count_of(t: toml.Value, key: str) -> u64 {
     if n > 0 { n.to_u64() } else { 0 }
 }
 
-/// Go Kit writes a TOML date-time and `bkit` a string.
+/// Go Kit writes a TOML date-time and `kit` a string.
 priv fn instant(t: toml.Value, key: str) -> i64 {
     let text = if t.get_datetime(key) is .Some(d) { d.0.clone() } else { text_of(t, key) }
     let at: Option<std.time.Timestamp> = try std.time.parse_rfc3339(std.text.replace(text, " ", "T"))

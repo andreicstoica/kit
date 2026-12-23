@@ -152,7 +152,7 @@ func TestWashKeepsWhatAnEarlierRunDecided(t *testing.T) {
 	f.use(t, "rex")
 	f.write(t, "home/rex.json", `{"sessions":[{"session_id":"abc","label":"x","windows":[]}]}`, 0o600)
 	f.write(t, "home/rex-keep", "", 0o600)
-	f.refuses(t, name, "Run `bkit wash", "root/"+name)
+	f.refuses(t, name, "Run `kit wash", "root/"+name)
 	f.git(t, master, "worktree", "remove", "--force", dir)
 	c := f.read(t, "state/config.toml")
 	f.write(t, "state/config.toml", strings.Replace(c, "rex_session_id = \"abc\"\n", "", 1), 0o600)

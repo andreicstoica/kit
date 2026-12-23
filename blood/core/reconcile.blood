@@ -57,7 +57,7 @@ pub fn find_orphans(c: Config, l: Layout) -> Vec<Orphan>
                 o.database = .Some(d.clone())
                 o.resources.push("db")
                 // There is no settings file left to look at, and no screen to ask on.
-                if !d.proven { o.kept = "only its name says that database ${d.name} is its own; use `bkit wash ${w.name}` to decide" }
+                if !d.proven { o.kept = "only its name says that database ${d.name} is its own; use `kit wash ${w.name}` to decide" }
             }
             .Err(e) => o.kept = e.message.clone()
         }
@@ -109,5 +109,5 @@ pub fn reconcile(l: Layout, name: str, halt: || -> bool, hear: |str| -> ())
 }
 
 priv fn go_on(halt: || -> bool) fails { Problem } {
-    if halt() { fail Problem { message: "stopped; run `bkit reconcile` again to finish" } }
+    if halt() { fail Problem { message: "stopped; run `kit reconcile` again to finish" } }
 }

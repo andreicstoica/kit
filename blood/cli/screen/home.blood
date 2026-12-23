@@ -2,7 +2,7 @@
 /// never shows the shell underneath.
 namespace bkit
 
-/// What `Survey` finds out: every worktree, the one that `bkit` was started in, and why nothing
+/// What `Survey` finds out: every worktree, the one that `kit` was started in, and why nothing
 /// could be started, if so.
 pub struct Survey { places: Vec<kitcore.Place>, here: str, problem: str = "" }
 
@@ -55,7 +55,7 @@ pub fn Home.new(item: str, only: Vec<kitcore.Service>, runs: str, dir: str, root
     Home {
         page: if item.is_empty() { .Menu } else { .Waiting }
         direct: !item.is_empty()
-        picker: Picker.new("bkit · what do you want to do?", rows)
+        picker: Picker.new("kit · what do you want to do?", rows)
         item: item.clone(), places: [], early: [], flow: Flow.new(.Play, [], "", []), logs: Logs.new("", "", []), wizard: Wizard.new(root), scrub: Scrub.new(""), roster: Roster {}
         targets: [], opener: Opener.new("open", "", []), only: only.clone(), runs: runs.clone(), dir: dir.clone()
     }
@@ -88,7 +88,7 @@ priv fn actions(name: str, parked: bool) -> Vec<(str, str)> {
 priv fn pointless(action: str, idle: bool) -> bool { idle && (action == "pause" || action == "restart") }
 
 priv fn action_picker(name: str, parked: bool, idle: bool) -> Picker {
-    Picker.new("bkit lineup · ${name}", [Choice { name: x.0.clone(), row: if pointless(x.0, idle) { [inked(fit(x.0, 9), .Dim), inked("nothing is running", .Dim)] } else { [inked(fit(x.0, 9), .Text), inked(x.1, .Dim)] } } for x in actions(name, parked)])
+    Picker.new("kit lineup · ${name}", [Choice { name: x.0.clone(), row: if pointless(x.0, idle) { [inked(fit(x.0, 9), .Dim), inked("nothing is running", .Dim)] } else { [inked(fit(x.0, 9), .Text), inked(x.1, .Dim)] } } for x in actions(name, parked)])
 }
 
 /// Whether the lineup has seen that nothing runs for the chosen worktree.
@@ -224,7 +224,7 @@ priv fn Home.arrive(mut h: Home, s: Survey) -> Reply {
     else if h.item == "submit" { h.places = [p.clone() for p in s.places if p.name != "master"] }
     if h.places.is_empty() { h.problem = "there is no worktree to ${h.item}"; return .Quit }
     h.page = .Place
-    h.picker = place_picker("bkit ${h.item} · pick a worktree", h.places)
+    h.picker = place_picker("kit ${h.item} · pick a worktree", h.places)
     .Redraw
 }
 
@@ -259,7 +259,7 @@ pub fn Home.lines(mut h: Home, now: u64, width: u64, height: u64) -> Vec<Vec<Bit
     match h.page {
         .Menu | .Place => h.picker.lines(width, height)
         .Waiting => if h.wizard.done() { h.wizard.lines(now, width, height) }
-            else if h.direct { [[strong("bkit ${h.item}", .Accent)]] }
+            else if h.direct { [[strong("kit ${h.item}", .Accent)]] }
             else { h.picker.lines(width, height) }
         .Design => h.wizard.lines(now, width, height)
         .Flow => { h.flow.clock(now); h.flow.lines(std.path.join(h.runs, h.flow.name), width, height) }
@@ -290,7 +290,7 @@ test "the menu stays up until the worktrees are known, and keeps early keys" {
     // Meant for the worktree picker.
     assert h.key(Key { code: '2' }) is .Nothing
     assert h.hear(News.Surveyed(Survey { places: spots(), here: "" })) is .Do(.Look { .. })
-    assert text_of_lines(h.lines(0, 80, 24)).contains("bkit play · otter")
+    assert text_of_lines(h.lines(0, 80, 24)).contains("kit play · otter")
 }
 
 test "being inside a worktree skips the picker, except in master" {
@@ -298,7 +298,7 @@ test "being inside a worktree skips the picker, except in master" {
     assert h.hear(News.Surveyed(Survey { places: spots(), here: "otter" })) is .Do(.Follow { name }) && name == "otter"
     let m = at_home("log")
     assert m.hear(News.Surveyed(Survey { places: spots(), here: "master" })) is .Redraw
-    assert text_of_lines(m.lines(0, 80, 24)).contains("bkit log · pick a worktree")
+    assert text_of_lines(m.lines(0, 80, 24)).contains("kit log · pick a worktree")
     assert m.key(Key { code: '2' }) is .Do(.Follow { name }) && name == "otter"
 }
 
@@ -328,7 +328,7 @@ test "wash always asks which worktree, and never offers master" {
     let h = at_home("wash")
     assert h.hear(News.Surveyed(Survey { places: spots(), here: "otter" })) is .Redraw
     let shown = text_of_lines(h.lines(0, 80, 24))
-    assert shown.contains("bkit wash · pick a worktree") && !shown.contains("master")
+    assert shown.contains("kit wash · pick a worktree") && !shown.contains("master")
     assert h.key(Key { code: '1' }) is .Do(.Scan { name, .. }) && name == "otter"
     let named = at_home("wash")
     assert named.opening("stray") is .Some(.Scan { name, .. }) && name == "stray"
@@ -341,7 +341,7 @@ test "lineup leads to the actions for the selected worktree, and back" {
     let _ = h.hear(News.Lineup { round: 1, board: board })
     let _ = h.lines(0, 100, 30)
     assert h.key(Key { code: terminal.KEY_ENTER }) is .Redraw
-    assert text_of_lines(h.lines(0, 100, 30)).contains("bkit lineup · otter")
+    assert text_of_lines(h.lines(0, 100, 30)).contains("kit lineup · otter")
     assert h.key(Key { code: terminal.KEY_ESCAPE }) is .Redraw
     let _ = h.key(Key { code: terminal.KEY_ENTER })
     // wash

@@ -191,7 +191,7 @@ func TestAdoptPickerOffersOnlyUnknownWorktrees(t *testing.T) {
 	s.press("2")
 	s.wait("Kit manages?")
 	s.press("\r")
-	s.wait("next: `bkit play " + name + "`")
+	s.wait("next: `kit play " + name + "`")
 	s.end(0)
 
 	// Master only gets a record, and keeps slot 0.
@@ -221,7 +221,7 @@ func TestPlayOffersToAdopt(t *testing.T) {
 	if want.code != got.code {
 		t.Errorf("exit kit=%d bkit=%d", want.code, got.code)
 	}
-	mustContain(t, got.err, "bkit adopt "+name)
+	mustContain(t, got.err, "kit adopt "+name)
 
 	s := f.open(t, "play", name, "--only", "app")
 	s.wait("Kit does not know")
@@ -395,9 +395,9 @@ func TestAdoptKeepsAWorktreeWhoseWashStopped(t *testing.T) {
 	f.ok(t, f.bkit, "adopt", name, "--yes")
 	f.write(t, "state/config.toml", strings.Replace(f.read(t, "state/config.toml"), "[worktrees."+name+"]", "[worktrees."+name+"]\n    cleanup_pending = true\n    cleanup = { drop_db = false, remove_gtab = false }", 1), 0o600)
 	advice := func() string { return f.run(t, f.bkit, "root", "doctor").out }
-	mustContain(t, advice(), "bkit wash "+name+", which loses no work")
+	mustContain(t, advice(), "kit wash "+name+", which loses no work")
 	f.write(t, "root/"+name+"/draft", "x", 0o644)
-	mustContain(t, advice(), "bkit adopt "+name+" to keep it; if you wash it: 1 uncommitted change will be lost")
+	mustContain(t, advice(), "kit adopt "+name+" to keep it; if you wash it: 1 uncommitted change will be lost")
 	f.ok(t, f.bkit, "adopt", name, "--yes")
 	if got := f.record(t, name); strings.Contains(got, "cleanup") || !strings.Contains(got, "slot = ") {
 		t.Errorf("still marked: %s", got)

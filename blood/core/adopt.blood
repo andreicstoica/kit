@@ -70,7 +70,7 @@ priv fn adopt_locked(name: str, k: Checkout) -> u64
 {
     let c = load_config()?
     let old = c.find(name) ?? Worktree { name: name.clone() }
-    if old.cleanup_pending && !keepable(old, k.path) { fail Problem { message: "${name} has pending cleanup; run `bkit wash ${name}` first" } }
+    if old.cleanup_pending && !keepable(old, k.path) { fail Problem { message: "${name} has pending cleanup; run `kit wash ${name}` first" } }
     let slot = if name == "master" { 0u64 } else if old.slot > 0 { old.slot } else { free_slot(c)? }
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
     let facts: Vec<(str, str)> = [("slot", "${slot}"), ("path", toml_text(k.path)), ("adopted", "true"), ("last_used", now.clone())]

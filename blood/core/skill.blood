@@ -1,5 +1,5 @@
 /// The kit-kickoff skill, which tells a coding agent how to use Kit. Blood cannot put a file into a
-/// program, so the text lives here. It names the flags of `bkit`, some of which Go Kit spells differently.
+/// program, so the text lives here. It names the flags of `kit`, some of which Go Kit spells differently.
 namespace kitcore
 
 /// `{kit}` stands for the name to call this program by.
@@ -75,7 +75,7 @@ Never launch twice for one brief without checking. Kit refuses `master`, unknown
 "#
 
 /// How a person or an agent can call this program later: the name it was started by when `PATH`
-/// leads back here, else its path. Never a fixed name, because `bkit` will be renamed.
+/// leads back here, else its path. Never a fixed name, because `kit` will be renamed.
 pub fn own_name() -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
     let me = own_program()
     let name = started_as()

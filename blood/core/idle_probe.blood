@@ -1,4 +1,4 @@
-/// What `bkit idle` looks at to tell whether anyone uses a worktree. Whatever cannot be read, or
+/// What `kit idle` looks at to tell whether anyone uses a worktree. Whatever cannot be read, or
 /// is not understood, counts as use.
 namespace kitcore
 

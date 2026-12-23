@@ -1,4 +1,4 @@
-/// `bkit idle`: which worktrees nobody uses, and pausing them.
+/// `kit idle`: which worktrees nobody uses, and pausing them.
 namespace bkit
 
 /// Go's zero time, which scripts already know to mean "never".
@@ -39,14 +39,13 @@ priv fn idle(l: kitcore.Layout, after: i64, apply: bool, json: bool)
 
 priv fn idle_enable(after: i64, tidies: bool) needs { Machine, std.sys.Stdio } fails { kitcore.Problem, std.sys.IoError } {
     kitcore.enable_idle(kitcore.own_program(), after, tidies)?
-    say("idle auto-pause enabled after ${kitcore.span_text(after)}; checks every 5m; bkit idle shows blockers")?
-    if tidies { say("once a day it also removes what `bkit tidy` lists")? }
+    say("idle auto-pause enabled after ${kitcore.span_text(after)}; checks every 5m; kit idle shows blockers")?
+    if tidies { say("once a day it also removes what `kit tidy` lists")? }
 }
 
 priv fn idle_disable() needs { Machine, std.sys.Stdio } fails { kitcore.Problem, std.sys.IoError } {
     kitcore.disable_idle()?
     say("idle auto-pause disabled")?
-    if kitcore.go_monitor_installed()? { say("Go Kit's idle monitor is still on; `kit idle disable` turns it off")? }
 }
 
 test "a sign of use from a clock that runs ahead is not a negative wait" {

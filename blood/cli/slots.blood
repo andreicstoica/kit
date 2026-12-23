@@ -1,9 +1,9 @@
 namespace bkit
 
-/// `bkit slots`: every worktree's slot, lowest first.
+/// `kit slots`: every worktree's slot, lowest first.
 priv fn slots_text(c: kitcore.Config, p: Paint) -> str {
     if c.worktrees.is_empty() {
-        return "${p.ink(.Dim, "no slots allocated yet. Run `bkit design` or `bkit adopt`.")}\n"
+        return "${p.ink(.Dim, "no slots allocated yet. Run `kit design` or `kit adopt`.")}\n"
     }
     let rows = c.worktrees.clone()
     rows.sort_by { a, b => if a.slot == b.slot { a.name.cmp(b.name) } else { a.slot.cmp(b.slot) } }
@@ -34,11 +34,11 @@ priv fn agrees(plan: Vec<Vec<Bit>>, d: Desk) -> bool
 {
     let body = [[b.clone() for b in l] for l in plan]
     body.push([])
-    body.push([inked("Kit will remember the new port numbers. Restart workspaces with `bkit play` after.", .Muted)])
-    confirm("bkit · clean up port numbers?", body, "clean up", d)?
+    body.push([inked("Kit will remember the new port numbers. Restart workspaces with `kit play` after.", .Muted)])
+    confirm("kit · clean up port numbers?", body, "clean up", d)?
 }
 
-/// `bkit slots renumber`.
+/// `kit slots renumber`.
 priv fn renumber_slots(yes: bool, d: Desk, p: Paint)
     needs { Machine, Terminal, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }

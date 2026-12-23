@@ -9,7 +9,7 @@ priv fn wash(c: kitcore.Config, l: kitcore.Layout, name: str, yes: bool, attende
     let s = kitcore.scan_wash(c, l, name, std.sys.cwd()?, attended)?
     let lost = s.losses()
     if !yes || !lost.is_empty() { print(printed(wash_plan(s), p))? }
-    if !lost.is_empty() { fail kitcore.Problem { message: "${name} still has something to lose, so it was left alone; run `bkit wash ${name}` in a terminal to decide" } }
+    if !lost.is_empty() { fail kitcore.Problem { message: "${name} still has something to lose, so it was left alone; run `kit wash ${name}` in a terminal to decide" } }
     if !yes { fail kitcore.Problem { message: "nothing was removed; add --yes to wash ${name}" } }
     let stop = Interrupts.watch()
     let went = try kitcore.wash(l, s, { => stop.came() }, { move n =>

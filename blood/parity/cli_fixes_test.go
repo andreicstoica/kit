@@ -33,7 +33,7 @@ func TestBrokenScreenDoesNotClaimSuccess(t *testing.T) {
 	if strings.Contains(s.text(), "is playing") {
 		t.Errorf("claimed success:\n%s", s.text())
 	}
-	mustContain(t, s.text(), "bkit play "+name+" did not finish")
+	mustContain(t, s.text(), "kit play "+name+" did not finish")
 
 	// A screen with nothing to print still says that it failed.
 	s = f.deaf(t).open(t)
@@ -56,7 +56,7 @@ func TestSwapKeepsItsNameOnTheLayoutPage(t *testing.T) {
 	if err := pty.Setsize(s.tty, &pty.Winsize{Rows: 31, Cols: 111}); err != nil {
 		t.Fatal(err)
 	}
-	s.wait("bkit swap · tab layout for " + name)
+	s.wait("kit swap · tab layout for " + name)
 	s.press("\x1b")
 	s.end(0)
 }
@@ -65,5 +65,5 @@ func TestNoSlotNamesBkit(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	out := f.run(t, f.bkit, "root", "links", "unknown").out
-	mustContain(t, out, "Run `bkit design` or `bkit play`")
+	mustContain(t, out, "Run `kit design` or `kit play`")
 }

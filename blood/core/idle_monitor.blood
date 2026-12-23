@@ -1,9 +1,10 @@
-/// The launch agent that runs `bkit idle --apply` every five minutes. Go Kit has one of its own,
-/// under another label, which is never touched here.
+/// The launch agent that runs `kit idle --apply` every five minutes. It has the label that Go
+/// Kit's had, so it takes over from that one.
 namespace kitcore
 
-priv const IDLE_LABEL: str = "com.andreicstoica.bkit.idle"
-priv const GO_IDLE_LABEL: str = "com.andreicstoica.kit.idle"
+priv const IDLE_LABEL: str = "com.andreicstoica.kit.idle"
+/// What the betas called it when they ran beside Go Kit.
+priv const BETA_IDLE_LABEL: str = "com.andreicstoica.bkit.idle"
 
 /// What services and places depend on, passed on because launchd starts with a bare environment.
 priv const PASSED_ON: [str; 5] = ["KIT_RUN_DIR", "KIT_ROOT", "KIT_MASTER_DIR", "KIT_MAIN_BRANCH", "KIT_PY_VENV"]
@@ -31,15 +32,10 @@ priv fn launchctl(args: Vec<str>) -> std.sys.Output needs { std.sys.Env, std.sys
 
 priv fn loaded(domain: str, label: str) -> bool needs { std.sys.Env, std.sys.Process } fails { Problem } { succeeded(launchctl(["print", "${domain}/${label}"])?) }
 
-priv fn unload(domain: str) needs { std.sys.Env, std.sys.Process } fails { Problem } {
-    if !loaded(domain, IDLE_LABEL)? { return }
-    let out = launchctl(["bootout", "${domain}/${IDLE_LABEL}"])?
+priv fn unload(domain: str, label: str) needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    if !loaded(domain, label)? { return }
+    let out = launchctl(["bootout", "${domain}/${label}"])?
     if !succeeded(out) { fail Problem { message: "unload idle monitor: ${said(out)}" } }
-}
-
-/// Whether Go Kit's monitor is set up. It would pause the same worktrees.
-pub fn go_monitor_installed() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
-    exists(agent_path(GO_IDLE_LABEL)) || loaded("gui/${user_id()?}", GO_IDLE_LABEL)?
 }
 
 /// `tidies` lets it also run [[tidy]] once a day.
@@ -48,7 +44,6 @@ pub fn enable_idle(program: str, after: i64, tidies: bool)
     fails { Problem }
 {
     check_after(after)?
-    if go_monitor_installed()? { fail Problem { message: "Go Kit's idle monitor is on and would do the same work; run `kit idle disable` first" } }
     let held = lock_workspace("idle-sweep")?
     defer unlock(move held)
     let path = agent_path(IDLE_LABEL)
@@ -57,7 +52,9 @@ pub fn enable_idle(program: str, after: i64, tidies: bool)
     make_private_dirs(run_dir("idle-monitor"))?
     // launchd would create it for everyone to read.
     keep_private(idle_log())?
-    unload(domain)?
+    unload(domain, BETA_IDLE_LABEL)?
+    remove_file(agent_path(BETA_IDLE_LABEL))?
+    unload(domain, IDLE_LABEL)?
     write_private(path, idle_plist(program, after, tidies))?
     // The wait starts now, whatever an earlier monitor saw.
     save_watched([])?
@@ -74,8 +71,11 @@ pub fn disable_idle()
 {
     let held = lock_workspace("idle-sweep")?
     defer unlock(move held)
-    unload("gui/${user_id()?}")?
-    remove_file(agent_path(IDLE_LABEL))?
+    let domain = "gui/${user_id()?}"
+    for label in [IDLE_LABEL, BETA_IDLE_LABEL] {
+        unload(domain, label)?
+        remove_file(agent_path(label))?
+    }
 }
 
 priv fn xml_text(s: str) -> str {

@@ -1,4 +1,4 @@
-/// `bkit sync`: the daily refresh of master, its database and the list of worktrees.
+/// `kit sync`: the daily refresh of master, its database and the list of worktrees.
 namespace bkit
 
 priv enum Migrated { NotAsked, NotSynced, OtherBranch(str), AtHead, Upgraded, Failed(str) }
@@ -49,13 +49,13 @@ priv fn refresh(l: kitcore.Layout, p: Paint)
         say(p.ink(.Warn, "! ${l.master} is not set up for Graphite, so only ${l.main_branch} is updated"))?
         return catch_up(l, p)?
     }
-    say(p.bold(.Accent, "bkit sync · gt sync in ${l.main_branch}"))?
+    say(p.bold(.Accent, "kit sync · gt sync in ${l.main_branch}"))?
     let found = l.own_commits()
     // gt fetches by itself, so there is only something to wait for when master seems to have commits
     // that origin lacks, which may have been pushed since the last fetch, or when nobody can say.
     if !(found is .Some(n) && n == 0) {
         if !kitcore.fetch_main(l)? {
-            fail kitcore.Problem { message: "gt sync was not run: origin/${l.main_branch} could not be fetched; check the connection and run `bkit sync` again" }
+            fail kitcore.Problem { message: "gt sync was not run: origin/${l.main_branch} could not be fetched; check the connection and run `kit sync` again" }
         }
         found = l.own_commits()
     }
@@ -95,7 +95,7 @@ priv fn catch_up(l: kitcore.Layout, p: Paint)
     needs { Machine, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
-    if !kitcore.fetch_main(l)? { fail kitcore.Problem { message: "origin/${l.main_branch} could not be fetched; check the connection and run `bkit sync` again" } }
+    if !kitcore.fetch_main(l)? { fail kitcore.Problem { message: "origin/${l.main_branch} could not be fetched; check the connection and run `kit sync` again" } }
     let moved = try l.fast_forward()
     match moved {
         .Ok(true) => say(p.ink(.Dim, "  fast-forwarded ${l.main_branch} to origin/${l.main_branch}"))?
@@ -169,7 +169,7 @@ priv fn offer_wash(finds: kitcore.Finds, d: Desk, p: Paint)
     if !ready.is_empty() {
         say(p.bold(.Accent, "found ${ready.len()} merged/closed worktree(s)"))?
         for f in ready { say("  ${f.name}  ${p.ink(.Dim, "(${f.why})")}")? }
-        say("  run `bkit wash --merged` to wash them")?
+        say("  run `kit wash --merged` to wash them")?
     }
     print(printed(stuck_lines(stuck), p))?
 }
@@ -181,5 +181,5 @@ priv fn offer_reconcile(l: kitcore.Layout, p: Paint)
     let now = kitcore.load_config()?
     let orphans = kitcore.find_orphans(now, l)?
     if orphans.is_empty() { return }
-    if interactive() { reconcile(now, l, false, p)? } else { say("found ${orphans.len()} orphaned kit record(s); run `bkit reconcile` to look at them")? }
+    if interactive() { reconcile(now, l, false, p)? } else { say("found ${orphans.len()} orphaned kit record(s); run `kit reconcile` to look at them")? }
 }

@@ -13,7 +13,7 @@ pub struct Finished {
     emoji: str = ""
     /// Why it is listed, such as `PR #12 merged`.
     why: str
-    /// What washing would remove. None when `bkit` must not do it, and then `refused` says why.
+    /// What washing would remove. None when `kit` must not do it, and then `refused` says why.
     scan: Option<WashScan> = .None
     refused: str = ""
     /// Why it is not washed without being chosen. Empty means that nothing speaks against it.
@@ -95,7 +95,7 @@ priv fn Layout.judge(l: Layout, c: Config, k: Checkout, pull: Pull, here: str, f
 {
     let name = k.name()
     if k.branch == l.main_branch {
-        return .Some(Finished { name, emoji: emoji_for(k.name()), why: "has ${l.main_branch} checked out", refused: "${k.name()} has ${l.main_branch} checked out, which bkit never deletes", doubts: [] })
+        return .Some(Finished { name, emoji: emoji_for(k.name()), why: "has ${l.main_branch} checked out", refused: "${k.name()} has ${l.main_branch} checked out, which kit never deletes", doubts: [] })
     }
     // Without a branch there is no pull request to ask about, and nothing to delete but the folder.
     if k.branch.is_empty() || pull.state == .Open { return .None }
@@ -118,7 +118,7 @@ priv fn Layout.judge(l: Layout, c: Config, k: Checkout, pull: Pull, here: str, f
         return .Some(f)
     }
     if real_path(s.path) != real_path(k.path) || s.head != head {
-        f.refused = "bkit takes the name ${name} to mean ${s.path}, not ${k.path}"
+        f.refused = "kit takes the name ${name} to mean ${s.path}, not ${k.path}"
         return .Some(f)
     }
     // Graphite's merge queue lands the work as a new commit and closes the pull request, which GitHub
@@ -206,7 +206,7 @@ priv fn Layout.pulls(l: Layout, branches: Vec<str>) -> Vec<Pull>
         fail Problem { message: "gh failed${if said.is_empty() { "" } else { ": ${said[said.len() - 1].trim()}" }}" }
     }
     let read: Option<Vec<Pull>> = try read_pulls(out.stdout, branches)
-    let .Some(pulls) = read else { fail Problem { message: "gh answered with something bkit cannot read" } }
+    let .Some(pulls) = read else { fail Problem { message: "gh answered with something kit cannot read" } }
     pulls
 }
 

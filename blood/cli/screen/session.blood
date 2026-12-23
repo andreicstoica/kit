@@ -196,7 +196,7 @@ priv fn run_screen(mut h: Home, name: str, remote: bool, d: Desk, p: Paint)
     }
     if h.page == .Design && h.wizard.stage != .Ask {
         print(printed(h.wizard.summary(), ink))?
-        if !h.wizard.problem.is_empty() { fail kitcore.Problem { message: "bkit design did not finish" } }
+        if !h.wizard.problem.is_empty() { fail kitcore.Problem { message: "kit design did not finish" } }
         return end.check()?
     }
     if h.page == .Wash {
@@ -246,7 +246,7 @@ priv fn conclude(f: Flow, p: Paint)
 {
     print(printed(f.summary(kitcore.run_dir(f.name)), p))?
     if f.failed() {
-        fail kitcore.Problem { message: if f.stage == .Over { "bkit ${verb(f.job)} did not finish cleanly" } else { "bkit ${verb(f.job)} did not finish; run `bkit lineup` to see what is running" } }
+        fail kitcore.Problem { message: if f.stage == .Over { "kit ${verb(f.job)} did not finish cleanly" } else { "kit ${verb(f.job)} did not finish; run `kit lineup` to see what is running" } }
     }
 }
 

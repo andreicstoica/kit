@@ -233,6 +233,7 @@ func TestAgentSkillCallsTheProgramByItsName(t *testing.T) {
 	if strings.Contains(out, "bkit") {
 		t.Error("it still says bkit")
 	}
+	f.remove(t, "bin/kit")
 	mustContain(t, f.run(t, f.bkit, "root", "agent").out, "`"+f.bkit+" lineup`")
 }
 

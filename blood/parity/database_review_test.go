@@ -111,7 +111,7 @@ func TestARenamedDatabaseIsNotGone(t *testing.T) {
 	f.refuses(t, name, "was renamed", "root/"+name+"/backend")
 }
 
-var command = regexp.MustCompile("`bkit ([^`]*)`")
+var command = regexp.MustCompile("`kit ([^`]*)`")
 
 // follow runs the first command that a message names.
 func (f fixture) follow(t *testing.T, message string, more ...string) string {
@@ -157,7 +157,7 @@ func TestHalfFinishedDatabasesNameACommandThatWorks(t *testing.T) {
 		f.server(t, "source-busy", "")
 		f.server(t, "restore-fails", "")
 		out := f.fails(t, "vector", "design", name, "--db", "copy", "--allow-pg-dump")
-		mustContain(t, f.fails(t, "was never finished", "play", name, "--only", "api"), "`bkit wash "+name+"`")
+		mustContain(t, f.fails(t, "was never finished", "play", name, "--only", "api"), "`kit wash "+name+"`")
 		f.follow(t, out, "--yes")
 		f.gone(t, name)
 	})
@@ -297,8 +297,8 @@ func TestCtrlCStopsBetweenTwoSteps(t *testing.T) {
 		if !f.exists("root/" + other) {
 			t.Error("it went on with the next one")
 		}
-		mustContain(t, out, "`bkit wash "+name+"`")
-		mustContain(t, out, "run `bkit wash --merged --yes` again")
+		mustContain(t, out, "`kit wash "+name+"`")
+		mustContain(t, out, "run `kit wash --merged --yes` again")
 		f.ok(t, f.bkit, "wash", name, "--yes")
 		f.gone(t, name)
 	})
@@ -405,9 +405,9 @@ func TestPlayWaitsForTheDatabase(t *testing.T) {
 	t.Parallel()
 	name := wt + "waits"
 	f := deferred(t, name)
-	f.fails(t, "bkit db "+name, "play", name)
+	f.fails(t, "kit db "+name, "play", name)
 	for _, s := range []string{"api", "admin-be", "mcp", "celery", "beat"} {
-		f.fails(t, "bkit db "+name, "play", name, "--only", "app,"+s)
+		f.fails(t, "kit db "+name, "play", name, "--only", "app,"+s)
 	}
 	if f.exists("bin/rabbitmqctl.log") || len(f.pids(name)) != 0 {
 		t.Error("it touched the broker or started something")

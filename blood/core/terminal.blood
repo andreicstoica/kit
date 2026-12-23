@@ -153,7 +153,7 @@ priv fn tab_panes(name: str, path: str, tab: str, me: str) -> Vec<Split> needs {
 }
 
 pub fn own_program() -> str needs { std.os.Libc } {
-    try { std.os.self_path()? } catch { std.os.Errno { .. } => "bkit" }
+    try { std.os.self_path()? } catch { std.os.Errno { .. } => "kit" }
 }
 
 priv fn set_text(key: str, value: str) -> Change { Change { key: key.clone(), value: if value.is_empty() { .None } else { .Some(toml_text(value)) } } }
@@ -288,7 +288,7 @@ test "layouts come from the config, then the built-ins" {
 
 test "tab commands quote their words" {
     provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("KIT_RUN_DIR", "/r")])?) } {
-        assert tab_command("a'b", "logs", "/bin/bkit") == "'/bin/bkit' log 'a'\"'\"'b' --wait"
+        assert tab_command("a'b", "logs", "/bin/kit") == "'/bin/kit' log 'a'\"'\"'b' --wait"
         assert tab_command("a", "claude", "x").contains("exec claude") && tab_command("a", "claude", "x").contains("$${SHELL:-/bin/sh}")
         assert tab_command("a", "shell", "x") == ""
     }

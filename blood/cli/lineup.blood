@@ -1,4 +1,4 @@
-/// `bkit lineup`: the table, the tree, the pull requests and the agent reports, as lines that both
+/// `kit lineup`: the table, the tree, the pull requests and the agent reports, as lines that both
 /// pipes and the screen draw.
 namespace bkit
 
@@ -103,7 +103,7 @@ priv fn widest(b: kitcore.Board, c: Column) -> u64 {
 }
 
 priv fn empty_note(b: kitcore.Board) -> Vec<Bit> {
-    [inked(if b.parked { "no parked kits." } else { "no kits available. start one with `bkit design`." }, .Dim)]
+    [inked(if b.parked { "no parked kits." } else { "no kits available. start one with `kit design`." }, .Dim)]
 }
 
 priv fn celery_line(b: kitcore.Board) -> Option<Vec<Bit>> {
@@ -197,7 +197,7 @@ priv fn node_of(b: kitcore.Board, i: u64) -> Node {
         leaf(match k.db {
             .Own => setup_line(true, "db", k.db_name, "")
             .Shared => setup_line(false, "db", "", "shared from master")
-            .Later => setup_line(false, "db", "", "none yet; `bkit db ${k.name}` makes one")
+            .Later => setup_line(false, "db", "", "none yet; `kit db ${k.name}` makes one")
             .Unknown => [inked("? ${fit("db", 10)}unknown", .Dim)]
             .Asking => [inked("◇ ${fit("db", 10)}…", .Dim)]
         }),

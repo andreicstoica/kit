@@ -413,6 +413,6 @@ func TestNoTestReachesARealPostgres(t *testing.T) {
 	// Only 1 means that it looked and found nothing.
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Errorf("bkit names a Postgres program by its path, or grep failed: %v\n%s", err, source)
+		t.Errorf("kit names a Postgres program by its path, or grep failed: %v\n%s", err, source)
 	}
 }

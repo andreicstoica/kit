@@ -22,13 +22,13 @@ priv fn choice(name: str, desc: str, wide: u64) -> Choice {
 pub fn Opener.new(command: str, name: str, targets: Vec<kitcore.OpenTarget>) -> Opener {
     let wide: u64 = 0
     for t in targets { wide = std.num.max(wide, cells(t.name) + 2) }
-    Opener { command: command.clone(), name: name.clone(), targets: [t.clone() for t in targets], picker: Picker.new("bkit ${command} · where to open ${name}", [choice(t.name, t.desc, wide) for t in targets]) }
+    Opener { command: command.clone(), name: name.clone(), targets: [t.clone() for t in targets], picker: Picker.new("kit ${command} · where to open ${name}", [choice(t.name, t.desc, wide) for t in targets]) }
 }
 
 /// Asks for the tab layout of `name`.
 pub fn Opener.layouts(command: str, name: str) -> Opener {
     let rows: Vec<Choice> = [choice("Simple", "one shell tab; Ghostty adds a logs tab", 10), choice("Detailed", "5 tabs with the logs of each service", 10)]
-    Opener { command: command.clone(), name: name.clone(), targets: [], picker: Picker.new("bkit ${command} · tab layout for ${name}", move rows), tabs: true }
+    Opener { command: command.clone(), name: name.clone(), targets: [], picker: Picker.new("kit ${command} · tab layout for ${name}", move rows), tabs: true }
 }
 
 pub fn Opener.key(mut o: Opener, k: Key) -> Reply {
@@ -63,5 +63,5 @@ test "choosing Ghostty asks for the layout, and leaving chooses nothing" {
     assert gone.chosen.is_none() && !gone.answered
     let swap = Opener.new("swap", "otter", all)
     let _ = swap.key(Key { code: '2' })
-    assert text_of_lines(swap.picker.lines(80, 24)).contains("bkit swap · tab layout for otter")
+    assert text_of_lines(swap.picker.lines(80, 24)).contains("kit swap · tab layout for otter")
 }

@@ -178,9 +178,9 @@ test "one editor alone needs no choice" {
 
 test "the Ghostty script names every tab and quotes paths" {
     provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("KIT_RUN_DIR", "/r"), ("KIT_NO_EMOJI", "1")])?) } {
-        let s = gtab_script("a", "/w/a", ["shell", "logs"], "/bin/bkit")
+        let s = gtab_script("a", "/w/a", ["shell", "logs"], "/bin/kit")
         assert s.contains("set initial working directory of cfg2 to \"/w/a\"")
-        assert s.contains("'/bin/bkit' log 'a'") && s.contains("set_tab_title:logs") && s.contains("set_tab_title:a\"")
+        assert s.contains("'/bin/kit' log 'a'") && s.contains("set_tab_title:logs") && s.contains("set_tab_title:a\"")
         let d = gtab_script("a", "/w/a", ["shell", "frontend", "backend", "celery", "logs"], "x")
         assert d.contains("cfgSplit2 to \"/w/a/frontend/admin\"") && d.contains("set_tab_title:celery")
     }

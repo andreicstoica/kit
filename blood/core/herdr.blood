@@ -221,7 +221,7 @@ pub fn open_herdr(name: str, path: str, layout: str) -> str
     if !herdr_available() { fail Problem { message: "Herdr is not installed; install it with `brew install herdr`" } }
     let tabs = unique(layout_tabs(layout)?)
     // Writing to a missing record would make one without a slot or a path.
-    if name != "master" && !load_terminal_config()?.has_record(name) { fail Problem { message: "${name} is not registered with Kit; run `bkit adopt ${name}` first" } }
+    if name != "master" && !load_terminal_config()?.has_record(name) { fail Problem { message: "${name} is not registered with Kit; run `kit adopt ${name}` first" } }
     ensure_herdr()?
     let held = lock_workspace("herdr:${name}")?
     defer unlock(move held)
@@ -402,7 +402,7 @@ pub fn herdr_in_ghostty() needs { std.sys.Env, std.sys.Fs, std.sys.Process } fai
         return
     }
     if has_program("ghostty") { launch(["ghostty", "-e", bin.clone(), "--session", session.clone()])?; return }
-    fail Problem { message: "Ghostty.app not found; install Ghostty or run `bkit open` in the current terminal" }
+    fail Problem { message: "Ghostty.app not found; install Ghostty or run `kit open` in the current terminal" }
 }
 
 test "a snapshot parses enveloped or flat, and is never silently empty" {

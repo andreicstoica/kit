@@ -143,7 +143,7 @@ priv fn Layout.owned_checkout(l: Layout, c: Config, path: str, name: str, branch
     fails { Problem }
 {
     let here = real_path(path)
-    if here == real_path(l.master) { fail Problem { message: "that is the master checkout, which bkit never removes" } }
+    if here == real_path(l.master) { fail Problem { message: "that is the master checkout, which kit never removes" } }
     for w in c.worktrees {
         if w.name != name && !w.path.is_empty() && real_path(w.path) == here { fail Problem { message: "${path} belongs to ${w.name}, not to ${name}" } }
     }
@@ -152,7 +152,7 @@ priv fn Layout.owned_checkout(l: Layout, c: Config, path: str, name: str, branch
         if k.bare { break }
         if k.name() != name && (c.find(k.name()).is_some() || branch.is_empty() || k.branch != branch) { fail Problem { message: "${path} belongs to ${k.name()}, not to ${name}" } }
         if k.locked { fail Problem { message: "${name} is locked; run `git worktree unlock ${path}` first" } }
-        if exists(path) && !l.is_checkout(path) { fail Problem { message: "${path} is now a repository of its own, so bkit leaves it alone" } }
+        if exists(path) && !l.is_checkout(path) { fail Problem { message: "${path} is now a repository of its own, so kit leaves it alone" } }
         return .Some(k.clone())
     }
     if exists(path) { fail Problem { message: "${path} exists, but Git does not know it as a worktree" } }
@@ -169,7 +169,7 @@ priv fn Layout.is_checkout(l: Layout, path: str) -> bool needs { std.sys.Env, st
 }
 
 /// Looks at everything that belongs to `name`, and changes nothing but the fetched main. Fails when
-/// `bkit` must not remove it. `here` is the current directory. With `leaves`, the caller ends with
+/// `kit` must not remove it. `here` is the current directory. With `leaves`, the caller ends with
 /// [[leave_rex]], and the worktree's own Rex session is no obstacle.
 pub fn scan_wash(c: Config, l: Layout, name: str, here: str, leaves: bool) -> WashScan
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
@@ -201,7 +201,7 @@ priv fn removable(c: Config, l: Layout, name: str, here: str, leaves: bool) -> W
     if !has_session(w, s.path) { return s }
     let whose = this_pane(w, s.path)
     if whose is .Of(id) {
-        if !leaves { fail Problem { message: "this terminal is in the Rex session of ${name}, which wash closes; run `bkit wash ${name}` in it yourself, or start this from another session" } }
+        if !leaves { fail Problem { message: "this terminal is in the Rex session of ${name}, which wash closes; run `kit wash ${name}` in it yourself, or start this from another session" } }
         return look_closely(c, l, name, id)?
     }
     let inside = real_path(here)
@@ -317,7 +317,7 @@ priv fn look_closely(c: Config, l: Layout, name: str, own: str) -> WashScan
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { Problem }
 {
-    if name == "master" { fail Problem { message: "that is the master checkout, which bkit never removes" } }
+    if name == "master" { fail Problem { message: "that is the master checkout, which kit never removes" } }
     if name.is_empty() || name.contains("/") || name.starts_with(".") { fail Problem { message: "${name} is not a worktree name" } }
     if !l.master_is_repo() { fail Problem { message: "master repo not found at ${l.master}" } }
     let found = c.find(name)
@@ -343,7 +343,7 @@ priv fn look_closely(c: Config, l: Layout, name: str, own: str) -> WashScan
         s.head = l.tip_of(s.branch) ?? ""
     }
     s.unused = w.database_deferred || (w.cleanup_pending && (s.head.is_empty() || w.half_made))
-    if s.branch == l.main_branch { fail Problem { message: "${name} has ${l.main_branch} checked out, which bkit never deletes" } }
+    if s.branch == l.main_branch { fail Problem { message: "${name} has ${l.main_branch} checked out, which kit never deletes" } }
 
     s.steps = [.Services]
     if !own.is_empty() { s.steps.push(.Panes) } else if has_session(w, s.path) { s.steps.push(.Terminal) }
@@ -405,7 +405,7 @@ pub fn wash(l: Layout, seen: WashScan, halt: || -> bool, tell: |move WashNews| -
             }
             .Err(e) => {
                 tell(WashNews { step: s, state: .Failed })
-                fail Problem { message: "${e.message}\nThe steps after this one were not done. Run `bkit wash ${now.name}` again to finish." }
+                fail Problem { message: "${e.message}\nThe steps after this one were not done. Run `kit wash ${now.name}` again to finish." }
             }
         }
     }
@@ -458,7 +458,7 @@ priv fn stop_everything(name: str, slot: u64, hear: |str| -> ())
     let mine = [s for s in all_services() if !table.tree(own_pid(table, name, s, now), service_tag(name, s)).pids.is_empty()]
     if mine.is_empty() { return }
     // Slot 0 is master's, so its ports would say nothing about this worktree.
-    if slot == 0 { fail Problem { message: "${name} has running services but no port slot, so bkit cannot be sure which are its own; stop them yourself first: ${std.text.join([s.label() for s in mine], ", ")}" } }
+    if slot == 0 { fail Problem { message: "${name} has running services but no port slot, so kit cannot be sure which are its own; stop them yourself first: ${std.text.join([s.label() for s in mine], ", ")}" } }
     let run = PauseRun.start(name, mine, Ports.for_slot(slot))?
     loop {
         for u in run.poll()? {

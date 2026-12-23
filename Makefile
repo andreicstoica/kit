@@ -59,11 +59,11 @@ demo:
 	vhs vhs/anim.tape
 
 blood:
-	cd blood && blood build bkit.main -o bkit
+	cd blood && blood build bkit.main -o kit
 
 blood-check:
 	cd blood && blood pkg fetch && blood check && blood lint && blood test
 	$(MAKE) blood
-	@# bkit must not pull in the GUI: libSystem is the only library it links.
-	@test "$$(otool -L blood/bkit | tail -n +2 | grep -vc libSystem)" = 0
-	BKIT="$(CURDIR)/blood/bkit" go test -count=1 ./blood/parity
+	@# kit must not pull in the GUI: libSystem is the only library it links.
+	@test "$$(otool -L blood/kit | tail -n +2 | grep -vc libSystem)" = 0
+	BKIT="$(CURDIR)/blood/kit" go test -count=1 ./blood/parity

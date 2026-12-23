@@ -186,13 +186,13 @@ func TestMergedListsWhatGoListsAndTicksNoMore(t *testing.T) {
 	}
 	for name, on := range goKit {
 		if !strings.Contains(out, name) {
-			t.Errorf("Go Kit lists %s and bkit does not\n%s", name, out)
+			t.Errorf("Go Kit lists %s and kit does not\n%s", name, out)
 		}
 		if safe[name] && !on {
-			t.Errorf("bkit ticks %s and Go Kit does not", name)
+			t.Errorf("kit ticks %s and Go Kit does not", name)
 		}
 		if on && !safe[name] && name != owns {
-			t.Errorf("Go Kit ticks %s and bkit does not\n%s", name, out)
+			t.Errorf("Go Kit ticks %s and kit does not\n%s", name, out)
 		}
 	}
 	if f.branches(t) != before {
@@ -335,7 +335,7 @@ func TestMergedOneFailureDoesNotStopTheRest(t *testing.T) {
 		t.Fatalf("exit %d\n%s%s", r.code, r.out, r.err)
 	}
 	mustContain(t, r.out, first+" was not completely washed")
-	mustContain(t, r.out, "bkit wash "+first)
+	mustContain(t, r.out, "kit wash "+first)
 	mustContain(t, r.out, second+" is washed")
 	mustContain(t, r.err, "1 worktree could not be washed")
 	mustContain(t, f.branches(t), first)

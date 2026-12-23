@@ -41,8 +41,8 @@ priv fn check_parkable(l: Layout, c: Config, name: str) needs { std.sys.Fs } fai
     let w = c.find(name)
     let at_master = if w is .Some(x) { !x.path.is_empty() && real_path(x.path) == real_path(l.master) } else { false }
     if name == "master" || at_master { fail Problem { message: "master cannot be parked or resumed" } }
-    let .Some(x) = w else { fail Problem { message: "workspace \"${name}\" is not registered with Kit; run `bkit adopt ${name}` first" } }
-    if x.cleanup_pending { fail Problem { message: "workspace \"${name}\" has pending cleanup; finish it with `bkit wash ${name}` first" } }
+    let .Some(x) = w else { fail Problem { message: "workspace \"${name}\" is not registered with Kit; run `kit adopt ${name}` first" } }
+    if x.cleanup_pending { fail Problem { message: "workspace \"${name}\" has pending cleanup; finish it with `kit wash ${name}` first" } }
 }
 
 priv fn set_parked(l: Layout, name: str, parked: bool)

@@ -1,4 +1,4 @@
-/// What `bkit setup` does about the findings of `bkit doctor`.
+/// What `kit setup` does about the findings of `kit doctor`.
 namespace kitcore
 
 pub fn liftoff_url(s: Settings) -> str {

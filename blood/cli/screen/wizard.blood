@@ -136,7 +136,7 @@ priv fn Choose.label(c: Choose, d: kitcore.Database) -> (str, str) {
             .Shared => ("give it a database of its own", "otherwise it uses master's")
             .Copy => ("give it a copy of master's database", "takes minutes, and as much disk space again")
             .Empty => ("give it an empty database", "without tables, until you run the migrations")
-            .Later => ("give it a database later", "you create it with `bkit db`")
+            .Later => ("give it a database later", "you create it with `kit db`")
         }
     }
 }
@@ -145,7 +145,7 @@ priv fn Wizard.ask_lines(w: Wizard, width: u64) -> Vec<Vec<Bit>> {
     let n = w.wanted()
     let wrong = w.mistake()
     let typed = w.name.text()
-    let out: Vec<Vec<Bit>> = [[strong("bkit design · create a worktree", .Accent)], []]
+    let out: Vec<Vec<Bit>> = [[strong("kit design · create a worktree", .Accent)], []]
     let field: Vec<Bit> = [strong(if w.at == 0 { "> " } else { "  " }, .Accent), inked("name  ", .Muted), inked("${typed}${if w.at == 0 { "▏" } else { "" }}", .Text)]
     if typed.is_empty() { field.push(inked(" login-fix", .Dim)) }
     out.push(field)
@@ -187,10 +187,10 @@ pub fn Wizard.summary(w: Wizard) -> Vec<Vec<Bit>> {
         let out: Vec<Vec<Bit>> = [[strong("✓ ${n} is ready", .Ok), inked("  slot ${w.slot}", .Dim)]]
         out.push([inked("  ${w.path()}", .Text)])
         out.push([inked("  app ${p.app} · admin ${p.admin} · api ${p.api} · admin api ${p.admin_be}", .Dim)])
-        if w.database == .Later { out.push([inked("  before starting the backend, run `bkit db ${n} --mode empty` or `--mode copy`", .Warn)]) }
+        if w.database == .Later { out.push([inked("  before starting the backend, run `kit db ${n} --mode empty` or `--mode copy`", .Warn)]) }
         if w.database == .Empty { out.push([inked("  before starting the backend, run its migrations: the database has no tables yet", .Warn)]) }
         for d in w.doing { if d.step == .Frontend && !d.line.is_empty() { out.push([inked("  ${d.line}", .Warn)]) } }
-        out.push([inked("  start it with `bkit play ${n}` · open it with `bkit open ${n}`", .Dim)])
+        out.push([inked("  start it with `kit play ${n}` · open it with `kit open ${n}`", .Dim)])
         return out
     }
     let out: Vec<Vec<Bit>> = [[strong("✗ ${n} was not finished", .Err)]]
@@ -204,7 +204,7 @@ pub fn Wizard.lines(mut w: Wizard, now: u64, width: u64, height: u64) -> Vec<Vec
     // A different animation each time.
     if w.began == 0 { w.began = now; w.anim = Anim.any(now) }
     let until = if w.stage == .Over && w.ended > 0 { w.ended } else { now }
-    let left: Vec<Vec<Bit>> = [[strong("bkit design · ${w.wanted()}", .Accent), elapsed(w.began, until)], []]
+    let left: Vec<Vec<Bit>> = [[strong("kit design · ${w.wanted()}", .Accent), elapsed(w.began, until)], []]
     for l in w.step_lines() { left.push(l.clone()) }
     let hints: Vec<Hint> = [hint("ctrl+c", "stop")]
     if w.stage == .Over {
@@ -308,7 +308,7 @@ test "the database goes round from master's to one of its own" {
     for _ in 0..3 { let _ = bare.key(Key { code: terminal.KEY_DOWN }) }
     let _ = bare.key(Key { code: ' ' })
     assert bare.plan().database == .Later
-    assert text_of_lines(bare.lines(0, 100, 30)).contains("`bkit db`")
+    assert text_of_lines(bare.lines(0, 100, 30)).contains("`kit db`")
 }
 
 test "the animation stays at the right edge" {

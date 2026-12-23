@@ -136,7 +136,7 @@ func newFixture(t *testing.T) fixture {
 	t.Helper()
 	bkit := os.Getenv("BKIT")
 	if bkit == "" {
-		t.Skip("set BKIT to a built bkit binary")
+		t.Skip("set BKIT to a built kit binary")
 	}
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -222,7 +222,7 @@ var (
 // normalize drops what may differ on purpose: color, column padding, blank
 // lines and the binary's own name.
 func normalize(s string) string {
-	s = strings.ReplaceAll(ansi.ReplaceAllString(s, ""), "bkit ", "kit ")
+	s = ansi.ReplaceAllString(s, "")
 	var lines []string
 	for _, line := range strings.Split(s, "\n") {
 		if line = strings.TrimSpace(spaces.ReplaceAllString(line, " ")); line != "" {
@@ -238,7 +238,7 @@ func (f fixture) same(t *testing.T, cwd string, args ...string) string {
 	t.Helper()
 	want, got := f.run(t, f.kit, cwd, args...), f.run(t, f.bkit, cwd, args...)
 	if strings.Contains(got.out, "\x1b") {
-		t.Errorf("bkit %v wrote escape codes to a pipe", args)
+		t.Errorf("kit %v wrote escape codes to a pipe", args)
 	}
 	if want.code != got.code {
 		t.Errorf("%v: exit kit=%d bkit=%d", args, want.code, got.code)

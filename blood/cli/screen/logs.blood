@@ -131,7 +131,7 @@ pub fn Logs.lines(mut g: Logs, width: u64, height: u64) -> Vec<Vec<Bit>> {
     }
     g.page = if height > foot.len() + 5 { height - foot.len() - 4 } else { 1 }
     let all = g.visible()
-    let head: Vec<Bit> = [strong("bkit log · ${g.name}", .Accent), inked(if g.follow { "  auto-scroll on" } else { "  auto-scroll off" }, if g.follow { .Ok } else { .Dim }), inked("  ${all.len()} lines", .Dim)]
+    let head: Vec<Bit> = [strong("kit log · ${g.name}", .Accent), inked(if g.follow { "  auto-scroll on" } else { "  auto-scroll off" }, if g.follow { .Ok } else { .Dim }), inked("  ${all.len()} lines", .Dim)]
     if !g.search.is_empty() && g.mode != .Search { head.push(inked("  search: ${g.search.text()}", .Warn)) }
     let hidden = [x for x in g.ticks.on if !x].len()
     if hidden > 0 { head.push(inked("  ${hidden} hidden", .Warn)) }

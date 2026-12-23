@@ -1,4 +1,4 @@
-/// Kit's behavior without any user interface. Both `bkit` and the GUI build on it.
+/// Kit's behavior without any user interface. Both `kit` and the GUI build on it.
 Package {
     name: "kitcore"
     ffi: Ffi {}

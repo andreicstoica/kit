@@ -510,7 +510,7 @@ func TestIdleFollowsARenameLikeGo(t *testing.T) {
 	kit := f.watched(t)[name].Fingerprint
 	f.ok(t, f.bkit, "idle", "--apply")
 	if bkit := f.watched(t)[name].Fingerprint; kit == "" || bkit != kit {
-		t.Errorf("kit %q, bkit %q", kit, bkit)
+		t.Errorf("kit %q, kit %q", kit, bkit)
 	}
 	f.write(t, "root/"+name+"/renamed", "changed\n", 0o644)
 	f.ok(t, f.bkit, "idle", "--apply")
@@ -547,8 +547,8 @@ func TestIdleLogRotates(t *testing.T) {
 }
 
 const (
-	ownAgent = "Library/LaunchAgents/com.andreicstoica.bkit.idle.plist"
-	goAgent  = "Library/LaunchAgents/com.andreicstoica.kit.idle.plist"
+	ownAgent  = "Library/LaunchAgents/com.andreicstoica.kit.idle.plist"
+	betaAgent = "Library/LaunchAgents/com.andreicstoica.bkit.idle.plist"
 )
 
 // launchd is a launchctl that keeps its list of agents in the fixture's home.
@@ -608,29 +608,32 @@ func TestIdleMonitorTurnsOnAndOff(t *testing.T) {
 	for range 2 {
 		mustContain(t, f.ok(t, f.bkit, "idle", "disable"), "idle auto-pause disabled")
 	}
-	for _, gone := range []string{ownAgent, "loaded.com.andreicstoica.bkit.idle"} {
+	for _, gone := range []string{ownAgent, "loaded.com.andreicstoica.kit.idle"} {
 		if _, err := os.Stat(filepath.Join(f.dir, "home", gone)); err == nil {
 			t.Errorf("%s is still there", gone)
 		}
 	}
-	if strings.Contains(f.read(t, "home/launchctl.log"), "bootout gui/"+strconv.Itoa(os.Getuid())+"/com.andreicstoica.kit.idle") {
-		t.Error("unloaded Go Kit's monitor")
-	}
 }
 
-func TestIdleMonitorStandsBackForGoKit(t *testing.T) {
+// Two monitors would pause the same worktrees, so the new one replaces Go Kit's and a beta's.
+func TestIdleMonitorTakesOver(t *testing.T) {
 	t.Parallel()
-	f := launchd(t)
-	f.ok(t, f.kit, "idle", "enable")
-	before := f.read(t, "home/"+goAgent)
-	if r := f.run(t, f.bkit, "root", "idle", "enable"); r.code != 1 || !strings.Contains(r.err, "kit idle disable") {
-		t.Errorf("exit %d\n%s", r.code, r.err)
+	for _, then := range []string{"enable", "disable"} {
+		t.Run(then, func(t *testing.T) {
+			t.Parallel()
+			f := launchd(t)
+			f.ok(t, f.kit, "idle", "enable")
+			f.write(t, "home/"+betaAgent, f.read(t, "home/"+ownAgent), 0o600)
+			f.write(t, "home/loaded.com.andreicstoica.bkit.idle", "", 0o644)
+			f.ok(t, f.bkit, "idle", then)
+			if f.exists("home/"+betaAgent) || f.exists("home/loaded.com.andreicstoica.bkit.idle") {
+				t.Error("the beta's monitor is still there")
+			}
+			if on := then == "enable"; f.exists("home/loaded.com.andreicstoica.kit.idle") != on || f.exists("home/"+ownAgent) != on || on && !strings.Contains(f.read(t, "home/"+ownAgent), f.bkit) {
+				t.Error("Go Kit's monitor was not replaced")
+			}
+		})
 	}
-	mustContain(t, f.ok(t, f.bkit, "idle", "disable"), "Go Kit's idle monitor is still on")
-	if f.read(t, "home/"+goAgent) != before {
-		t.Error("changed Go Kit's agent")
-	}
-	f.read(t, "home/loaded.com.andreicstoica.kit.idle")
 }
 
 // An agent that did not load must not start by itself at the next login.

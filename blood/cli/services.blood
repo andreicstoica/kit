@@ -32,9 +32,9 @@ priv fn slot_of(c: kitcore.Config, name: str) -> u64 needs { std.sys.Env } fails
         // A setup that failed never got one.
         if c.find(name) is .Some(w) && w.cleanup_pending {
             let why = kitcore.unready(w)
-            fail kitcore.Problem { message: if why.is_empty() { "the setup of ${name} was never finished; remove the worktree with `bkit wash ${name}`" } else { why } }
+            fail kitcore.Problem { message: if why.is_empty() { "the setup of ${name} was never finished; remove the worktree with `kit wash ${name}`" } else { why } }
         }
-        fail kitcore.Problem { message: "${name} has no kit slot yet; run `bkit adopt ${name}` first" }
+        fail kitcore.Problem { message: "${name} has no kit slot yet; run `kit adopt ${name}` first" }
     }
     slot
 }
@@ -82,7 +82,7 @@ priv fn play(c: kitcore.Config, l: kitcore.Layout, name: str, only: str, no_cele
     let _ = l.path_of(c, name)?
     let _ = slot_of(c, name)?
     kitcore.touch_last_used(name)?
-    if start_all(c, l, name, services, p)? { fail kitcore.Problem { message: "a service of ${name} failed to start; see `bkit log ${name}`" } }
+    if start_all(c, l, name, services, p)? { fail kitcore.Problem { message: "a service of ${name} failed to start; see `kit log ${name}`" } }
 }
 
 priv fn pause(c: kitcore.Config, name: str, only: str, p: Paint)
@@ -131,7 +131,7 @@ priv fn restart(c: kitcore.Config, l: kitcore.Layout, name: str, only: str, keep
     let path = l.path_of(c, name)?
     let asked = kitcore.parse_services(only)?
     let services = kitcore.ordered(if asked.is_empty() { kitcore.live_services(name, ports, []) } else { asked })
-    if services.is_empty() { fail kitcore.Problem { message: "nothing running for ${name}; use `bkit play ${name}`" } }
+    if services.is_empty() { fail kitcore.Problem { message: "nothing running for ${name}; use `kit play ${name}`" } }
     if stop_all(name, services, ports, p)? {
         fail kitcore.Problem { message: "an old service is still running, so nothing was started; stop it by hand" }
     }
@@ -146,7 +146,7 @@ priv fn restart(c: kitcore.Config, l: kitcore.Layout, name: str, only: str, keep
             }
         }
     }
-    if start_all(c, l, name, services, p)? { fail kitcore.Problem { message: "a service of ${name} failed to start; see `bkit log ${name}`" } }
+    if start_all(c, l, name, services, p)? { fail kitcore.Problem { message: "a service of ${name} failed to start; see `kit log ${name}`" } }
 }
 
 priv fn log(name: str, only: str, lines: u64, follow: bool, p: Paint)
@@ -155,7 +155,7 @@ priv fn log(name: str, only: str, lines: u64, follow: bool, p: Paint)
 {
     let asked = kitcore.parse_services(only)?
     let tails = kitcore.open_tails(name, if asked.is_empty() { kitcore.all_services() } else { asked })
-    if tails.is_empty() { fail kitcore.Problem { message: "no logs for ${name} yet; run `bkit play ${name}` first" } }
+    if tails.is_empty() { fail kitcore.Problem { message: "no logs for ${name} yet; run `kit play ${name}` first" } }
     let first = true
     loop {
         for i in 0..tails.len() {

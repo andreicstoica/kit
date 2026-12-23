@@ -105,7 +105,7 @@ priv fn enter(c: kitcore.Config, l: kitcore.Layout, name: Option<str>, session: 
 {
     kitcore.check_session_id(session)?
     if !print_only && !(interactive() && kitcore.in_foreground()) {
-        fail kitcore.Problem { message: "`bkit enter` needs a terminal of its own; add --print, exit the old fx, then run the printed command" }
+        fail kitcore.Problem { message: "`kit enter` needs a terminal of its own; add --print, exit the old fx, then run the printed command" }
     }
     let path = l.enter_path(c, wash_target(name, c, l)?)?
     if print_only { return say("cd -- ${kitcore.shell_quote(path)} && fx --resume ${kitcore.shell_quote(session)}")? }
