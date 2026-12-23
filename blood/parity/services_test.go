@@ -20,8 +20,15 @@ import (
 // names that no real worktree has.
 const wt = "zz-parity-"
 
+// Each test that runs beside others has slots of its own: here, 56 to 60 for records that only
+// name a slot, and idleSlot's from 61 up.
+var probing sync.Mutex
+
 // spare returns slot, or another one when a program on this machine uses one of its ports.
 func spare(slot int) int {
+	// Or one probe would find another's listener.
+	probing.Lock()
+	defer probing.Unlock()
 	for _, base := range []int{3000, 3001, 9000, 9001, 9002} {
 		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", base+10*slot))
 		if err != nil {
@@ -257,14 +264,16 @@ func TestPauseLeavesAReusedPIDAlone(t *testing.T) {
 func TestPauseLeavesAForeignListenerAlone(t *testing.T) {
 	t.Parallel()
 	name := wt + "foreign"
-	f := services(t, map[string]int{name: spare(88)})
-	l, err := net.Listen("tcp", "127.0.0.1:3880")
+	slot := spare(88)
+	f := services(t, map[string]int{name: slot})
+	port := 3000 + 10*slot
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer l.Close()
 	r := f.run(t, f.bkit, "root", "pause", name)
-	if want := fmt.Sprintf("port 3880 is held by pid %d", os.Getpid()); r.code != 1 || !strings.Contains(r.out, want) {
+	if want := fmt.Sprintf("port %d is held by pid %d", port, os.Getpid()); r.code != 1 || !strings.Contains(r.out, want) {
 		t.Errorf("exit %d, want %q in:\n%s", r.code, want, r.out)
 	}
 }

@@ -744,7 +744,7 @@ func TestInterruptedDropIsFinishedByEitherKit(t *testing.T) {
 				_ = cmd.Wait()
 				// The server goes on without bkit.
 				f.unknob(t, "drop-waits")
-				time.Sleep(200 * time.Millisecond)
+				f.waitFor(t, "home/drop-ended")
 				if !landed {
 					f.unknob(t, "drop-fails")
 				}
@@ -916,14 +916,14 @@ func TestCtrlCCancelsACopy(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.waitFor(t, "home/copying")
-			// Time for the first line of progress.
-			time.Sleep(300 * time.Millisecond)
+			if !eventually(10*time.Second, func() bool { return strings.Contains(said.String(), "GB") }) {
+				t.Errorf("no progress:\n%s", said.String())
+			}
 			_ = cmd.Process.Signal(c.sig)
 			_ = cmd.Wait()
 			if cmd.ProcessState.ExitCode() != 1 {
 				t.Errorf("exit %d", cmd.ProcessState.ExitCode())
 			}
-			mustContain(t, said.String(), "GB")
 			mustContain(t, said.String(), "stopped")
 			if c.deaf {
 				// Postgres may still be at it, so nobody may guess.

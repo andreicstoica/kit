@@ -288,14 +288,11 @@ func TestLineupScreenForgetsADroppedDatabase(t *testing.T) {
 	f.write(t, "bin/psql", "#!/bin/sh\necho liftoff_alpha\n", 0o755)
 	s := f.open(t, "lineup", "--tree")
 	s.wait("liftoff_alpha")
-	f.write(t, "bin/psql", "#!/bin/sh\necho asked >> \"$HOME/psql\"\n", 0o755)
+	// The last row's answer is drawn after alpha's, so what matches next is new.
+	s.wait("shared from master")
+	f.write(t, "bin/psql", "#!/bin/sh\n", 0o755)
 	s.press("r")
-	for end := time.Now().Add(10 * time.Second); f.has("home/psql") == ""; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("it did not ask again")
-		}
-	}
-	time.Sleep(500 * time.Millisecond)
+	s.wait("shared from master")
 	before := len(s.text())
 	s.press("\x1b")
 	s.end(0)

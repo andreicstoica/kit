@@ -114,7 +114,7 @@ func TestWashAsksPostgresAboutUnknownDatabases(t *testing.T) {
 	f.gone(t, name)
 
 	// The names a-b and a_b lead to one database.
-	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees."+wt+"a_b]\nslot = 85\ndatabase_deferred = true\n", 0o600)
+	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees."+wt+"a_b]\nslot = 57\ndatabase_deferred = true\n", 0o600)
 	r := f.run(t, f.bkit, "root", "design", wt+"a-b", "--db", "none")
 	if r.code != 1 || !strings.Contains(r.out+r.err, "is reserved by worktree") || f.exists("root/"+wt+"a-b") {
 		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)

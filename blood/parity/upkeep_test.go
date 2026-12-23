@@ -136,7 +136,7 @@ func TestCompletionOffersOnlyNewWorktreesToAdopt(t *testing.T) {
 	for _, n := range []string{wt + "new", wt + "known"} {
 		f.git(t, dir, "worktree", "add", "-q", filepath.Join(f.dir, "root", n), "-b", n)
 	}
-	f.write(t, "state/config.toml", "schema = 2\n[worktrees."+wt+"known]\nslot = 70\n", 0o600)
+	f.write(t, "state/config.toml", "schema = 2\n[worktrees."+wt+"known]\nslot = 60\n", 0o600)
 	for _, shell := range []string{"zsh", "bash"} {
 		for _, word := range []string{"adopt", "register"} {
 			if got := f.complete(t, shell, "bkit", word, ""); got != wt+"new" {

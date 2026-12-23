@@ -620,7 +620,7 @@ func TestRexDirectPlayOfParkedWorkspaceReportsErrorWithoutStarting(t *testing.T)
 func TestRexActionPlaysAndPauses(t *testing.T) {
 	t.Parallel()
 	name := wt + "palette"
-	f := services(t, map[string]int{name: spare(87)})
+	f := services(t, map[string]int{name: spare(74)})
 	f.set(t, name, `rex_session_id = "s:1"`)
 	f.write(t, "bin/osascript", "#!/bin/sh\necho \"$3\" >> \"$HOME/calls\"\n", 0o755)
 	mustContain(t, f.ok(t, f.bkit, "rex", "action", "play", "--session", "s:1", "--notify"), "play finished for "+name)

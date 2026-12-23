@@ -335,7 +335,7 @@ func TestKeepingADatabaseWorksAsTheMessageSays(t *testing.T) {
 	f.postgres(t)
 	name := wt + "v1.x"
 	f.git(t, filepath.Join(f.dir, "root/liftoff-app-master"), "worktree", "add", "-q", filepath.Join(f.dir, "root", name), "-b", name)
-	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees.\""+name+"\"]\nslot = 86\ndatabase_name = \""+owned(name)+"\"\ndatabase_identity = { cluster_id = \""+testCluster+"\", oid = 7 }\n", 0o600)
+	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees.\""+name+"\"]\nslot = 56\ndatabase_name = \""+owned(name)+"\"\ndatabase_identity = { cluster_id = \""+testCluster+"\", oid = 7 }\n", 0o600)
 	f.database(t, owned(name), 8)
 	out := f.fails(t, "no longer the database", "wash", name, "--yes")
 	m := regexp.MustCompile(`set (drop_db = false) under (\[.*?\]) in`).FindStringSubmatch(out)

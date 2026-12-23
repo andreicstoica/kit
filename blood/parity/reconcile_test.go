@@ -125,7 +125,7 @@ func TestReconcileNeverForgetsADatabase(t *testing.T) {
 	f.set(t, wt+"lost", `database_name = "liftoff_zz_parity_x"`)
 	f.database(t, "liftoff_zz_parity_x", 7)
 	f.set(t, wt+"pruned", `rex_session_id = "abc"`)
-	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees."+wt+"named]\nslot = 70\n", 0o600)
+	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees."+wt+"named]\nslot = 58\n", 0o600)
 	f.database(t, owned(wt+"named"), 8)
 	r := f.run(t, f.bkit, "root", "reconcile", "--yes")
 	if r.code != 1 {
@@ -144,7 +144,7 @@ func TestReconcileNeverForgetsADatabase(t *testing.T) {
 	}
 
 	// Postgres cannot say, so the record stays and the command fails.
-	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees."+wt+"asks]\nslot = 71\n", 0o600)
+	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees."+wt+"asks]\nslot = 59\n", 0o600)
 	f.write(t, "home/server-down", "", 0o600)
 	r = f.run(t, f.bkit, "root", "reconcile", "--yes")
 	if r.code != 1 {
