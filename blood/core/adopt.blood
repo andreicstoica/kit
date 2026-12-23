@@ -47,7 +47,7 @@ pub fn adopt(l: Layout, k: Checkout, o: AdoptOptions, tell: |str| -> ()) -> Adop
     if name == "master" { return done }
     if o.share_frontend { done.shared_frontend = link_packages(l, k.path, tell) }
     if o.ghostty {
-        let written = try write_gtab(name, k.path)
+        let written = try write_gtab(name, k.path, "default")
         match written {
             .Ok(path) => done.tabs = path.clone()
             .Err(e) => tell("gtab write failed: ${e.message}")

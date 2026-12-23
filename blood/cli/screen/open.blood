@@ -1,0 +1,62 @@
+/// The `open` pages: where to open a worktree, and which tab layout.
+namespace bkit
+
+pub struct Opener {
+    name: str
+    targets: Vec<kitcore.OpenTarget>
+    picker: Picker
+    /// Whether the page asks for a tab layout.
+    tabs: bool = false
+    chosen: Option<kitcore.OpenTarget> = .None
+    detailed: bool = false
+    /// Whether the last question was answered rather than left.
+    answered: bool = false
+}
+
+priv fn choice(name: str, desc: str, wide: u64) -> Choice {
+    Choice { name: name.clone(), row: [inked(fit(name, wide), .Text), inked(desc, .Dim)] }
+}
+
+pub fn Opener.new(command: str, name: str, targets: Vec<kitcore.OpenTarget>) -> Opener {
+    let wide: u64 = 0
+    for t in targets { wide = std.num.max(wide, cells(t.name) + 2) }
+    Opener { name: name.clone(), targets: [t.clone() for t in targets], picker: Picker.new("bkit ${command} · where to open ${name}", [choice(t.name, t.desc, wide) for t in targets]) }
+}
+
+/// Asks for the tab layout of `name`.
+pub fn Opener.layouts(command: str, name: str) -> Opener {
+    let rows: Vec<Choice> = [choice("Simple", "one shell tab; Ghostty adds a logs tab", 10), choice("Detailed", "5 tabs with the logs of each service", 10)]
+    Opener { name: name.clone(), targets: [], picker: Picker.new("bkit ${command} · tab layout for ${name}", move rows), tabs: true }
+}
+
+pub fn Opener.key(mut o: Opener, k: Key) -> Reply {
+    match o.picker.key(k) {
+        .Nothing => .Nothing
+        .Redraw => .Redraw
+        .Cancel => { o.chosen = .None; .Quit }
+        .Chose(i) => {
+            if o.tabs { o.detailed = i == 1; o.answered = true; return .Quit }
+            o.chosen = .Some(o.targets[i].clone())
+            if o.targets[i].kind != .Ghostty { o.answered = true; return .Quit }
+            let next = Opener.layouts("open", o.name)
+            o.picker = next.picker.clone()
+            o.tabs = true
+            .Redraw
+        }
+    }
+}
+
+test "choosing Ghostty asks for the layout, and leaving chooses nothing" {
+    let all: Vec<kitcore.OpenTarget> = [
+        kitcore.OpenTarget { name: "Zed", desc: "open in Zed" },
+        kitcore.OpenTarget { name: "Ghostty", desc: "tabs", kind: .Ghostty },
+    ]
+    let o = Opener.new("open", "otter", all)
+    assert o.key(Key { code: '2' }) is .Redraw
+    assert text_of_lines(o.picker.lines(80, 24)).contains("tab layout for otter")
+    assert o.key(Key { code: '2' }) is .Quit
+    assert o.detailed && o.answered && o.chosen is .Some(t) && t.kind == .Ghostty
+    let gone = Opener.new("open", "otter", all)
+    assert gone.key(Key { code: terminal.KEY_ESCAPE }) is .Quit
+    assert gone.chosen.is_none() && !gone.answered
+}

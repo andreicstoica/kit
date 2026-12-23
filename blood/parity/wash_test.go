@@ -289,15 +289,19 @@ func TestWashCanBeFinishedLater(t *testing.T) {
 	f.ok(t, f.bkit, "design", name, "--db", "shared")
 	config := f.read(t, "state/config.toml")
 	f.write(t, "state/config.toml", strings.Replace(config, "[worktrees."+name+"]\n", "[worktrees."+name+"]\nrex_session_id = \"abc\"\n", 1), 0o644)
+	f.use(t, "rex")
+	f.write(t, "home/rex.json", `{"sessions":[{"session_id":"abc","label":"x","windows":[]}]}`, 0o600)
 
 	// The terminal session does not close, so the folder must stay.
-	f.write(t, "bin/kit", "#!/bin/sh\necho \"$@\" >> "+f.dir+"/closed\nexit 1\n", 0o755)
+	f.write(t, "home/rex-keep", "", 0o600)
 	if r := f.run(t, f.bkit, "root", "wash", name, "--yes"); r.code != 1 || !f.exists("root/"+name+"/backend") {
 		t.Fatalf("exit %d\n%s", r.code, r.out)
 	}
 	mustContain(t, f.record(t, name), "cleanup_pending = true")
 	// Closing it for real also forgets it.
-	f.write(t, "bin/kit", "#!/bin/sh\nsed -i '' /rex_session_id/d \"$KIT_STATE_DIR/config.toml\"\n", 0o755)
+	if err := os.Remove(filepath.Join(f.dir, "home/rex-keep")); err != nil {
+		t.Fatal(err)
+	}
 
 	// Then the branch cannot be deleted. The folder is already gone.
 	lock := "root/liftoff-app-master/.git/refs/heads/" + name + ".lock"
@@ -312,9 +316,7 @@ func TestWashCanBeFinishedLater(t *testing.T) {
 	}
 	f.ok(t, f.bkit, "wash", name, "--yes")
 	f.gone(t, name)
-	if got := f.read(t, "closed"); got != "close "+name+"\n" {
-		t.Errorf("kit was called with %q", got)
-	}
+	mustContain(t, f.calls(t), "rex kill abc")
 }
 
 func TestWashScreen(t *testing.T) {

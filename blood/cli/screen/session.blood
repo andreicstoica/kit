@@ -139,12 +139,15 @@ priv fn choose_place(item: str, d: Desk) -> Option<str>
 }
 
 /// Opens the menu, or the page of `item`, and does what the user settles on.
-priv fn run_home(item: str, only: Vec<kitcore.Service>, name: str, d: Desk, p: Paint)
+priv fn run_home(item: str, only: Vec<kitcore.Service>, name: str, asked: str, d: Desk, p: Paint)
     needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
     let h = Home.new(item, only, kitcore.run_dir(""), std.sys.cwd()?, d.layout.root)
     if item == "design" { let _ = h.wizard.name.paste(name) }
+    h.targets = kitcore.open_targets()
+    let backend = try kitcore.workspace_backend()
+    h.rex = if backend is .Ok(b) { b == .Rex } else { false }
     let opening = h.opening(name)
     let end = session(mut h, d, opening, 100,
         { st, v, dark => let a = area(mut v); let now = v.now(); show(mut v, st.lines(now, a.0, a.1), dark) },
@@ -172,6 +175,16 @@ priv fn run_home(item: str, only: Vec<kitcore.Service>, name: str, d: Desk, p: P
         "pause" => say("nothing is running")?
         "diff" => { if !h.name.is_empty() { diff(d.config, d.layout, h.name, false, ink)? } }
         "park" => { if !h.name.is_empty() { park(d.layout, h.name)? } }
+        "open" | "swap" => {
+            if h.opener.chosen is .Some(t) {
+                // `kit swap` lands in Ghostty; `kit open` attaches here.
+                let how = OpenWith {
+                    command: h.item.clone(), detailed: h.opener.detailed, connect: if h.item == "swap" { .Ghostty } else { .Attach }
+                    layout: if h.wizard.done() && t.kind == .Rex { "simple" } else { asked.clone() }
+                }
+                open_in(h.name, t, how, d)?
+            }
+        }
         _ => {}
     }
 }

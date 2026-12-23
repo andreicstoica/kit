@@ -63,7 +63,7 @@ func TestAdoptLeavesWhatGoLeaves(t *testing.T) {
 			t.Fatalf("%s: exit %d\n%s%s", filepath.Base(bin), r.code, r.out, r.err)
 		}
 		left[i] = f.made(t, name)
-		tabs[i] = strings.ReplaceAll(f.read(t, "home/.config/gtab/"+name+".applescript"), f.dir, "DIR")
+		tabs[i] = f.plain(f.read(t, "home/.config/gtab/"+name+".applescript"))
 		out := normalize(strings.ReplaceAll(r.out, f.dir, "DIR"))
 		// bkit writes no em dashes, and reports the links in its own words.
 		out = strings.ReplaceAll(out, " — ", ", ")

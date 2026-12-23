@@ -153,6 +153,54 @@ pub enum Command {
         @cli.Command(positional: true, help: "zsh, bash or fish")
         shell: CompletionShell,
     },
+    @cli.Command(help: "Open a worktree in an editor, Rex or Herdr")
+    Open {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Terminal layout: default, simple, detailed, ai or one from the config")
+        layout: Option<str>,
+        @cli.Command(short: "e", help: "Open this editor: zed, cursor, code or any command")
+        editor: Option<str>,
+        @cli.Command(help: "Go straight to the Herdr workspace")
+        herdr: bool,
+        @cli.Command(help: "Go straight to the Rex session")
+        rex: bool,
+    },
+    @cli.Command(help: "Open a worktree in an editor or a Ghostty tab layout", alias: "gtab")
+    Swap {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(short: "e", help: "Editor to open with: zed, cursor, code or any command")
+        editor: Option<str>,
+        @cli.Command(short: "w", help: "Open the Ghostty tab layout instead of an editor")
+        workspace: bool,
+        @cli.Command(short: "d", help: "With --workspace, use the 5-tab layout")
+        detailed: bool,
+    },
+    @cli.Command(help: "Make a worktree the active one in Rex or Herdr")
+    Focus {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(short: "e", help: "Also open this editor")
+        editor: Option<str>,
+        @cli.Command(help: "Also open Cursor")
+        cursor: bool,
+        @cli.Command(help: "Open a Herdr client in Ghostty")
+        ghostty: bool,
+        @cli.Command(long: "no-attach", help: "Prepare the session without showing it")
+        no_attach: bool,
+        @cli.Command(help: "Terminal layout: default, simple, detailed, ai or one from the config")
+        layout: Option<str>,
+        @cli.Command(help: "rex or herdr; defaults to the config")
+        backend: Option<str>,
+    },
+    @cli.Command(help: "Close a worktree's Rex and Herdr sessions; the worktree stays")
+    Close {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Close only rex or herdr; defaults to both")
+        backend: Option<str>,
+    },
     @cli.Command(help: "List worktree names, one per line", hidden: true)
     Names,
     @cli.Command(help: "Show the animations", hidden: true)
@@ -223,14 +271,14 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
     let l = kitcore.Layout.resolve(c.settings)
     let d = Desk { config: c.clone(), layout: l.clone(), dark }
     match cmd {
-        .Menu => run_home("", [], "", d, p)?
+        .Menu => run_home("", [], "", "", d, p)?
         .Slots { action, yes } => if action.is_some() { renumber_slots(yes, d, p)? } else { print(slots_text(c, p))? }
         .Links { name } => print(links(c, target(name, l)?, p))?
         .Design { name, non_interactive, json, dry_run, db, backend_deps, no_symlink_frontend, no_graphite } => {
             let asked = non_interactive || json || dry_run || db.is_some() || backend_deps || no_symlink_frontend || no_graphite
             if !asked && interactive() {
                 if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
-                return run_home("design", [], name ?? "", d, p)?
+                return run_home("design", [], name ?? "", "", d, p)?
             }
             let .Some(n) = name else { fail kitcore.Problem { message: "which name? Use `bkit design <name>`" } }
             let mode = db ?? "none"
@@ -246,7 +294,7 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
             if name is .Some(n) && n == "master" { fail kitcore.Problem { message: "that is the master checkout, which bkit never removes" } }
             if !yes && interactive() {
                 if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
-                return run_home("wash", [], if name is .Some(_) { wash_target(name, c, l)? } else { "" }, d, p)?
+                return run_home("wash", [], if name is .Some(_) { wash_target(name, c, l)? } else { "" }, "", d, p)?
             }
             if name is .None { fail kitcore.Problem { message: "which worktree? Use `bkit wash <name>`" } }
             wash(c, l, wash_target(name, c, l)?, yes, p)?
@@ -254,6 +302,13 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
         // Handled in `run`, because it must work when the config cannot be read.
         .Doctor { .. } => {}
         .Completion { shell } => print(completion_script(match shell { .Zsh => "zsh", .Bash => "bash", .Fish => "fish" }))?
+        .Open { name, layout, editor, herdr, rex } => open(name, OpenWith { command: "open", layout: (layout ?? "").clone() }, editor, rex, herdr, false, d, p)?
+        .Swap { name, editor, workspace, detailed } => open(name, OpenWith { command: "swap", detailed, connect: .Ghostty }, editor, false, false, workspace, d, p)?
+        .Focus { name, editor, cursor, ghostty, no_attach, layout, backend } => {
+            if cursor && editor.is_some() { fail kitcore.Problem { message: "choose one of --cursor or --editor" } }
+            focus(name, if cursor { "cursor" } else { editor ?? "" }, ghostty, no_attach, layout ?? "", backend ?? "", d)?
+        }
+        .Close { name, backend } => close(name, backend ?? "", d)?
         .Names => say(std.text.join(kitcore.known_names(c, l), "\n"))?
         .Gallery => run_gallery(d)
         .Play { name, only, no_celery } => {
@@ -287,7 +342,7 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
         .Log { name, only, lines, follow, plain, delete_all, yes } => {
             if !delete_all && !follow && !plain && interactive() {
                 let asked = kitcore.parse_services(only ?? "")?
-                if name.is_none() { return run_home("log", asked, "", d, p)? }
+                if name.is_none() { return run_home("log", asked, "", "", d, p)? }
                 return run_logs(target(name, l)?, asked, d)
             }
             let who = target(name, l)?

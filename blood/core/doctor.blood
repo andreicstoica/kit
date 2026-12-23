@@ -45,14 +45,12 @@ priv fn probe(argv: Vec<str>, limit_ns: u64) -> Option<std.sys.Output> needs { s
     out
 }
 
-priv fn succeeded(o: std.sys.Output) -> bool { o.status == std.sys.Exit.Code { code: 0 } }
-
 priv fn succeeds(argv: Vec<str>) -> bool needs { std.sys.Process } {
     if probe(argv, TOOL_NS) is .Some(o) { succeeded(o) } else { false }
 }
 
 /// What a program prints when it succeeds, else nothing.
-priv fn said(argv: Vec<str>) -> str needs { std.sys.Process } {
+priv fn printed_by(argv: Vec<str>) -> str needs { std.sys.Process } {
     if probe(argv, TOOL_NS) is .Some(o) && succeeded(o) { o.stdout.trim().clone() } else { "" }
 }
 
@@ -93,32 +91,32 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
         .KitPath => check_own_path()
         .Git => {
             if !has_program("git") { return fail_check("git", "not installed", "brew install git") }
-            ok("git", said(["git", "--version"]))
+            ok("git", printed_by(["git", "--version"]))
         }
         .Gh => {
             if !has_program("gh") { return fail_check("gh", "not installed", "brew install gh") }
-            let version = first_line(said(["gh", "--version"]))
+            let version = first_line(printed_by(["gh", "--version"]))
             if !succeeds(["gh", "auth", "status"]) { return warn("gh", "${version}  not authenticated", "gh auth login") }
             ok("gh", "${version}  authenticated")
         }
         .NodeYarn => {
             if !has_program("node") { return fail_check("node/yarn", "node not installed", "brew install node yarn") }
             if !has_program("yarn") { return fail_check("node/yarn", "yarn not installed", "brew install yarn") }
-            ok("node/yarn", "node ${said(["node", "--version"])}  yarn ${said(["yarn", "--version"])}")
+            ok("node/yarn", "node ${printed_by(["node", "--version"])}  yarn ${printed_by(["yarn", "--version"])}")
         }
         .Python => check_python(k.config)
         .Uv => {
             if !has_program("uv") { return fail_check("uv", "not installed; `kit design` can't install backend deps", "brew install uv") }
-            ok("uv", first_line(said(["uv", "--version"])))
+            ok("uv", first_line(printed_by(["uv", "--version"])))
         }
         .Ruff => {
             if !has_program("ruff") { return warn("ruff", "not installed; backend lint/format (ruff) unavailable locally", "brew install ruff") }
-            ok("ruff", first_line(said(["ruff", "--version"])))
+            ok("ruff", first_line(printed_by(["ruff", "--version"])))
         }
         .Redis => {
             if !has_program("redis-cli") { return fail_check("redis", "redis not installed", "brew install redis") }
-            if said(["redis-cli", "ping"]) != "PONG" { return warn("redis", "installed but not reachable on :6379", "brew services start redis") }
-            let version = first_line(said(["redis-cli", "--version"]))
+            if printed_by(["redis-cli", "ping"]) != "PONG" { return warn("redis", "installed but not reachable on :6379", "brew services start redis") }
+            let version = first_line(printed_by(["redis-cli", "--version"]))
             if version.starts_with("redis-cli ") { version = version["redis-cli ".len()..version.len()].clone() }
             ok("redis", "redis ${version.trim()}  reachable on :6379")
         }
@@ -126,7 +124,7 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
         .Postgres => {
             if !has_program("pg_isready") { return fail_check("postgres", "postgres not installed", "brew install postgresql@17 pgvector postgis") }
             if !succeeds(["pg_isready", "-h", "127.0.0.1", "-p", "5432"]) { return warn("postgres", "installed but not reachable on :5432", "brew services start postgresql@17") }
-            ok("postgres", "${said(["psql", "--version"])}  reachable on :5432")
+            ok("postgres", "${printed_by(["psql", "--version"])}  reachable on :5432")
         }
         .Ghostty => {
             if has_app("Ghostty.app") { return ok("ghostty", "/Applications/Ghostty.app") }
@@ -134,7 +132,7 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
         }
         .Herdr => {
             if !has_program("herdr") { return warn("herdr", "not installed; `kit open` and `kit focus` need Herdr", "brew install herdr") }
-            ok("herdr", first_line(said(["herdr", "--version"])))
+            ok("herdr", first_line(printed_by(["herdr", "--version"])))
         }
         .Rex => check_rex()
         .Editors => {
@@ -144,7 +142,7 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
         }
         .Hunk => {
             if !has_program("hunk") { return warn("hunk", "not installed; `kit diff` falls back to plain `git diff`", "brew install modem-dev/tap/hunk") }
-            ok("hunk", first_line(said(["hunk", "--version"])))
+            ok("hunk", first_line(printed_by(["hunk", "--version"])))
         }
         .LiftoffRepo => check_master(k.layout)
         .KitConfig => {
@@ -159,7 +157,7 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
 }
 
 priv fn check_brew() -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if has_program("brew") { return ok("brew", "${first_line(said(["brew", "--version"]))}  (${said(["brew", "--prefix"])})") }
+    if has_program("brew") { return ok("brew", "${first_line(printed_by(["brew", "--version"]))}  (${printed_by(["brew", "--prefix"])})") }
     if brew_binary().is_some() { return skip("brew") }
     fail_check("brew", "not installed", "install Homebrew: /bin/bash -c \"$$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"")
 }
@@ -186,9 +184,9 @@ priv fn check_python(c: Config) -> Finding needs { std.sys.Env, std.sys.Fs, std.
     if !has_program("python3") { return fail_check("python", "python3 not installed", "brew install python@3.14") }
     let venv = pick("KIT_PY_VENV", c.settings.py_venv, std.path.join(home(), ".envs/py314"))
     if !exists(std.path.join(venv, "bin/activate")) {
-        return warn("python", "${said(["python3", "--version"])}  venv missing at ${venv}", "brew install python@3.14 && python3.14 -m venv ${venv}")
+        return warn("python", "${printed_by(["python3", "--version"])}  venv missing at ${venv}", "brew install python@3.14 && python3.14 -m venv ${venv}")
     }
-    let version = said([std.path.join(venv, "bin/python"), "--version"])
+    let version = printed_by([std.path.join(venv, "bin/python"), "--version"])
     if !version.contains("3.14") {
         return warn("python", "${version} in ${venv}  (Liftoff wants 3.14)", "brew install python@3.14 && mv ${venv} ${venv}.old && python3.14 -m venv ${venv}")
     }
@@ -226,7 +224,7 @@ priv fn graphite_branches(l: Layout) -> Option<Vec<str>> needs { std.sys.Env, st
         for line in o.stdout.lines() { if !line.is_empty() { all.push(line.clone()) } }
     }
     // Older Graphite versions keep one ref per branch instead.
-    for line in said(["git", "-C", l.master.clone(), "for-each-ref", "--format=%(refname)", "refs/branch-metadata"]).lines() {
+    for line in printed_by(["git", "-C", l.master.clone(), "for-each-ref", "--format=%(refname)", "refs/branch-metadata"]).lines() {
         if line.starts_with("refs/branch-metadata/") { all.push(line["refs/branch-metadata/".len()..line.len()].clone()) }
     }
     .Some(all)
@@ -295,7 +293,7 @@ pub fn SelfTest.run(t: SelfTest, k: Clinic) -> str
         .MasterGit => {
             git.push("rev-parse")
             git.push("HEAD")
-            if said(git).is_empty() { "git rev-parse HEAD failed in ${k.layout.master}" } else { "" }
+            if printed_by(git).is_empty() { "git rev-parse HEAD failed in ${k.layout.master}" } else { "" }
         }
         .ConfigAccess => {
             let done = try prove_config_writable()
