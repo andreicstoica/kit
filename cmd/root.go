@@ -55,7 +55,7 @@ var rootCmd = &cobra.Command{
 		"- `slots` — show port-slot allocations (`slots renumber` compacts gaps)\n" +
 		"- `doctor` (`physio`) — check your setup\n" +
 		"- `setup` — install missing tools, clone master\n" +
-		"- `update` — rebuild kit at the latest release\n\n" +
+		"- `update` — move to the latest release\n\n" +
 		"## What makes it useful\n\n" +
 		"Each worktree gets a unique 5-port slot at `design` time. `kit play feat-a` " +
 		"and `kit play feat-b` run side-by-side without port conflicts. Frontend env vars " +

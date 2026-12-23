@@ -37,6 +37,10 @@ var commandsThatSkipUpdateNudge = map[string]bool{
 type updateCheckCache struct {
 	Checked time.Time `json:"checked"`
 	Latest  string    `json:"latest"`
+	Blood   string    `json:"blood,omitempty"`
+	// By is the version that asked. One from before Blood knows nothing of it, so a new version
+	// asks again instead of waiting out the day.
+	By string `json:"by,omitempty"`
 }
 
 func updateCheckPath() string {
@@ -62,13 +66,14 @@ func maybeNudgeUpdate(cmd *cobra.Command) {
 	}
 
 	cache := readUpdateCache()
-	if time.Since(cache.Checked) > updateCheckInterval {
+	if cache.By != cur || time.Since(cache.Checked) > updateCheckInterval {
 		ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
-		latest, err := latestRemoteTagCtx(ctx)
+		tags, err := remoteTags(ctx)
 		cancel()
-		cache.Checked = time.Now()
+		cache.Checked, cache.By = time.Now(), cur
 		if err == nil {
-			cache.Latest = latest
+			cache.Latest = highestTag(tags)
+			cache.Blood = highestBloodTag(tags, false)
 		}
 		writeUpdateCache(cache)
 	}
@@ -80,6 +85,9 @@ func maybeNudgeUpdate(cmd *cobra.Command) {
 	if semverNewer(cache.Latest, baseVersion(cur)) {
 		fmt.Fprintln(os.Stderr, tui.StyleWarn.Render(
 			fmt.Sprintf("kit %s available (you have %s) — run `kit update`", cache.Latest, cur)))
+	} else if cache.Blood != "" && bloodRuns() == "" {
+		fmt.Fprintln(os.Stderr, tui.StyleWarn.Render(
+			fmt.Sprintf("kit %s available, rewritten in Blood — run `kit update`", cache.Blood)))
 	}
 }
 
