@@ -19,6 +19,24 @@ priv fn fit(s: str, width: u64) -> str {
     out
 }
 
+/// `s` cut to `width` cells, with `…` at the end when something is missing. An emoji takes two.
+priv fn cut(s: str, width: u64) -> str {
+    if cells(s) <= width { return s.clone() }
+    let out = ""
+    for c in s.chars() {
+        let more = out.clone()
+        std.text.push_scalar(mut more, c)
+        if cells(more) + 1 > width { break }
+        out = more
+    }
+    "${out}…"
+}
+
+test "a cut never exceeds its width" {
+    assert cut("otter", 5) == "otter" && cut("otters", 5) == "otte…"
+    assert cells(cut("🎨 contact-tour", 8)) == 8
+}
+
 /// A keyboard hint such as `enter start`.
 priv struct Hint { key: str, does: str }
 

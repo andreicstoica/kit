@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -64,6 +65,9 @@ func lineupFixture(t *testing.T) fixture {
 	return f
 }
 
+// Go Kit writes "1 tabs" and "1 panes".
+var oneOf = regexp.MustCompile(`\b(1) (tab|pane)s\b`)
+
 // lineupSame is `same`, except that bkit puts a space after a tree's branch lines and Go does not.
 func (f fixture) lineupSame(t *testing.T, args ...string) string {
 	t.Helper()
@@ -74,7 +78,9 @@ func (f fixture) lineupSame(t *testing.T, args ...string) string {
 	if want.code != got.code {
 		t.Errorf("%v: exit kit=%d bkit=%d\n%s\n%s", args, want.code, got.code, want.err, got.err)
 	}
-	tree := func(s string) string { return strings.ReplaceAll(normalize(s), "── ", "──") }
+	tree := func(s string) string {
+		return oneOf.ReplaceAllString(strings.ReplaceAll(normalize(s), "── ", "──"), "$1 $2")
+	}
 	// lipgloss styles headings even in a pipe, which normalize removes.
 	if w, g := tree(want.out), tree(got.out); w != g {
 		t.Errorf("%v differs\n--- kit\n%s\n--- bkit\n%s", args, w, g)
@@ -148,7 +154,7 @@ func TestLineupUsesSelectedRexBackendNotHerdr(t *testing.T) {
 printf '%s\n' '{"sessions":[{"session_id":"rex-master","label":"master","windows":[{"window_id":"w1","blocks":[{"block_id":"p1"},{"block_id":"p2"}]}],"detached_blocks":{}},{"session_id":"rex-alpha","label":"alpha","windows":[{"window_id":"w2","label":"agent","blocks":[{"block_id":"p3","program_status":{"records":[{"state":"working","app":"claude","msg":"on it"},{"state":"blocked","kind":"permission","effective_app":"codex"}]}}]}],"detached_blocks":[{"program_status":{"records":[{"state":"done"}]}}]}]}'
 `, 0o755)
 	out := f.lineupSame(t, "lineup")
-	mustContain(t, out, "1 tabs · 2 panes · unknown")
+	mustContain(t, out, "1 tab · 2 panes · unknown")
 	mustContain(t, out, "1 blocked · 1 done · 1 working")
 	if _, err := os.Stat(called); !os.IsNotExist(err) {
 		t.Error("lineup asked Herdr while Rex is selected")

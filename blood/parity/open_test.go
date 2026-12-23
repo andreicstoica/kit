@@ -24,7 +24,7 @@ func places(t *testing.T) (fixture, string) {
 }
 
 // Kit's own command differs between the two: bkit's log viewer waits without a flag.
-var ownCommand = regexp.MustCompile(`'[^'\n]*/b?kit' log '([^'\n]*)'( --wait)?`)
+var ownCommand = regexp.MustCompile(`'[^'\n]*/b?kit[^/'\n]*' log '([^'\n]*)'( --wait)?`)
 
 func (f fixture) plain(s string) string {
 	s = ownCommand.ReplaceAllString(strings.ReplaceAll(s, f.dir, "DIR"), "KIT log '$1'")

@@ -34,7 +34,7 @@ pub fn Session.status(s: Session) -> str {
 pub fn Session.summary(s: Session) -> str {
     let panes: u64 = 0
     for t in s.tabs { panes = panes + t.panes.len() }
-    "${s.tabs.len()} tabs · ${panes} panes · ${s.status()}"
+    "${count(s.tabs.len(), "tab")} · ${count(panes, "pane")} · ${s.status()}"
 }
 
 /// Go Kit's `snapshot.lua` without the process details, which the list does not show. It only
@@ -179,7 +179,7 @@ pub fn clip(s: str, max: u64) -> str {
 
 test "a session sums up what its panes report" {
     let s = parse_sessions("{\"sessions\":[{\"session_id\":\"a\",\"windows\":[{\"blocks\":[{\"program_status\":{\"records\":[{\"state\":\"working\"},{\"state\":\"blocked\"}]}},{}]}],\"detached_blocks\":{}}]}")?
-    assert s[0].summary() == "1 tabs · 2 panes · 1 blocked · 1 working"
+    assert s[0].summary() == "1 tab · 2 panes · 1 blocked · 1 working"
 }
 
 test "text is cut by characters" {

@@ -119,9 +119,9 @@ priv fn size_of(b: kitcore.Board, c: Column) -> u64 {
 priv fn brief(b: kitcore.Board, k: kitcore.Kit, c: Column) -> Bit {
     let full = cell_of(b, k, c)
     if c != .Terminal { return full }
-    let at = try std.text.find(full.text, " panes · ")
-    let .Ok(i) = at else { return full }
-    inked(full.text[i + " panes · ".len()..full.text.len()].clone(), full.ink)
+    let parts = full.text.split(" · ")
+    if parts.len() < 3 { return full }
+    inked(std.text.join([parts[i].clone() for i in 2..parts.len()], " · "), full.ink)
 }
 
 /// The columns that fit and their widths. Only names and branches, which are known at the start,
