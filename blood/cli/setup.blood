@@ -13,8 +13,8 @@ priv fn unhealthy(found: Vec<kitcore.Finding>) -> Vec<kitcore.Finding> {
 priv struct Consent { tty: bool, yes: bool, desk: Desk }
 
 /// Whether to go ahead with a step. `--yes` stands for the answer only where the step says so.
-priv fn Consent.agrees(a: Consent, question: str, about: str) -> bool needs { Machine, Terminal } {
-    a.tty && confirm(question, [[inked(about, .Dim)]], "go ahead", a.desk)
+priv fn Consent.agrees(a: Consent, question: str, about: str) -> bool needs { Machine, Terminal } fails { kitcore.Problem } {
+    a.tty && confirm(question, [[inked(about, .Dim)]], "go ahead", a.desk)?
 }
 
 /// Runs a program on this terminal, and returns whether it succeeded. A failure is shown and
@@ -37,7 +37,7 @@ priv fn remedy(f: kitcore.Finding, k: kitcore.Clinic, a: Consent, p: Paint) -> b
             if !kitcore.has_program("brew") { say(p.ink(.Warn, "brew not on PATH; skipping ${names}"))?; return false }
             let words: Vec<str> = ["brew", "install"]
             if cask { words.push("--cask") }
-            if !a.yes && !a.agrees("Run `${std.text.join([w.clone() for w in words], " ")} ${names}`?", "${f.name}: ${f.detail}") { return false }
+            if !a.yes && !a.agrees("Run `${std.text.join([w.clone() for w in words], " ")} ${names}`?", "${f.name}: ${f.detail}")? { return false }
             for package in packages {
                 let argv = [w.clone() for w in words]
                 argv.push(package.clone())
@@ -48,7 +48,7 @@ priv fn remedy(f: kitcore.Finding, k: kitcore.Clinic, a: Consent, p: Paint) -> b
         .Login => {
             // It asks questions of its own.
             if !a.tty { say(p.ink(.Dim, "run `gh auth login` yourself; it needs a terminal"))?; return false }
-            if !a.agrees("Run `gh auth login` now?", "A login in the browser.") { return false }
+            if !a.agrees("Run `gh auth login` now?", "A login in the browser.")? { return false }
             let _ = ran("", ["gh", "auth", "login"], p)?
             true
         }
@@ -56,7 +56,7 @@ priv fn remedy(f: kitcore.Finding, k: kitcore.Clinic, a: Consent, p: Paint) -> b
         .Profile { line, marker } => {
             let file = kitcore.shell_profile()
             // Startup files change only on an answer to this question, so `--yes` does not count.
-            if !a.agrees("Append a line to ${file}?", line) {
+            if !a.agrees("Append a line to ${file}?", line)? {
                 if !a.tty { say(p.ink(.Dim, "add to ${file} yourself: ${line}"))? }
                 return false
             }
@@ -81,9 +81,9 @@ priv fn set_up_master(k: kitcore.Clinic, a: Consent, p: Paint) -> bool
     let url = kitcore.liftoff_url(k.config.settings)
     let there = try std.sys.Fs.exists(l.master)
     if there is .Ok(true) {
-        if !a.yes && !a.agrees("Run `yarn install` in master?", l.master) { return false }
+        if !a.yes && !a.agrees("Run `yarn install` in master?", l.master)? { return false }
     } else {
-        if !a.yes && !a.agrees("Clone master and run `yarn install`?", "git clone ${url} ${l.master}") { return false }
+        if !a.yes && !a.agrees("Clone master and run `yarn install`?", "git clone ${url} ${l.master}")? { return false }
         if !ran("", ["git", "clone", url, l.master.clone()], p)? { return true }
     }
     for dir in l.frontends() {
@@ -109,7 +109,7 @@ priv fn adopt_all(a: Consent, p: Paint) -> u64
         say(p.ink(.Dim, "`bkit adopt <name>` registers one."))?
         return 0
     }
-    if !a.agrees("Set up all existing workspaces?", "Kit remembers each one and reserves ports for it. Stop running apps first.") { return 0 }
+    if !a.agrees("Set up all existing workspaces?", "Kit remembers each one and reserves ports for it. Stop running apps first.")? { return 0 }
     let o = kitcore.AdoptOptions { share_frontend: false, ghostty: true, graphite: false }
     let count: u64 = 0
     for k in found {
@@ -197,7 +197,7 @@ priv fn offer_setup(cmd: Command, dark: Option<bool>, p: Paint)
     let c = kitcore.load_config()?
     let d = Desk { config: c.clone(), layout: kitcore.Layout.resolve(c.settings), dark }
     let body: Vec<Vec<Bit>> = [[inked("`bkit setup` installs missing tools, clones master and adopts existing worktrees.", .Dim)]]
-    if !confirm("bkit has not been set up on this machine yet.", body, "run setup", d) {
+    if !confirm("bkit has not been set up on this machine yet.", body, "run setup", d)? {
         fail kitcore.Problem { message: "setup required; run `bkit setup` when ready" }
     }
     let _ = setup(false, false, dark, p)?

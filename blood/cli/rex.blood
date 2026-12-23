@@ -88,6 +88,20 @@ priv fn tell(log: str, line: str) needs { std.sys.Fs, std.sys.Stdio } fails { ki
     try { say(line)? } catch { std.sys.IoError { .. } => {} }
 }
 
+/// [[report]] for a panel: the lines go to the log as well. Returns whether any step failed.
+priv fn tell_steps(log: str, news: Vec<kitcore.Update>, p: Paint) -> bool
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { kitcore.Problem }
+{
+    let failed = false
+    for u in news {
+        let line = step_line(u, p)
+        if !line.is_empty() { tell(log, line)? }
+        if u.step is .Failed { failed = true }
+    }
+    failed
+}
+
 priv fn rex_work(action: str, name: str, log: str, c: kitcore.Config, l: kitcore.Layout)
     needs { Machine, std.sys.Stdio }
     fails { kitcore.Problem }
@@ -104,7 +118,7 @@ priv fn rex_work(action: str, name: str, log: str, c: kitcore.Config, l: kitcore
         kitcore.touch_last_used(name)?
         let run = kitcore.PlayRun.start(kitcore.PlayPlan { name: name.clone(), path, ports, services: kitcore.ordered(default_services(false)) }, c)?
         loop {
-            for u in run.poll()? { let line = step_line(u, plain); if !line.is_empty() { tell(log, line)? }; if u.step is .Failed { failed = true } }
+            if tell_steps(log, run.poll()?, plain)? { failed = true }
             if run.done() { break }
             std.sys.Clock.sleep(std.time.millis(100))
         }
@@ -115,7 +129,7 @@ priv fn rex_work(action: str, name: str, log: str, c: kitcore.Config, l: kitcore
     if live.is_empty() { return tell(log, "no services running for ${name}")? }
     let run = kitcore.PauseRun.start(name, live, ports)?
     loop {
-        for u in run.poll()? { let line = step_line(u, plain); if !line.is_empty() { tell(log, line)? }; if u.step is .Failed { failed = true } }
+        if tell_steps(log, run.poll()?, plain)? { failed = true }
         if run.done() { break }
         std.sys.Clock.sleep(std.time.millis(50))
     }
@@ -143,7 +157,7 @@ priv fn remote(name: Option<str>, backend: str, d: Desk)
             if herdr && !open[i].is_empty() { row.push(inked("  ${open[i]}", .Dim)) }
             rows.push(Choice { name: all[i].name.clone(), row: move row })
         }
-        let .Some(i) = pick_one("bkit remote · pick a ${if herdr { "Herdr" } else { "Rex" }} workspace", move rows, d) else { return }
+        let .Some(i) = pick_one("bkit remote · pick a ${if herdr { "Herdr" } else { "Rex" }} workspace", move rows, d)? else { return }
         who = all[i].name.clone()
     }
     let t = kitcore.OpenTarget { name: if herdr { "Herdr" } else { "Rex" }, desc: "", kind: if herdr { .Herdr } else { .Rex } }

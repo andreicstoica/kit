@@ -36,9 +36,14 @@ priv fn setting(tag: u64, words: Vec<str>) -> kitcore.Job {
     kitcore.Job { tag, argv, env: [], seconds: 5 }
 }
 
-/// What is known once a screen has closed: whether the terminal turned out to be dark, and what the
-/// worker still said while it wound down.
-priv struct Ending { dark: bool, late: Vec<News> }
+/// What is known once a screen has closed: whether the terminal turned out to be dark, what the
+/// worker still said while it wound down, and whether drawing or reading failed.
+pub struct Ending { dark: bool, late: Vec<News>, broke: bool }
+
+/// Fails when the screen stopped on its own, which nobody may take for an answer or for success.
+pub fn Ending.check(e: Ending) fails { kitcore.Problem } {
+    if e.broke { fail kitcore.Problem { message: "the terminal stopped working; check what was done, then run this again" } }
+}
 
 /// Runs a screen until it quits. `hear` gets what the worker reports, and `key` gets key presses.
 priv fn session<S: std.Storable>(
@@ -62,6 +67,7 @@ priv fn session<S: std.Storable>(
     let news = std.sync.Channel.new<News>(0)
     let asks = std.sync.Channel.new<Ask>(0)
     let stop = std.sync.WaitFlag.new()
+    let status: i32 = 0
     if opening is .Some(first) { let _ = asks.try_send(first.clone()) }
     scope {
         let t = fork {
@@ -70,7 +76,7 @@ priv fn session<S: std.Storable>(
                 let _ = waker.wake()
             })
         }
-        let _ = tui.run(mut rt, mut s, cfg, wake, news,
+        status = tui.run(mut rt, mut s, cfg, wake, news,
             { st, v => draw(mut st, mut v, d.dark ?? (v.theme().mode is .Dark)) },
             { st, move n => act(hear(mut st, n), asks) },
             { st, ev, rx => if key_of(ev, rx) is .Some(k) { act(key(mut st, k), asks) } else { tui.Action.None } })
@@ -81,7 +87,7 @@ priv fn session<S: std.Storable>(
     let _ = std.sync.Channel.into_vec(move asks)
     let late = std.sync.Channel.into_vec(move news)
     terminal.WakeChannel.close(move wake)
-    Ending { dark: d.dark ?? (rt.theme().mode is .Dark), late }
+    Ending { dark: d.dark ?? (rt.theme().mode is .Dark), late, broke: status != 0 }
 }
 
 priv fn act(r: Reply, asks: std.sync.Channel<Ask>) -> tui.Action {
@@ -112,9 +118,10 @@ priv fn printed(lines: Vec<Vec<Bit>>, p: Paint) -> str {
 /// A picker on a screen of its own. Returns the row chosen.
 priv fn pick_one(title: str, move rows: Vec<Choice>, d: Desk) -> Option<u64>
     needs { Machine, Terminal }
+    fails { kitcore.Problem }
 {
     let one = OnePick { picker: Picker.new(title, move rows) }
-    let _ = session(mut one, d, .None, 100,
+    let end = session(mut one, d, .None, 100,
         { st, v, dark => let a = area(mut v); show(mut v, st.picker.lines(a.0, a.1), dark) },
         { _, _ => Reply.Nothing },
         { st, k => match st.picker.key(k) {
@@ -123,6 +130,7 @@ priv fn pick_one(title: str, move rows: Vec<Choice>, d: Desk) -> Option<u64>
             .Cancel => Reply.Quit
             .Chose(i) => { st.chosen = .Some(i); Reply.Quit }
         } })
+    end.check()?
     one.chosen
 }
 
@@ -134,11 +142,13 @@ priv fn choose_place(item: str, d: Desk) -> Option<str>
     fails { kitcore.Problem, std.sys.IoError }
 {
     let h = Home.new(item, [], kitcore.run_dir(""), std.sys.cwd()?, d.layout.root)
+    h.pick_only = true
     let opening = h.opening("")
-    let _ = session(mut h, d, opening, 100,
+    let end = session(mut h, d, opening, 100,
         { st, v, dark => let a = area(mut v); let now = v.now(); show(mut v, st.lines(now, a.0, a.1), dark) },
         { st, n => st.hear(n) },
         { st, k => st.key(k) })
+    end.check()?
     if !h.problem.is_empty() { fail kitcore.Problem { message: h.problem.clone() } }
     if h.name.is_empty() { .None } else { .Some(h.name.clone()) }
 }
@@ -180,19 +190,24 @@ priv fn run_screen(mut h: Home, name: str, remote: bool, d: Desk, p: Paint)
         { st, k => st.key(k) })
     for n in end.late { let _ = h.hear(n) }
     let ink = Paint { on: p.on, dark: end.dark }
-    if h.page == .Flow { return conclude(h.flow, ink)? }
+    if h.page == .Flow {
+        conclude(h.flow, ink)?
+        return end.check()?
+    }
     if h.page == .Design && h.wizard.stage != .Ask {
         print(printed(h.wizard.summary(), ink))?
         if !h.wizard.problem.is_empty() { fail kitcore.Problem { message: "bkit design did not finish" } }
-        return
+        return end.check()?
     }
     if h.page == .Wash {
         if !h.scrub.problem.is_empty() { fail kitcore.Problem { message: h.scrub.failure() } }
         print(printed(h.scrub.summary(), ink))?
         if h.scrub.stage == .Over && h.scrub.scan is .Some(s) { leave_washed(s, ink)? }
-        return
+        return end.check()?
     }
     if !h.problem.is_empty() { fail kitcore.Problem { message: h.problem.clone() } }
+    // Nothing more is done for a screen that broke off.
+    end.check()?
     // The list stays on screen, as Go Kit leaves it.
     if h.item == "lineup" {
         if h.roster.board is .Some(b) {
@@ -202,7 +217,6 @@ priv fn run_screen(mut h: Home, name: str, remote: bool, d: Desk, p: Paint)
         return
     }
     match h.item {
-        "slots" => print(slots_text(d.config, ink))?
         "doctor" => { if diagnose(false, ink)? { fail kitcore.Problem { message: "some checks failed; follow the fix lines above" } } }
         "links" => { if !h.name.is_empty() { print(links(d.config, h.name, ink))? } }
         "restart" => { if !h.name.is_empty() { restart(d.config, d.layout, h.name, "", false, ink)? } }
@@ -211,7 +225,7 @@ priv fn run_screen(mut h: Home, name: str, remote: bool, d: Desk, p: Paint)
         "resume" => { if !h.name.is_empty() { resume(d.layout, h.name)? } }
         "open" | "swap" => {
             if h.opener.chosen is .Some(t) {
-                // `kit swap` lands in Ghostty; `kit open` attaches here.
+                // `swap` lands in Ghostty; `open` attaches here.
                 let how = OpenWith {
                     command: h.item.clone(), detailed: h.opener.detailed, connect: if h.item == "swap" { .Ghostty } else { .Attach }
                     layout: if h.wizard.done() && t.kind == .Rex { "simple" } else { h.layout.clone() }
@@ -231,7 +245,9 @@ priv fn conclude(f: Flow, p: Paint)
     fails { kitcore.Problem, std.sys.IoError }
 {
     print(printed(f.summary(kitcore.run_dir(f.name)), p))?
-    if f.failed() { fail kitcore.Problem { message: "bkit ${verb(f.job)} did not finish cleanly" } }
+    if f.failed() {
+        fail kitcore.Problem { message: if f.stage == .Over { "bkit ${verb(f.job)} did not finish cleanly" } else { "bkit ${verb(f.job)} did not finish; run `bkit lineup` to see what is running" } }
+    }
 }
 
 priv fn run_flow(mut f: Flow, d: Desk, opening: Option<Ask>, p: Paint)
@@ -247,26 +263,31 @@ priv fn run_flow(mut f: Flow, d: Desk, opening: Option<Ask>, p: Paint)
         },
         { st, n => st.hear(n) },
         { st, k => st.key(k) })
+    // A stop runs to its end even when the screen breaks, and its last news says so.
+    if end.broke { for n in end.late { let _ = f.hear(n) } }
     conclude(f, Paint { on: p.on, dark: end.dark })?
+    end.check()?
 }
 
 priv fn run_logs(name: str, only: Vec<kitcore.Service>, d: Desk)
     needs { Machine, Terminal }
+    fails { kitcore.Problem }
 {
-    let g = Logs.new(name, kitcore.run_dir(name))
-    if !only.is_empty() { g.on = [only.contains(s) for s in g.services] }
-    let _ = session(mut g, d, .Some(Ask.Follow { name: name.clone() }), 0,
+    let g = Logs.new(name, kitcore.run_dir(name), only)
+    let end = session(mut g, d, .Some(Ask.Follow { name: name.clone() }), 0,
         { st, v, dark => let a = area(mut v); show(mut v, st.lines(a.0, a.1), dark) },
         { st, n => st.hear(n) },
         { st, k => st.key(k) })
+    end.check()?
 }
 
 /// Every animation in turn, for looking at them.
 priv fn run_gallery(d: Desk)
     needs { Machine, Terminal }
+    fails { kitcore.Problem }
 {
     let a = Anim.new(.Soccer, std.sys.Clock.now())
-    let _ = session(mut a, d, .None, 33,
+    let end = session(mut a, d, .None, 33,
         { st, v, dark => draw_anim(mut st, mut v, dark) },
         { _, _ => Reply.Nothing },
         { st, k =>
@@ -275,6 +296,7 @@ priv fn run_gallery(d: Desk)
             for i in 0..all.len() { if all[i] == st.show { st.show = all[(i + 1) % all.len()]; break } }
             Reply.Redraw
         })
+    end.check()?
 }
 
 priv fn draw_anim(mut a: Anim, mut v: tui.View<News>, dark: bool) {

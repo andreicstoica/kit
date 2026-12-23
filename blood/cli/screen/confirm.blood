@@ -20,12 +20,14 @@ pub fn Confirm.lines(q: Confirm, width: u64) -> Vec<Vec<Bit>> {
 /// Asks on a screen of its own and returns whether the answer was yes.
 priv fn confirm(heading: str, body: Vec<Vec<Bit>>, does: str, d: Desk) -> bool
     needs { Machine, Terminal }
+    fails { kitcore.Problem }
 {
     let q = Confirm { heading: heading.clone(), body: [[b.clone() for b in l] for l in body], does: does.clone() }
-    let _ = session(mut q, d, .None, 0,
+    let end = session(mut q, d, .None, 0,
         { st, v, dark => let a = area(mut v); show(mut v, st.lines(a.0), dark) },
         { _, _ => Reply.Nothing },
         { st, k => st.key(k) })
+    end.check()?
     q.yes
 }
 

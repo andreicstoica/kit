@@ -140,7 +140,8 @@ priv fn start_and_tell(c: kitcore.Config, l: kitcore.Layout, name: str, services
         if run.done() || stop.is_set() { break }
         std.sys.Clock.sleep(std.time.millis(TICK_MS))
     }
-    tell(News.Finished)
+    // A start that the screen cut off has not finished.
+    if run.done() { tell(News.Finished) }
 }
 
 /// Runs to the end even when the screen closes, so that no process is left half stopped.

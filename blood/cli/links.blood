@@ -16,14 +16,14 @@ priv fn link_rows(p: kitcore.Ports) -> Vec<LinkRow> needs { std.sys.Net } {
 priv fn links_text(name: str, emoji: str, ports: kitcore.Ports, rows: Vec<LinkRow>, broker: str, logs: str, p: Paint) -> str {
     let out = ""
     let slot = if ports.slot == 0 { "slot 0 · master" } else { "slot ${ports.slot}" }
-    let title = if emoji.is_empty() { name.clone() } else { "$emoji $name" }
+    let title = titled(emoji, name)
     out.push("${p.bold(.Accent, title)}  ${p.ink(.Dim, slot)}\n\n")
-    out.push("  ${p.bold(.Accent, pad("SERVICE", 8))}  ${p.bold(.Accent, pad("URL", 25))}  ${p.bold(.Accent, "STATE")}\n")
+    out.push("  ${p.bold(.Accent, fit("SERVICE", 8))}  ${p.bold(.Accent, fit("URL", 25))}  ${p.bold(.Accent, "STATE")}\n")
     for r in rows {
-        let gap = pad("", 25 - std.num.min(r.url.len(), 25))
+        let gap = fit("", 25 - std.num.min(r.url.len(), 25))
         let url = if r.live { p.bold(.Ok, p.link(r.url)) } else { p.ink(.Dim, r.url) }
         let state = if r.live { "● running" } else { "stopped" }
-        out.push("  ${p.ink(.Muted, pad(r.service, 8))}  ${url}${gap}  ${p.ink(.Dim, state)}\n")
+        out.push("  ${p.ink(.Muted, fit(r.service, 8))}  ${url}${gap}  ${p.ink(.Dim, state)}\n")
     }
     out.push("\n")
     if !broker.is_empty() { out.push("${p.ink(.Dim, broker)}\n") }
@@ -37,7 +37,7 @@ priv fn links(c: kitcore.Config, name: str, p: Paint) -> str
     needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.ProcSys }
 {
     let .Some(slot) = c.slot_for(name) else {
-        return "${p.ink(.Warn, "$name has no port slot. Run `kit design` or `kit play` to allocate one.")}\n"
+        return "${p.ink(.Warn, "$name has no port slot. Run `bkit design` or `bkit play` to allocate one.")}\n"
     }
     let ports = kitcore.Ports.for_slot(slot)
     let broker = match kitcore.running_vhost(name, ports) {

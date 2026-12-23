@@ -24,7 +24,7 @@ priv fn adopt(c: kitcore.Config, l: kitcore.Layout, name: Option<str>, o: kitcor
         if found.is_empty() { return say(p.ink(.Ok, "all worktrees are already adopted."))? }
         if !interactive() { fail kitcore.Problem { message: "which worktree? Use `bkit adopt <name>`" } }
         let rows = [Choice { name: l.kit_name(k), row: [inked(fit(l.kit_name(k), 24), .Text), inked(" ${k.branch}", .Dim)] } for k in found]
-        let .Some(i) = pick_one("bkit adopt · pick a worktree", move rows, d) else { return }
+        let .Some(i) = pick_one("bkit adopt · pick a worktree", move rows, d)? else { return }
         l.kit_name(found[i])
     }
     // A record without a slot is what `play` adopts too, so it goes on.
@@ -36,7 +36,7 @@ priv fn adopt(c: kitcore.Config, l: kitcore.Layout, name: Option<str>, o: kitcor
     say("${p.bold(.Accent, "bkit adopt")}\n  name:   ${who}\n  branch: ${k.branch}\n  path:   ${k.path}\n")?
     if !yes {
         if !interactive() { fail kitcore.Problem { message: "add --yes to adopt ${who} without a terminal" } }
-        if !confirm("Adopt ${who} as a worktree that Kit manages?", [[inked("branch ${k.branch}", .Dim)], [inked(k.path, .Dim)]], "adopt", d) { return }
+        if !confirm("Adopt ${who} as a worktree that Kit manages?", [[inked("branch ${k.branch}", .Dim)], [inked(k.path, .Dim)]], "adopt", d)? { return }
     }
     let lines: Vec<str> = []
     let done = kitcore.adopt(l, k, o, { line => lines.push(line.clone()) })?

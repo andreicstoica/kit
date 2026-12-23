@@ -154,7 +154,10 @@ priv fn Wizard.ask_lines(w: Wizard, width: u64) -> Vec<Vec<Bit>> {
     for i in 0..w.choices.len() {
         let l = w.choices[i].label(w.database)
         let here = w.at == i + 1
-        out.push([strong(if here { "> " } else { "  " }, .Accent), inked(if w.on[i] { "[x] " } else { "[ ] " }, if w.on[i] { .Ok } else { .Text }), Bit { text: fit(l.0, 37), ink: .Text, bold: here }, inked(l.1, .Dim)])
+        let row = tick_row(here, w.on[i])
+        row.push(Bit { text: fit(l.0, 37), ink: .Text, bold: here })
+        row.push(inked(l.1, .Dim))
+        out.push(row)
     }
     out.push([])
     for f in footer([hint("enter", "create"), hint("↑/↓", "move"), hint("space", "change"), hint("esc", "cancel")], width) { out.push(f.clone()) }
@@ -201,7 +204,7 @@ pub fn Wizard.lines(mut w: Wizard, now: u64, width: u64, height: u64) -> Vec<Vec
     // A different animation each time.
     if w.began == 0 { w.began = now; w.anim = Anim.any(now) }
     let until = if w.stage == .Over && w.ended > 0 { w.ended } else { now }
-    let left: Vec<Vec<Bit>> = [[strong("bkit design · ${w.wanted()}", .Accent), inked("  ${(until - w.began) / 1_000_000_000}s", .Dim)], []]
+    let left: Vec<Vec<Bit>> = [[strong("bkit design · ${w.wanted()}", .Accent), elapsed(w.began, until)], []]
     for l in w.step_lines() { left.push(l.clone()) }
     let hints: Vec<Hint> = [hint("ctrl+c", "stop")]
     if w.stage == .Over {

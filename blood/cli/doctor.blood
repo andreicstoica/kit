@@ -9,9 +9,9 @@ priv fn finding_text(f: kitcore.Finding, p: Paint) -> str {
         .Warn => ("⚠", Ink.Warn)
         _ => ("✗", Ink.Err)
     }
-    let out = "${p.ink(ink, glyph)} ${p.ink(ink, pad(f.name, 12))}  ${f.detail}\n"
+    let out = "${p.ink(ink, glyph)} ${p.ink(ink, fit(f.name, 12))}  ${f.detail}\n"
     if f.health != .Ok {
-        for line in f.fix.lines() { out.push("${pad("", 16)}${p.ink(.Dim, "fix: ${line}")}\n") }
+        for line in f.fix.lines() { out.push("${fit("", 16)}${p.ink(.Dim, "fix: ${line}")}\n") }
     }
     out
 }

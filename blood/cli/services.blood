@@ -78,7 +78,7 @@ priv fn play(c: kitcore.Config, l: kitcore.Layout, name: str, only: str, no_cele
 {
     let asked = kitcore.parse_services(only)?
     let services = kitcore.ordered(if asked.is_empty() { default_services(no_celery) } else { asked })
-    if !l.master_is_repo() { fail kitcore.Problem { message: "master repo not found at ${l.master}" } }
+    if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
     let _ = l.path_of(c, name)?
     let _ = slot_of(c, name)?
     kitcore.touch_last_used(name)?
@@ -161,7 +161,7 @@ priv fn log(name: str, only: str, lines: u64, follow: bool, p: Paint)
         for i in 0..tails.len() {
             let got = tails[i].poll()
             let skip = if first && got.len() > lines { got.len() - lines } else { 0 }
-            for j in skip..got.len() { say("${p.ink(.Muted, pad(got[j].service.id(), 8))}  ${got[j].text}")? }
+            for j in skip..got.len() { say("${p.ink(.Muted, fit(got[j].service.id(), 8))}  ${got[j].text}")? }
         }
         first = false
         if !follow { break }
