@@ -215,14 +215,14 @@ pub fn PlayRun.start(move plan: PlayPlan, c: Config) -> PlayRun
         if s.is_backend() && service_up(name, s, run.plan.ports) && recorded_broker(name, s) != broker_url(broker) { elsewhere.push(s.label()) }
     }
     if !elsewhere.is_empty() {
-        run.news.push(note(.Skipped, "${std.text.join(elsewhere, ", ")} still on another celery broker; run `kit restart ${name}`"))
+        run.news.push(note(.Skipped, "${std.text.join(elsewhere, ", ")} still on another celery broker; run `bkit restart ${name}`"))
     }
 
     let skip_celery = false
     if broker.vhost is .None && (back.contains(.Celery) || back.contains(.Beat)) && shared_worker(name, c) is .Some(w) {
         skip_celery = true
         run.blocked = .Some((w.0.clone(), w.1))
-        run.news.push(note(.Skipped, "celery skipped: ${w.0} runs the worker (pid ${w.1}) on a shared broker; run `kit pause ${w.0} --only celery` first"))
+        run.news.push(note(.Skipped, "celery skipped: ${w.0} runs the worker (pid ${w.1}) on a shared broker; run `bkit pause ${w.0} --only celery` first"))
     }
     for s in back {
         if skip_celery && (s == .Celery || s == .Beat) {
