@@ -293,6 +293,8 @@ priv fn why_not(c: Config, l: Layout, w: Worktree, scene: Scene, mut o: Seen) ->
     for d in cwds {
         if !allowed.contains(d.pid) && inside(d.dir, path) { return "job or editor process ${d.pid} is present" }
     }
+    // The ports of slot 0 are master's.
+    if w.slot == 0 { return "client activity unavailable" }
     let ports = Ports.for_slot(w.slot)
     for r in o.services {
         if r.service.port(ports) is .Some(port) {

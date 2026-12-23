@@ -9,6 +9,8 @@ priv fn slots_text(c: kitcore.Config, p: Paint) -> str {
     rows.sort_by { a, b => if a.slot == b.slot { a.name.cmp(b.name) } else { a.slot.cmp(b.slot) } }
     let out = "${p.bold(.Accent, "port-slot allocations")}\n"
     for w in rows {
+        // The ports of slot 0 are master's.
+        if w.slot == 0 && w.name != "master" { out.push("  no slot  ${w.name}\n"); continue }
         let q = kitcore.Ports.for_slot(w.slot)
         out.push("  slot ${w.slot}  ${w.name}  ${p.ink(.Dim, ":${q.app} :${q.admin} :${q.api} :${q.admin_be}")}\n")
     }
@@ -56,4 +58,9 @@ test "slots sort by number" {
     let c = kitcore.Config.parse("[worktrees.b]\nslot = 2\n[worktrees.a]\nslot = 1\n")?
     let t = slots_text(c, Paint { on: false, dark: true })
     assert t == "port-slot allocations\n  slot 1  a  :3010 :3011 :9010 :9011\n  slot 2  b  :3020 :3021 :9020 :9021\n"
+}
+
+test "a record without a slot shows no ports" {
+    let c = kitcore.Config.parse("[worktrees.b]\nslot = 2\n[worktrees.new]\nbranch = \"new\"\n")?
+    assert slots_text(c, Paint { on: false, dark: true }) == "port-slot allocations\n  no slot  new\n  slot 2  b  :3020 :3021 :9020 :9021\n"
 }

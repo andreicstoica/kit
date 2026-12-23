@@ -5,32 +5,28 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-// A worktree without a slot has no ports yet. Those of slot 0 are master's, and master may run.
-func TestRenumberIgnoresMasterForAWorktreeWithoutASlot(t *testing.T) {
+// A record without a slot has no ports: those of slot 0 are master's, and master may run. It gets
+// no slot either, and one in cleanup keeps the slot it still needs.
+func TestRenumberSkipsRecordsWithoutASlotOfTheirOwn(t *testing.T) {
 	// If something else already holds the port, this checks the same thing.
 	if l, err := net.Listen("tcp", "127.0.0.1:3000"); err == nil {
 		defer l.Close()
 	}
 	f := newFixture(t)
-	f.write(t, "state/config.toml", "schema = 2\n[worktrees.new]\nbranch = \"new\"\n[worktrees.old]\nslot = 95\n", 0o600)
-	mustContain(t, f.ok(t, f.bkit, "slots", "renumber", "--yes"), "renumbered 2 slot(s)")
-
-	// Its recorded services still count.
-	sleeper := exec.Command("/bin/sleep", "30")
-	if err := sleeper.Start(); err != nil {
-		t.Fatal(err)
+	const rest = "schema = 2\n[worktrees.new]\nbranch = \"new\"\n[worktrees.half]\ncleanup_pending = true\n[worktrees.going]\nslot = 93\ncleanup_pending = true\n[worktrees.old]\n"
+	f.write(t, "state/config.toml", rest+"slot = 95\n", 0o600)
+	if out := f.ok(t, f.bkit, "slots"); strings.Contains(out, ":3000") || !strings.Contains(out, "no slot new") {
+		t.Errorf("shows master's ports for a record without a slot:\n%s", out)
 	}
-	defer func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() }()
-	f.write(t, "state/config.toml", "schema = 2\n[worktrees.alpha]\nbranch = \"alpha\"\n", 0o600)
-	f.write(t, "run/alpha/api.pid", strconv.Itoa(sleeper.Process.Pid), 0o600)
-	if r := f.run(t, f.bkit, "root", "slots", "renumber", "--yes"); r.code != 1 || !strings.Contains(r.err, "alpha has 1 running service(s)") {
-		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
+	out := f.ok(t, f.bkit, "slots", "renumber", "--yes")
+	mustContain(t, out, "renumbered 1 slot(s)")
+	if got := f.read(t, "state/config.toml"); !strings.HasPrefix(got, rest+"slot = ") || strings.Contains(got, "slot = 95") {
+		t.Errorf("got\n%s", got)
 	}
 }
 
