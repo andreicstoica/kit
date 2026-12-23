@@ -3,7 +3,7 @@ namespace kitcore
 
 /// A program to run, and the caller's own `tag` for its answer.
 pub struct Job {
-    tag: u64
+    tag: u64 = 0
     argv: Vec<str>
     cwd: str = ""
     env: Vec<str>

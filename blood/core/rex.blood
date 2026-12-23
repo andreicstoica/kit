@@ -189,7 +189,7 @@ priv fn read_rex(only: str, autostart: bool) -> Vec<RexSession> needs { std.sys.
 }
 
 priv fn read_rex_with(only: str, blocks: bool, autostart: bool) -> Vec<RexSession> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
-    let args = "{\"status\":false,\"blocks\":${blocks}${if only.is_empty() { "" } else { ",\"session_id\":${toml_text(only)}" }}}"
+    let args = "{\"blocks\":${blocks}${if only.is_empty() { "" } else { ",\"session_id\":${toml_text(only)}" }}}"
     parse_rex(run_rex(["do", "-e", SNAPSHOT_LUA, "--args", args.clone()], autostart)?)?
 }
 

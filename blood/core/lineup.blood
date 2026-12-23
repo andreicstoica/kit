@@ -212,7 +212,7 @@ priv fn git_job(path: str, words: Vec<str>) -> Job {
     let argv: Vec<str> = ["git", "-C", path.clone()]
     for w in words { argv.push(w.clone()) }
     // Status would otherwise refresh and lock the index of a worktree someone is using.
-    Job { tag: 0, argv, env: ["GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0"] }
+    Job { argv, env: ["GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0"] }
 }
 
 /// The two counts of `git rev-list --left-right --count`.
@@ -295,7 +295,7 @@ pub fn watch_agents(c: Config, b: Board, halt: || -> bool, tell: |move Fact| -> 
     let up = true
     while up && !halt() {
         up = false
-        gather([agents_job(0, rex, 10)], halt, { a =>
+        gather([agents_job(rex, 10)], halt, { a =>
             if a.ok { up = true; tell_agents(c, b, a, tell) }
             []
         })
@@ -317,11 +317,11 @@ pub fn ask_around(c: Config, l: Layout, b: Board, want: Wanted, halt: || -> bool
         if b.terminal == "REX" {
             let found = rex_cli()
             if !found.is_empty() {
-                jobs.push(asked(mut queries, .Agents, agents_job(0, found, 0)))
+                jobs.push(asked(mut queries, .Agents, agents_job(found, 0)))
                 asking = true
             }
         } else if has_program("herdr") {
-            jobs.push(asked(mut queries, .Snapshot, herdr_job(0, c.settings)))
+            jobs.push(asked(mut queries, .Snapshot, herdr_job(c.settings)))
             asking = true
         }
         if !asking { for i in 0..b.kits.len() { tell(Fact.Terminal { kit: i, text: b.terminal_of(c, b.kits[i].name) }) } }
@@ -332,20 +332,20 @@ pub fn ask_around(c: Config, l: Layout, b: Board, want: Wanted, halt: || -> bool
         jobs.push(asked(mut queries, .Status(i), git_job(k.path, ["status", "--porcelain"])))
         if !k.master { jobs.push(asked(mut queries, .Distance(i), git_job(k.path, ["rev-list", "--left-right", "--count", "HEAD...origin/${l.main_branch}"]))) }
         if !want.tree || k.master { continue }
-        if !l.uses_graphite() { tell(Fact.Stack { kit: i, stack: [] }) } else { jobs.push(asked(mut queries, .Stack(i), Job { tag: 0, argv: ["gt", "ls", "-s"], cwd: k.path.clone(), env: [] })) }
+        if !l.uses_graphite() { tell(Fact.Stack { kit: i, stack: [] }) } else { jobs.push(asked(mut queries, .Stack(i), Job { argv: ["gt", "ls", "-s"], cwd: k.path.clone(), env: [] })) }
     }
     if want.tree {
         let names = std.text.join(["'${std.text.replace(k.db_name, "'", "''")}'" for k in b.kits if !k.master], ",")
         if !names.is_empty() {
             let sql = "SELECT datname FROM pg_database WHERE datname IN (${names})"
-            jobs.push(asked(mut queries, .Databases, Job { tag: 0, argv: ["psql", "-X", "-w", "-d", "postgres", "-Atc", sql], env: ["PGCONNECT_TIMEOUT=2"], seconds: 2 }))
+            jobs.push(asked(mut queries, .Databases, Job { argv: ["psql", "-X", "-w", "-d", "postgres", "-Atc", sql], env: ["PGCONNECT_TIMEOUT=2"], seconds: 2 }))
         }
     }
     let branches: Vec<str> = []
     for r in b.remote { if !r.branch.is_empty() && !branches.contains(r.branch) { branches.push(r.branch.clone()) } }
     let left: u64 = 0
     if want.github && !branches.is_empty() {
-        if has_program("gh") { jobs.push(asked(mut queries, .Repo, repo_job(0, l))) } else { tell(Fact.Unchecked("gh is not installed")) }
+        if has_program("gh") { jobs.push(asked(mut queries, .Repo, repo_job(l))) } else { tell(Fact.Unchecked("gh is not installed")) }
     }
     if want.github && (branches.is_empty() || !has_program("gh")) {
         for br in branches { tell(Fact.Pr { branch: br.clone(), pr: Pr { state: "UNKNOWN" } }) }
@@ -383,7 +383,7 @@ pub fn ask_around(c: Config, l: Layout, b: Board, want: Wanted, halt: || -> bool
                 let got = try parse_repo(a.out)
                 if a.ok && got is .Ok(repo) {
                     left = branches.len()
-                    for br in branches { more.push(asked(mut queries, .Pulls(br.clone(), repo.clone()), pulls_job(0, l, repo, br))) }
+                    for br in branches { more.push(asked(mut queries, .Pulls(br.clone(), repo.clone()), pulls_job(l, repo, br))) }
                 } else {
                     tell(Fact.Unchecked(gh_reason(a)))
                     for br in branches { tell(Fact.Pr { branch: br.clone(), pr: Pr { state: "UNKNOWN" } }) }

@@ -6,17 +6,17 @@ pub struct Pr { state: str, number: u64 = 0, url: str = "", draft: bool = false 
 
 pub struct PrFor { branch: str, pr: Pr }
 
-priv fn gh_job(tag: u64, l: Layout, words: Vec<str>) -> Job {
+priv fn gh_job(l: Layout, words: Vec<str>) -> Job {
     let argv: Vec<str> = ["gh"]
     for w in words { argv.push(w.clone()) }
-    Job { tag, argv, cwd: l.master.clone(), env: ["GH_PROMPT_DISABLED=1"], seconds: 30, limit: 4 }
+    Job { argv, cwd: l.master.clone(), env: ["GH_PROMPT_DISABLED=1"], seconds: 30, limit: 4 }
 }
 
-priv fn repo_job(tag: u64, l: Layout) -> Job { gh_job(tag, l, ["repo", "view", "--json", "nameWithOwner"]) }
+priv fn repo_job(l: Layout) -> Job { gh_job(l, ["repo", "view", "--json", "nameWithOwner"]) }
 
-priv fn pulls_job(tag: u64, l: Layout, repo: str, branch: str) -> Job {
+priv fn pulls_job(l: Layout, repo: str, branch: str) -> Job {
     let owner = repo.split("/")[0].clone()
-    gh_job(tag, l, ["api", "repos/${repo}/pulls", "--method", "GET", "--paginate", "--slurp", "-f", "state=all", "-f", "head=${owner}:${branch}", "-f", "sort=created", "-f", "direction=desc", "-f", "per_page=100"])
+    gh_job(l, ["api", "repos/${repo}/pulls", "--method", "GET", "--paginate", "--slurp", "-f", "state=all", "-f", "head=${owner}:${branch}", "-f", "sort=created", "-f", "direction=desc", "-f", "per_page=100"])
 }
 
 priv fn json_of(text: str) -> std.json.Value fails { std.json.Bad } {

@@ -13,7 +13,6 @@ priv struct Watched { name: str, fingerprint: str, since: i64, observed: i64 }
 pub struct IdleResult {
     seen: Seen
     eligible: bool = false
-    paused: bool = false
     /// Unused since then, in nanoseconds since 1970. Zero when it is not being watched.
     since: i64 = 0
 }
@@ -97,7 +96,7 @@ pub fn idle_sweep(l: Layout, after: i64, apply: bool) -> IdleReport
         if r.eligible && apply {
             let end = try pause_unused(l, s)
             match end {
-                .Ok(_) => { r.paused = true; r.seen.blocked = "paused" }
+                .Ok(_) => r.seen.blocked = "paused"
                 .Err(e) => { r.seen.blocked = e.message.clone(); if !e.message.starts_with("activity changed") { report.failures.push("${s.name}: ${e.message}") } }
             }
             // Whatever came of it, the wait starts over.
