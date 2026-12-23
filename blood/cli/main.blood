@@ -17,7 +17,7 @@ pub enum CompletionShell { Zsh, Bash, Fish }
 pub enum IdleAction { Enable, Disable }
 
 @derive(cli.Command)
-@cli.Command(name: "bkit", about: "Run every Liftoff branch at once", version: "1.0.0-beta.1")
+@cli.Command(name: "bkit", about: "Run every Liftoff branch at once", version: "1.0.0-beta.2")
 pub enum Command {
     @cli.Command(help: "Choose from a menu; the same as no command at all")
     Menu,

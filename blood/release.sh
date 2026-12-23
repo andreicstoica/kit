@@ -48,3 +48,13 @@ gh release create "$tag" "$work/$program" "$work/$program.sha256" --repo andreic
 \`\`\`sh
 curl -fsSL https://raw.githubusercontent.com/andreicstoica/kit/$commit/blood/install.sh | BKIT_VERSION=$version bash
 \`\`\`"
+
+# For a few minutes GitHub can answer a new download with 404.
+for file in "$program" "$program.sha256"; do
+  for _ in $(seq 30); do
+    curl -fsSL -o "$work/$file.back" "https://github.com/andreicstoica/kit/releases/download/$tag/$file" 2>/dev/null && break
+    sleep 5
+  done
+  cmp "$work/$file" "$work/$file.back" || fail "$file is published but cannot be downloaded as it was built"
+done
+printf 'published %s, and its download is what was built\n' "$tag"

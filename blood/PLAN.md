@@ -24,7 +24,7 @@ These hold from the first milestone.
 - **Shared locks.** Same paths and key names as Go. Poll without blocking, with Go's limits: 5 seconds for config, 15 for workspaces. Create lock files with mode 0600.
 - **Shared config.** Take the lock, read again, edit, then replace the file atomically. Keep keys that Blood does not know.
 - **Stopping processes.** Set and check Go's `KIT_SERVICE` tag. Refuse to signal a recorded PID that is not proven to be ours.
-- **No self-update in `bkit` before M8.** Go's `update` builds Go code and replaces the running binary.
+- **`bkit update` only takes `bkit-v*` releases.** They hold finished programs. Go's `update` looks at `v*` tags, so neither tool ever replaces the other before M8.
 
 ## What the test programs showed
 
@@ -84,4 +84,7 @@ Blood does not take outside pull requests, so we contribute issues. For each pro
 ## Open decisions
 
 1. **Platform:** decided on Dec 22, 2026. Blood binaries need macOS 15+ on Apple Silicon, and Intel Macs are not supported.
-2. **Distribution:** Go Kit installs with `go install`. Blood Kit would ship prebuilt binaries instead. Needed by M8.
+2. **Distribution:** `blood/release.sh` publishes finished Apple silicon programs and `blood/install.sh` installs them. Betas ship as `bkit` beside `kit`. Proposed move for everyone else:
+   1. A last Go release, whose `kit update` installs the first stable Blood release as `kit` and keeps Go as `kit-go`. Intel Macs and macOS 14 stay on Go.
+   2. That release stays the highest `v*` tag for good and keeps building with `go build .`, because older versions of `kit update` build the highest `v*` tag.
+   3. The main `install.sh` switches last.
