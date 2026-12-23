@@ -52,7 +52,7 @@ pub fn WashScan.losses(s: WashScan) -> Vec<str> {
     if !s.changes.is_empty() { out.push("${count(s.changes.len(), "uncommitted change")} will be lost") }
     if s.landed is .Some(yes) {
         if !yes {
-            let where = if s.unpushed == 0 { "but they are pushed" } else if s.unpushed == s.commits { "and nowhere else either" } else { "and ${s.unpushed} of them nowhere else either" }
+            let where = if s.unpushed == 0 { if s.commits == 1 { "but it is pushed" } else { "but they are pushed" } } else if s.unpushed == s.commits { "and nowhere else either" } else { "and ${s.unpushed} of them nowhere else either" }
             out.push("${count(s.commits, "commit")} not in ${s.main}, ${where}")
         }
     } else {

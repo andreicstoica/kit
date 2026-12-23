@@ -52,7 +52,8 @@ Each one ends with `blood check`, `blood test`, `blood lint`, a build of every b
 | M6 | Git, GitHub, Rex, Herdr (including the `kit-herdr` name), Ghostty and editors. `lineup`, `open`, `focus`, `swap`, `close`, `park`, `resume`, `remote`, `agent` with `install` and `launch`, `enter`, `diff`, `submit`, `rex`, `adopt` and its prompt in `play` | Fake-program tests pass, plus one opt-in live Rex run |
 | M4b | `design`, moved up from M7: the form, and headless with `--db none` and `--db shared`. A failure deletes nothing and leaves a marked worktree for `kit wash` | It leaves the same files, branch and config record as Go Kit, and you approve before the first live run |
 | M4c | `wash` for worktrees without a database of their own, moved up from M7. It needs a second enter when work would be lost, and scripts can only wash when none would | Real Graphite on throwaway repositories, the same leftovers as Go Kit, a review by Neon, and `login-fix` as the first live run. Done on Dec 22, 2026: the review's cases are in `parity/wash_review_test.go` |
-| M7 | `design --db empty` and `--db copy`, `db`, `sync`, `wash` with a database and `wash --merged`, `reconcile`, `migrate`, `slots renumber`, `idle` with `enable` and `disable`, `doctor`, `setup`, background cleanup | Every Go safety test maps to a named Blood test, and you approve before the first live run |
+| M7a | `wash --merged`, `reconcile`, `slots renumber`, `doctor`, moved up from M7 | Go's safety tests by name, a review by Neon. Built on Dec 22, 2026 |
+| M7 | `design --db empty` and `--db copy`, `db`, `sync`, `wash` with a database, `migrate`, `idle` with `enable` and `disable`, `setup`, background cleanup | Every Go safety test maps to a named Blood test, and you approve before the first live run |
 | M8 | `update`, installer, release binaries, cutover of the `kit` name and the idle launch agent | Install, update and rollback each rehearsed, then you approve |
 
 ## When to stop
@@ -73,7 +74,7 @@ Pause and decide together if any of these happens:
 
 Neon reviews each milestone through `agy` before you do.
 
-M7 does not start until M4's five days have passed. Blood is pre-alpha, and M7 deletes worktrees and databases.
+M7 was going to wait for M4's five days of use. On Dec 22, 2026 the owner asked to go on with parity, so the code is written and tested now. The approvals stay: before `wash --merged` first removes real worktrees, and before `bkit` first drops a real database.
 
 ## Contributing upstream
 

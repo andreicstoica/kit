@@ -13,6 +13,11 @@ Tested with Blood 0.0.19 on macOS arm64. Each entry says what happened, what we 
 | A `priv` method called as `x.f()` is not found from another file of the same package, although a plain `priv` function is | Make the method `pub` | Not reported |
 | The value inside an `Option` or enum cannot be bound as mutable | Take it out, change it and put it back | Not reported |
 | `blood lint` lists advice about Blood's own packages next to ours | Read past it | Not reported |
+| Array lengths are part of inferred tuple types, so `[("a", ["x"]), ("b", ["x", "y"])]` is a type mismatch | Annotate the type | Not reported |
+| `match try f(x) { ... }` is a syntax error | Bind the result first | Not reported |
+| `let c = xs[i]; fork { c.run() }` passes `check` and is refused by `build` as `live_view` | Index inside the closure | Not reported |
+| `for c in std.mem.take(mut children) { c.abort() }` is refused as `view_escapes` | Use `for c in move children` | Not reported |
+| A vector of forked tasks needs `Vec.new_linear()` and both type arguments of `Task`; the error for one argument does not say which is missing | Spell out `Vec<std.tasks.Task<(), std.tasks.NoError>>` | Not reported |
 | `blood test` passes while `blood check` refuses code that no test reaches | Always run `check` and `build` too | Documented behavior |
 
 ## Standard library and packages
@@ -27,6 +32,8 @@ Tested with Blood 0.0.19 on macOS arm64. Each entry says what happened, what we 
 | A detached child that exits stays a zombie while its parent lives, and signal 0 calls it alive. Documented | Read process states with `ps` | Not a bug |
 | `Command.env` takes text, so a non-UTF-8 value from the parent cannot pass through unchanged | Accept replacement characters | Not reported |
 | `hidden: true` on a subcommand still lists it in `--help`, although `std/cli/spec.blood` says it is omitted | Accept the extra line | Not reported |
+| A process cannot change its own working directory, and `std.sys.exec_replace` takes no directory and does not search `PATH` | Go through `/bin/sh` (`core/handoff.blood`) | Not reported |
+| `std.cli` gives out its completion script only by parsing `["--completions", shell]` and catching the `Usage` error | Do that (`cli/completion.blood`) | Not reported |
 | A child process gets no stdin unless asked, even when its output is inherited | Set stdin explicitly | Not reported |
 
 ## Architecture

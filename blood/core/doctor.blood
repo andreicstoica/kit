@@ -106,7 +106,7 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
         }
         .Python => check_python(k.config)
         .Uv => {
-            if !has_program("uv") { return fail_check("uv", "not installed; `kit design` can't install backend deps", "brew install uv") }
+            if !has_program("uv") { return fail_check("uv", "not installed; `bkit design` can't install backend deps", "brew install uv") }
             ok("uv", first_line(printed_by(["uv", "--version"])))
         }
         .Ruff => {
@@ -131,7 +131,7 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
             warn("ghostty", "not installed", "brew install --cask ghostty")
         }
         .Herdr => {
-            if !has_program("herdr") { return warn("herdr", "not installed; `kit open` and `kit focus` need Herdr", "brew install herdr") }
+            if !has_program("herdr") { return warn("herdr", "not installed; `bkit open` and `bkit focus` need Herdr", "brew install herdr") }
             ok("herdr", first_line(printed_by(["herdr", "--version"])))
         }
         .Rex => check_rex()
@@ -141,7 +141,7 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
             ok("editors", std.text.join(found, ", "))
         }
         .Hunk => {
-            if !has_program("hunk") { return warn("hunk", "not installed; `kit diff` falls back to plain `git diff`", "brew install modem-dev/tap/hunk") }
+            if !has_program("hunk") { return warn("hunk", "not installed; `bkit diff` falls back to plain `git diff`", "brew install modem-dev/tap/hunk") }
             ok("hunk", first_line(printed_by(["hunk", "--version"])))
         }
         .LiftoffRepo => check_master(k.layout)

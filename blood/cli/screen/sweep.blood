@@ -69,7 +69,7 @@ pub fn Sweep.hear(mut w: Sweep, news: News) -> Reply {
             w.ticked = [f.safe() for f in w.rows]
             w.stage = if w.rows.is_empty() { .Over } else { .Pick }
         }
-        .Sweeping(name) => { w.current = name.clone(); w.doing = "" }
+        .Sweeping(name) => { w.current = name.clone(); w.doing = "check it again" }
         .Washing(n) => { if n.state == .Running { w.doing = if n.line.is_empty() { n.step.title().clone() } else { "${n.step.title()}: ${n.line}" } } }
         .Swept(o) => { w.done.push(o.clone()); w.current = ""; w.doing = "" }
         .SweepOver => w.stage = .Over
