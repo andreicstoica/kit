@@ -37,7 +37,7 @@ priv fn links(c: kitcore.Config, name: str, p: Paint) -> str
     needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.ProcSys }
 {
     let .Some(slot) = c.slot_for(name) else {
-        return "${p.ink(.Warn, "$name has no port slot. Run `kit design` or `kit play` to allocate one.")}\n"
+        return "${p.ink(.Warn, "$name has no port slot. Run `bkit design` or `bkit play` to allocate one.")}\n"
     }
     let ports = kitcore.Ports.for_slot(slot)
     let broker = match kitcore.running_vhost(name, ports) {

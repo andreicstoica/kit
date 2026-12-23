@@ -211,7 +211,7 @@ priv fn run_screen(mut h: Home, name: str, remote: bool, d: Desk, p: Paint)
         "resume" => { if !h.name.is_empty() { resume(d.layout, h.name)? } }
         "open" | "swap" => {
             if h.opener.chosen is .Some(t) {
-                // `kit swap` lands in Ghostty; `kit open` attaches here.
+                // `swap` lands in Ghostty; `open` attaches here.
                 let how = OpenWith {
                     command: h.item.clone(), detailed: h.opener.detailed, connect: if h.item == "swap" { .Ghostty } else { .Attach }
                     layout: if h.wizard.done() && t.kind == .Rex { "simple" } else { h.layout.clone() }
