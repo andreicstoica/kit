@@ -42,19 +42,20 @@ pub fn go_monitor_installed() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.P
     exists(agent_path(GO_IDLE_LABEL)) || loaded("gui/${user_id()?}", GO_IDLE_LABEL)?
 }
 
-pub fn enable_idle(program: str, after: i64)
+/// `tidies` lets it also run [[tidy]] once a day.
+pub fn enable_idle(program: str, after: i64, tidies: bool)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
     check_after(after)?
     if go_monitor_installed()? { fail Problem { message: "Go Kit's idle monitor is on and would do the same work; run `kit idle disable` first" } }
     let held = lock_workspace("idle-sweep")?
-    let done = try enable_locked(program, after)
+    let done = try enable_locked(program, after, tidies)
     unlock(move held)
     done?
 }
 
-priv fn enable_locked(program: str, after: i64)
+priv fn enable_locked(program: str, after: i64, tidies: bool)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc }
     fails { Problem }
 {
@@ -65,7 +66,7 @@ priv fn enable_locked(program: str, after: i64)
     // launchd would create it for everyone to read.
     keep_private(idle_log())?
     unload(domain)?
-    write_private(path, idle_plist(program, after))?
+    write_private(path, idle_plist(program, after, tidies))?
     // The wait starts now, whatever an earlier monitor saw.
     save_watched([])?
     let out = launchctl(["bootstrap", domain, path.clone()])?
@@ -94,11 +95,13 @@ priv fn xml_text(s: str) -> str {
     std.text.replace(std.text.replace(std.text.replace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
 }
 
-priv fn idle_plist(program: str, after: i64) -> str needs { std.sys.Env } {
+priv fn idle_plist(program: str, after: i64, tidies: bool) -> str needs { std.sys.Env } {
     let env: Vec<(str, str)> = [("PATH", std.sys.Env.var("PATH") ?? ""), ("KIT_STATE_DIR", state_dir())]
     for key in PASSED_ON { if std.sys.Env.var_non_empty(key) is .Some(v) { env.push((key.clone(), v.clone())) } }
     let vars = std.text.join(["<key>${e.0}</key><string>${xml_text(e.1)}</string>" for e in env], "")
-    let args = std.text.join(["<string>${xml_text(a)}</string>" for a in [program.clone(), "idle", "--apply", "--after", span_text(after)]], "")
+    let argv: Vec<str> = [program.clone(), "idle", "--apply", "--after", span_text(after)]
+    if tidies { argv.push("--tidy") }
+    let args = std.text.join(["<string>${xml_text(a)}</string>" for a in argv], "")
     let log = xml_text(idle_log())
     """
     <?xml version="1.0" encoding="UTF-8"?>

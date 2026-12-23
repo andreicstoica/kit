@@ -37,9 +37,10 @@ priv fn idle(l: kitcore.Layout, after: i64, apply: bool, json: bool)
     if !report.failures.is_empty() { fail kitcore.Problem { message: std.text.join(report.failures, "\n") } }
 }
 
-priv fn idle_enable(after: i64) needs { Machine, std.sys.Stdio } fails { kitcore.Problem, std.sys.IoError } {
-    kitcore.enable_idle(kitcore.own_program(), after)?
+priv fn idle_enable(after: i64, tidies: bool) needs { Machine, std.sys.Stdio } fails { kitcore.Problem, std.sys.IoError } {
+    kitcore.enable_idle(kitcore.own_program(), after, tidies)?
     say("idle auto-pause enabled after ${kitcore.span_text(after)}; checks every 5m; bkit idle shows blockers")?
+    if tidies { say("once a day it also removes what `bkit tidy` lists")? }
 }
 
 priv fn idle_disable() needs { Machine, std.sys.Stdio } fails { kitcore.Problem, std.sys.IoError } {

@@ -132,6 +132,11 @@ pub enum Command {
         @cli.Command(help: "Clean every record that can be, without asking")
         yes: bool,
     },
+    @cli.Command(help: "Remove logs that are a month old and databases that test runs left behind")
+    Tidy {
+        @cli.Command(help: "Remove them without asking")
+        yes: bool,
+    },
     @cli.Command(help: "Register an existing worktree and give it a port slot", alias: "register")
     Adopt {
         @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
@@ -257,6 +262,8 @@ pub enum Command {
         after: str,
         @cli.Command(help: "Remember what was seen, and stop the services of worktrees unused for that long")
         apply: bool,
+        @cli.Command(help: "With enable: also remove, once a day, what `bkit tidy` lists")
+        tidy: bool,
         @cli.Command(help: "Print the details as JSON")
         json: bool,
     },
@@ -421,13 +428,18 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
         }
         .Sync { no_tear, no_migrate } => sync(c, l, no_tear, no_migrate, d, p)?
         .Reconcile { yes } => reconcile(c, l, yes, p)?
-        .Idle { action, after, apply, json } => {
+        .Tidy { yes } => tidy_up(c, l, yes, p)?
+        .Idle { action, after, apply, tidy: tidies, json } => {
+            if tidies && !apply && !(action is .Some(.Enable)) { fail kitcore.Problem { message: "--tidy goes with `idle enable`; `bkit tidy` does it now" } }
             if action.is_some() && (apply || json) { fail kitcore.Problem { message: "enable and disable take no --apply or --json" } }
             let span = kitcore.parse_span(after)?
             match action {
-                .Some(.Enable) => idle_enable(span)?
+                .Some(.Enable) => idle_enable(span, tidies)?
                 .Some(.Disable) => idle_disable()?
-                .None => idle(l, span, apply, json)?
+                .None => {
+                    if tidies { tidy_daily(l)? }
+                    idle(l, span, apply, json)?
+                }
             }
         }
         .Names { new } => {

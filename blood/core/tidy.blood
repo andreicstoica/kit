@@ -1,0 +1,142 @@
+/// What piles up unnoticed: logs of worktrees that nobody ran for a month, and databases that test
+/// runs leave behind.
+namespace kitcore
+
+priv const LOGS_KEPT_NS: i64 = 2_592_000_000_000_000
+priv const DAY_NS: i64 = 86_400_000_000_000
+
+/// Every test database that has no visitor now and whose files did not change for a day. Only of a
+/// server on this machine, because PGHOST may lead to one that others work with.
+priv const OLD_TEST_DATABASES: str = "SELECT d.datname, d.oid, (SELECT system_identifier FROM pg_catalog.pg_control_system()), pg_catalog.pg_database_size(d.oid) FROM pg_catalog.pg_database d WHERE (pg_catalog.inet_client_addr() IS NULL OR pg_catalog.inet_client_addr() <<= '127.0.0.0/8' OR pg_catalog.inet_client_addr() = '::1') AND d.datname ~ '^liftoff_(test_db($$|_)|e2e($$|_)|.+_test_db$$)' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.datname = d.datname) AND (pg_catalog.pg_stat_file('base/' || d.oid)).modification < pg_catalog.now() - interval '24 hours' ORDER BY d.datname"
+
+@derive(Eq)
+pub struct TestDatabase { name: str, oid: u64, cluster: str, bytes: u64 }
+
+pub struct Leftovers {
+    /// Names of run folders.
+    logs: Vec<str>
+    databases: Vec<TestDatabase>
+    /// Why the databases could not be looked at.
+    problem: str = ""
+}
+
+pub fn Leftovers.is_empty(o: Leftovers) -> bool { o.logs.is_empty() && o.databases.is_empty() }
+
+pub fn Layout.leftovers(l: Layout, c: Config) -> Leftovers
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock }
+    fails { Problem }
+{
+    let base = run_dir("")
+    let now = std.sys.Clock.wall().ns
+    let logs = if exists(base) { [e.name.clone() for e in list_dir(base)? if e.kind == .Dir && is_old_run(e.name, now)] } else { [] }
+    logs.sort()
+    let found = try l.old_test_databases(c)
+    match found {
+        .Ok(databases) => Leftovers { logs, databases }
+        .Err(e) => Leftovers { logs, databases: [], problem: e.message.clone() }
+    }
+}
+
+/// Whether nothing in a run folder changed for a month and no service recorded there runs.
+priv fn is_old_run(name: str, now: i64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys } {
+    // Kit's own folders are not a worktree's.
+    if name.starts_with(".") || name == "idle-monitor" { return false }
+    for s in all_services() { if recorded_alive(name, s) { return false } }
+    let dir = run_dir(name)
+    try {
+        let newest = std.sys.Fs.stat(dir)?.modified.ns
+        for e in std.sys.Fs.list(dir)? { newest = std.num.max(newest, std.sys.Fs.stat(std.path.join(dir, e.name))?.modified.ns) }
+        now - newest > LOGS_KEPT_NS
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn Layout.old_test_databases(l: Layout, c: Config) -> Vec<TestDatabase> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let all: Vec<TestDatabase> = []
+    if !has_program("psql") { return all }
+    for d in read_test_databases(ask_postgres(OLD_TEST_DATABASES, ANSWER_NS)?)? {
+        // A worktree called x-test-db has a database that looks like a test's.
+        if l.other_claim(c, "", "", d.name)?.is_none() { all.push(d.clone()) }
+    }
+    all
+}
+
+priv fn read_test_databases(answer: str) -> Vec<TestDatabase> fails { Problem } {
+    let all: Vec<TestDatabase> = []
+    for line in lines_of(answer) {
+        let parts = line.split("\t")
+        if parts.len() != 4 || !is_test_database(parts[0]) || !is_number(parts[1]) || !is_number(parts[2]) || !is_number(parts[3]) { fail Problem { message: "Postgres gave no usable list of databases" } }
+        all.push(TestDatabase { name: parts[0].clone(), oid: (std.num.parse_i64(parts[1]) ?? 0).to_u64(), cluster: parts[2].clone(), bytes: (std.num.parse_i64(parts[3]) ?? 0).to_u64() })
+    }
+    all
+}
+
+priv fn is_test_database(db: str) -> bool {
+    if !db.starts_with("liftoff_") { return false }
+    let rest = db["liftoff_".len()..db.len()]
+    rest == "test_db" || rest.starts_with("test_db_") || rest == "e2e" || rest.starts_with("e2e_") || (rest.len() > "_test_db".len() && rest.ends_with("_test_db"))
+}
+
+/// Removes what `seen` lists and is still a leftover. Returns what went wrong.
+pub fn tidy(l: Layout, seen: Leftovers, hear: |str| -> ()) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let held = lock_workspace("tidy")?
+    let done = try tidy_locked(l, seen, hear)
+    unlock(move held)
+    done?
+}
+
+priv fn tidy_locked(l: Layout, seen: Leftovers, hear: |str| -> ()) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let failures: Vec<str> = []
+    for name in seen.logs {
+        if !is_old_run(name, std.sys.Clock.wall().ns) { continue }
+        let went = try remove_run_dir(name)
+        match went { .Ok(_) => hear("removed the logs of ${name}"), .Err(e) => failures.push(e.message.clone()) }
+    }
+    if seen.databases.is_empty() { return failures }
+    let log = wash_log()?
+    let still = l.old_test_databases(load_config()?)?
+    for d in seen.databases {
+        if ![s.oid for s in still if s.name == d.name && s.oid == d.oid && s.cluster == d.cluster].is_empty() {
+            match drop_exactly(d.name, d.cluster, d.oid, log, { _ => }) {
+                .Done => hear("dropped ${d.name}")
+                .Refused(why) | .Unknown(why) => failures.push("${d.name} was not dropped: ${why}")
+            }
+        }
+    }
+    failures
+}
+
+priv fn tidied_path() -> str needs { std.sys.Env } { std.path.join(run_dir("idle-monitor"), "tidied") }
+
+/// Whether the monitor should tidy now, which it does once a day. Counts as done from here on,
+/// so that a failure is not repeated every five minutes.
+pub fn tidy_is_due() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Problem } {
+    let path = tidied_path()
+    let last = try std.sys.Fs.stat(path)
+    if last is .Ok(st) && std.sys.Clock.wall().ns - st.modified.ns < DAY_NS { return false }
+    make_private_dirs(run_dir("idle-monitor"))?
+    write_private(path, "")?
+    true
+}
+
+/// Such as `1.2 GB`.
+pub fn size_text(bytes: u64) -> str {
+    if bytes >= 1_000_000_000 { "${tenths(bytes, 1_000_000_000)} GB" } else { "${bytes / 1_000_000} MB" }
+}
+
+test "only what a test run names counts as a test database" {
+    for db in ["liftoff_test_db", "liftoff_test_db_gw0", "liftoff_e2e", "liftoff_e2e_x", "liftoff_a_test_db"] { assert is_test_database(db) }
+    for db in ["", "liftoff", "liftoff_", "liftoff_eval", "liftoff_test_dbx", "liftoff_e2ex", "liftoff_login_fix", "other_test_db", "liftoff__test_db"[0..8]] { assert !is_test_database(db) }
+}
+
+test "a list of databases is read whole or not at all" {
+    assert read_test_databases("")?.is_empty()
+    let all = read_test_databases("liftoff_e2e\t42\t7000\t9000000\nliftoff_test_db\t43\t7000\t1")?
+    assert all.len() == 2 && all[0] == TestDatabase { name: "liftoff_e2e", oid: 42, cluster: "7000", bytes: 9000000 }
+    for bad in ["liftoff\t42\t7000\t1", "liftoff_e2e\t42\t7000", "liftoff_e2e\tx\t7000\t1", "liftoff_e2e\t42\t\t1"] { assert (try read_test_databases(bad)) is .Err(_) }
+}

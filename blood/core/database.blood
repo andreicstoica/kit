@@ -305,6 +305,17 @@ priv fn in_postgres(statements: Vec<str>) -> Vec<str> {
     argv
 }
 
+/// Drops the database `name`, if that is still the one with this ID on this server. One session
+/// checks and drops, so that a connection setting that changes in between cannot lead the drop to
+/// another server.
+priv fn drop_exactly(name: str, cluster: str, oid: u64, log: str, hear: |str| -> ()) -> Ended
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock }
+{
+    let db = sql_text(name)
+    let check = "BEGIN IF (SELECT system_identifier::text FROM pg_catalog.pg_control_system()) <> ${sql_text(cluster)} OR EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = ${db} AND oid <> ${oid}) OR EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE oid = ${oid} AND datname <> ${db}) THEN RAISE EXCEPTION 'Kit PostgreSQL ownership changed; refusing database cleanup'; END IF; END"
+    run_postgres(log, in_postgres(["DO ${sql_text(check)}", "DROP DATABASE IF EXISTS ${sql_name(name)}"]), Gauge.none(), { => false }, hear)
+}
+
 /// Drops `own`, if it is still exactly that database. Call it under the worktree's database lock.
 priv fn drop_database(l: Layout, name: str, path: str, own: OwnDatabase, log: str, hear: |str| -> ())
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock }
@@ -318,11 +329,7 @@ priv fn drop_database(l: Layout, name: str, path: str, own: OwnDatabase, log: st
     }
     if l.other_claim(c, name, path, own.name)? is .Some(who) { fail Problem { message: "database ${own.name} is also claimed by ${who}, so it was not dropped" } }
     if own.oid == 0 { return }
-    // One session checks and drops, so that a connection setting that changes in between cannot
-    // lead the drop to another server.
-    let db = sql_text(own.name)
-    let check = "BEGIN IF (SELECT system_identifier::text FROM pg_catalog.pg_control_system()) <> ${sql_text(own.cluster)} OR EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = ${db} AND oid <> ${own.oid}) OR EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE oid = ${own.oid} AND datname <> ${db}) THEN RAISE EXCEPTION 'Kit PostgreSQL ownership changed; refusing database cleanup'; END IF; END"
-    match run_postgres(log, in_postgres(["DO ${sql_text(check)}", "DROP DATABASE IF EXISTS ${sql_name(own.name)}"]), Gauge.none(), { => false }, hear) {
+    match drop_exactly(own.name, own.cluster, own.oid, log, hear) {
         .Done => {}
         .Refused(why) | .Unknown(why) => {
             let hint = if why.contains("being accessed by other users") { "\nClose what is still connected to it." } else { "" }
