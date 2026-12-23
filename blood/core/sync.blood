@@ -46,8 +46,10 @@ pub fn Layout.save_changes(l: Layout) -> str needs { std.sys.Env, std.sys.Proces
     (output_of(l.master, ["git", "stash", "create", "bkit sync"]) ?? "").trim().clone()
 }
 
+/// The uncommitted changes of tracked files, down to their content.
 pub fn Layout.changed_files(l: Layout) -> str needs { std.sys.Env, std.sys.Process } {
-    output_of(l.master, ["git", "status", "--porcelain", "--untracked-files=no"]) ?? ""
+    let names = output_of(l.master, ["git", "status", "--porcelain", "--untracked-files=no"]) ?? ""
+    "${names}\n${output_of(l.master, ["git", "diff", "--no-ext-diff", "--no-textconv", "--full-index", "HEAD"]) ?? ""}"
 }
 
 /// Moves the main branch to origin's commit when it is checked out in master, has no local changes

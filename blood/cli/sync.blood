@@ -1,7 +1,7 @@
 /// `bkit sync`: the daily refresh of master, its database and the list of worktrees.
 namespace bkit
 
-priv enum Migrated { NotAsked, OtherBranch(str), AtHead, Upgraded, Failed(str) }
+priv enum Migrated { NotAsked, NotSynced, OtherBranch(str), AtHead, Upgraded, Failed(str) }
 
 priv fn sync(c: kitcore.Config, l: kitcore.Layout, no_tear: bool, no_migrate: bool, d: Desk, p: Paint)
     needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
@@ -12,11 +12,12 @@ priv fn sync(c: kitcore.Config, l: kitcore.Layout, no_tear: bool, no_migrate: bo
     let problems: Vec<str> = []
     let old = if l.master_branch() == l.main_branch { l.master_head() } else { "" }
 
-    try { refresh(l, p)? } catch {
-        kitcore.Problem { message } => problems.push(message)
+    let synced = try { refresh(l, p)?; true } catch {
+        kitcore.Problem { message } => { problems.push(message); false }
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
     }
-    let end = if no_migrate { Migrated.NotAsked } else { migrate(c, l, old, p)? }
+    // Migrations of a master that is not what origin has must not reach the database.
+    let end = if no_migrate { Migrated.NotAsked } else if !synced { Migrated.NotSynced } else { migrate(c, l, old, p)? }
     if end is .Failed(why) { problems.push("master DB migration failed: ${why}") }
     if !no_tear {
         try { tidy(c, l, d, p)? } catch {
@@ -63,8 +64,11 @@ priv fn refresh(l: kitcore.Layout, p: Paint)
     if !saved.is_empty() && l.changed_files() != changes { say(p.ink(.Warn, "! uncommitted changes in ${l.master} are different now; `git stash apply ${saved}` there has the ones from before"))? }
     if went is .Err(e) {
         say(p.ink(.Warn, "! gt sync failed; updating only ${l.main_branch}"))?
-        catch_up(l, p)?
-        fail kitcore.Problem { message: e.message.clone() }
+        let too = try { catch_up(l, p)?; "" } catch {
+            kitcore.Problem { message } => "\n${message}"
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        }
+        fail kitcore.Problem { message: "${e.message}${too}" }
     }
 }
 
@@ -72,12 +76,12 @@ priv fn catch_up(l: kitcore.Layout, p: Paint)
     needs { Machine, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
-    if !kitcore.fetch_main(l)? { return say(p.ink(.Warn, "! origin/${l.main_branch} could not be fetched"))? }
+    if !kitcore.fetch_main(l)? { fail kitcore.Problem { message: "origin/${l.main_branch} could not be fetched; check the connection and run `bkit sync` again" } }
     let moved = try l.fast_forward()
     match moved {
         .Ok(true) => say(p.ink(.Dim, "  fast-forwarded ${l.main_branch} to origin/${l.main_branch}"))?
         .Ok(false) => {}
-        .Err(e) => say(p.ink(.Warn, "! ${l.main_branch} could not be fast-forwarded: ${e.message}"))?
+        .Err(e) => fail kitcore.Problem { message: "${l.main_branch} could not be fast-forwarded: ${e.message}" }
     }
 }
 
@@ -105,6 +109,7 @@ priv fn migrated_text(m: Migrated, l: kitcore.Layout, p: Paint) -> str {
     let rest = "\n${p.ink(.Dim, "  feature DBs were not migrated.")}"
     match m {
         .NotAsked => p.ink(.Dim, "⊘ master DB migration skipped (--no-migrate).")
+        .NotSynced => p.ink(.Dim, "⊘ master DB migration skipped (${l.main_branch} was not synced).")
         .OtherBranch(on) => p.ink(.Dim, "⊘ master DB migration skipped (master on ${on}, want ${l.main_branch}).")
         .AtHead => "${p.ink(.Ok, "✓ master DB (liftoff) already at head.")}${rest}"
         .Upgraded => "${p.ink(.Ok, "✓ master DB (liftoff) upgraded to head.")}${rest}"
@@ -118,16 +123,39 @@ priv fn tidy(c: kitcore.Config, l: kitcore.Layout, d: Desk, p: Paint)
     needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
+    let problem = try { offer_wash(c, l, d, p)?; "" } catch {
+        kitcore.Problem { message } => message
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+    }
+    try { offer_reconcile(l, p)? } catch {
+        kitcore.Problem { message } => { problem = if problem.is_empty() { message } else { "${problem}\n${message}" } }
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+    }
+    if !problem.is_empty() { fail kitcore.Problem { message: problem } }
+}
+
+priv fn offer_wash(c: kitcore.Config, l: kitcore.Layout, d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
     let finds = kitcore.find_finished(c, l, std.sys.cwd()?)?
-    if finds.found.is_empty() {
-        print(printed(warning_lines(finds.warnings), p))?
-        if finds.warnings.is_empty() { say(p.ink(.Ok, "✓ no merged worktrees to wash."))? }
-    } else if interactive() { run_sweep(d, .Some(finds), p)? } else {
-        print(printed(warning_lines(finds.warnings), p))?
-        say(p.bold(.Accent, "found ${finds.found.len()} merged/closed worktree(s)"))?
-        for f in finds.found { say("  ${f.name}  ${p.ink(.Dim, "(${f.why})")}")? }
+    if interactive() && !finds.found.is_empty() { return run_sweep(d, .Some(finds), p)? }
+    print(printed(warning_lines(finds.warnings), p))?
+    let ready = [f.clone() for f in finds.found if f.scan.is_some()]
+    let stuck = [f.clone() for f in finds.found if f.scan.is_none()]
+    if finds.found.is_empty() && finds.warnings.is_empty() { say(p.ink(.Ok, "✓ no merged worktrees to wash."))? }
+    if !ready.is_empty() {
+        say(p.bold(.Accent, "found ${ready.len()} merged/closed worktree(s)"))?
+        for f in ready { say("  ${f.name}  ${p.ink(.Dim, "(${f.why})")}")? }
         say("  run `bkit wash --merged` to wash them")?
     }
+    print(printed(stuck_lines(stuck), p))?
+}
+
+priv fn offer_reconcile(l: kitcore.Layout, p: Paint)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
     let now = kitcore.load_config()?
     let orphans = kitcore.find_orphans(now, l)?
     if orphans.is_empty() { return }

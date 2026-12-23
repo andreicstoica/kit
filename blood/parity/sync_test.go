@@ -26,6 +26,7 @@ echo "$PWD $*" >> "$HOME/alembic.log"
 env > "$HOME/alembic.env"
 case "$1" in
 current) test -e "$HOME/noisy" && echo "INFO about (head)" >&2; cat "$HOME/revision" ;;
+heads) cat "$HOME/heads" 2>/dev/null || cat "$HOME/revision" ;;
 upgrade) test -e "$HOME/broken" && { echo "relation exists" >&2; exit 1; }; echo "Running upgrade fake -> head" ;;
 esac
 `, 0o755)
@@ -115,14 +116,15 @@ func TestSyncMigratesMaster(t *testing.T) {
 func TestSyncNamesOnlyMastersDatabase(t *testing.T) {
 	t.Parallel()
 	f := synced(t, pull)
-	f.env = append(f.env, "SQLALCHEMY_DATABASE_NAME=liftoff_x", "SQLALCHEMY_DATABASE_URL=postgres://prod", "SQLALCHEMY_DATABASE_URI=postgres://prod", "DATABASE_URL=postgres://prod", "environment=production")
+	f.env = append(f.env, "SQLALCHEMY_DATABASE_NAME=liftoff_x", "SQLALCHEMY_DATABASE_URL=postgres://prod", "SQLALCHEMY_DATABASE_URI=postgres://prod", "DATABASE_URL=postgres://prod", "environment=production",
+		"database_url=postgres://prod", "sqlalchemy_database_url=postgres://prod", "SQLALCHEMY_DATABASE_HOST=prod", "sqlalchemy_database_name=liftoff_x")
 	// A log line on stderr says nothing about the revision. Go Kit takes it for one.
 	f.write(t, "home/noisy", "", 0o644)
 	mustContain(t, f.ok(t, f.bkit, "sync", "--no-tear"), "Running upgrade fake -> head")
 	env := f.read(t, "home/alembic.env")
 	mustContain(t, env, "SQLALCHEMY_DATABASE_NAME=liftoff\n")
 	mustContain(t, env, "environment=dev\n")
-	if strings.Contains(env, "prod") || strings.Contains(env, "liftoff_x") {
+	if strings.Contains(env, "prod") || strings.Contains(env, "liftoff_x") || strings.Contains(env, "PG") {
 		t.Errorf("another database got through:\n%s", env)
 	}
 	if got := f.read(t, "home/alembic.log"); got != f.dir+"/"+master+"/backend current\n"+f.dir+"/"+master+"/backend upgrade head\n" {
@@ -145,6 +147,105 @@ func TestSyncCatchesUpWhenGraphiteFails(t *testing.T) {
 			t.Errorf("%s: exit %d\n%s%s", filepath.Base(bin), r.code, r.out, r.err)
 		}
 		mustContain(t, normalize(r.out), "fast-forwarded master to origin/master")
+		if bkit && f.exists("home/alembic.log") {
+			t.Error("migrated although gt sync failed")
+		}
+		// Now nothing moves, and nothing says so.
+		if r := f.run(t, bin, "root", "sync", "--no-tear"); r.code != 1 || strings.Contains(r.out, "fast-forwarded") {
+			t.Errorf("%s: exit %d\n%s%s", filepath.Base(bin), r.code, r.out, r.err)
+		}
+	}
+}
+
+// The backend reads these files too, so an address in one wins over the name that bkit passes.
+func TestSyncMigratesOnlyTheDatabaseOnThisMachine(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ file, line, key string }{
+		{"backend/.env", "DATABASE_URL=postgresql://me:hunter2@prod/other", "DATABASE_URL"},
+		{".env", "DATABASE_URL=postgresql://me:hunter2@prod/liftoff", "DATABASE_URL"},
+		{"backend/.env", "sqlalchemy_database_url='postgresql://me:hunter2@localhost/other'", "SQLALCHEMY_DATABASE_URL"},
+		{".env", "SQLALCHEMY_DATABASE_URI=hunter2", "SQLALCHEMY_DATABASE_URI"},
+		{"backend/.env", "SQLALCHEMY_DATABASE_HOST=hunter2.example", "SQLALCHEMY_DATABASE_HOST"},
+		{"backend/.env", "SQLALCHEMY_DATABASE_HOST=localhost\nDATABASE_URL=postgresql://me:hunter2@localhost:5432/liftoff", ""},
+	} {
+		f := synced(t, pull)
+		f.write(t, master+"/"+c.file, c.line+"\n", 0o600)
+		r := f.run(t, f.bkit, "root", "sync", "--no-tear")
+		if strings.Contains(r.out+r.err, "hunter2") {
+			t.Errorf("%s: printed a secret:\n%s%s", c.line, r.out, r.err)
+		}
+		if c.key == "" {
+			if r.code != 0 || !f.exists("home/alembic.log") {
+				t.Errorf("%s: exit %d\n%s%s", c.line, r.code, r.out, r.err)
+			}
+		} else if r.code != 1 || !strings.Contains(r.err, "refusing alembic: "+c.key+" in master's "+c.file) || f.exists("home/alembic.log") {
+			t.Errorf("%s: exit %d\n%s%s", c.line, r.code, r.out, r.err)
+		}
+	}
+}
+
+// The migrations can have several heads, and the database must be at each of them.
+func TestSyncMigratesUntilEveryHead(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, current, heads string
+		done                 bool
+	}{
+		{"empty", "", "aaa111 (head)\n", false},
+		{"one behind", "aaa111 (head)\nbbb222\n", "aaa111 (head)\nccc333 (head)\n", false},
+		{"one never seen", "aaa111 (head)\n", "aaa111 (head)\nccc333 (head)\n", false},
+		{"both", "ccc333 (head)\naaa111 (head)\n", "aaa111 (head)\nccc333 (head)\n", true},
+	} {
+		f := synced(t, pull)
+		f.write(t, "home/revision", c.current, 0o644)
+		f.write(t, "home/heads", c.heads, 0o644)
+		out := f.ok(t, f.bkit, "sync", "--no-tear")
+		if strings.Contains(out, "already at head") != c.done || strings.Contains(f.read(t, "home/alembic.log"), "upgrade head") == c.done {
+			t.Errorf("%s:\n%s", c.name, out)
+		}
+	}
+}
+
+// Go Kit: TestNewMigrations and TestNewMigrationsSkipsNonFastForward.
+func TestSyncListsNewMigrations(t *testing.T) {
+	t.Parallel()
+	const dir = "backend/api/migrations/versions/"
+	list := regexp.MustCompile(`(?m)^\s*(\S+\.py)$`)
+	names := func(out string) string {
+		var all []string
+		for _, m := range list.FindAllStringSubmatch(out, -1) {
+			all = append(all, m[1])
+		}
+		return strings.Join(all, " ")
+	}
+	var f fixture
+	fresh := func(script string) {
+		f = synced(t, script)
+		f.arrive(t, dir+"old.py")
+		f.git(t, filepath.Join(f.dir, master), "pull", "-q", "--ff-only", "origin", "master")
+	}
+	fresh(pull)
+	for _, file := range []string{dir + "new.py", dir + "__init__.py", dir + "notes.txt", "backend/api/other.py", "elsewhere/moved.py"} {
+		f.arrive(t, file)
+	}
+	queue := filepath.Join(f.dir, "arrivals")
+	f.commit(t, queue, dir+"old.py", "edited")
+	f.git(t, queue, "push", "-q", "origin", "HEAD:master")
+	if out := f.ok(t, f.bkit, "sync", "--no-tear"); names(out) != "new.py" {
+		t.Errorf("got %q in\n%q", names(out), out)
+	}
+
+	fresh(pull)
+	f.arrive(t, dir+"new.py")
+	f.arrive(t, "elsewhere/moved.py")
+	f.env = append(f.env, "KIT_ALEMBIC_VERSIONS_DIR=elsewhere")
+	if got := names(f.ok(t, f.bkit, "sync", "--no-tear")); got != "moved.py" {
+		t.Errorf("another folder: got %q", got)
+	}
+
+	fresh("git reset -q --hard master~1 && mkdir -p " + dir + " && touch " + dir + "other.py && git add backend && git commit -qm other")
+	if out := f.ok(t, f.bkit, "sync", "--no-tear"); names(out) != "" || !strings.Contains(out, "master DB behind head") {
+		t.Errorf("listed files after a step that was not forward:\n%s", out)
 	}
 }
 
@@ -171,12 +272,15 @@ func TestSyncKeepsCommitsOnMaster(t *testing.T) {
 			if c.fails != "" {
 				f.failGit(t, c.fails)
 			}
-			r := f.run(t, f.bkit, "root", "sync", "--no-tear", "--no-migrate")
+			r := f.run(t, f.bkit, "root", "sync", "--no-tear")
 			if r.code != 1 || !strings.Contains(r.err, "gt sync was not run: ") || !strings.Contains(r.err, c.want) {
 				t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
 			}
 			if f.head(t, "master") != before || !f.exists(master+"/mine.txt") || f.exists("home/gt.log") {
 				t.Error("the local commit was put at risk")
+			}
+			if f.exists("home/alembic.log") {
+				t.Error("migrated a master that was not synced")
 			}
 			if c.fails != "" && !f.exists("home/git-failed") {
 				t.Error("git never failed")
@@ -241,6 +345,21 @@ func TestSyncSaysHowToUndoWhatGraphiteDoes(t *testing.T) {
 	}
 }
 
+// The same file is still modified afterwards, but not in the same way.
+func TestSyncSeesThatAnUncommittedChangeWasReplaced(t *testing.T) {
+	t.Parallel()
+	const file = master + "/backend/requirements.txt"
+	for script, lost := range map[string]bool{"echo other > backend/requirements.txt": true, pull: false} {
+		f := synced(t, script)
+		f.arrive(t, "theirs.txt")
+		f.write(t, file, "unsaved\n", 0o644)
+		out := f.ok(t, f.bkit, "sync", "--no-tear", "--no-migrate")
+		if strings.Contains(out, "git stash apply ") != lost {
+			t.Errorf("%s:\n%s", script, out)
+		}
+	}
+}
+
 // commitOn makes a commit that no branch has, and returns it.
 func (f fixture) commitOn(t *testing.T, file string) string {
 	t.Helper()
@@ -266,11 +385,7 @@ func TestSyncLeavesGraphiteOutWhereItIsNotSetUp(t *testing.T) {
 }
 
 // With the real gt, which has no account here: a stack, a conflict and dirty checkouts all stay.
-// It runs only when asked for, because it starts a program that can reach Graphite.
 func TestSyncWithRealGraphiteLosesNothing(t *testing.T) {
-	if os.Getenv("KIT_TEST_REAL_GT_SYNC") == "" {
-		t.Skip("set KIT_TEST_REAL_GT_SYNC=1 to run the real gt sync")
-	}
 	t.Parallel()
 	f := synced(t, "")
 	// gt waits a minute for a proxy that does not answer.
@@ -326,4 +441,41 @@ func TestSyncOffersWhatHasLanded(t *testing.T) {
 	if out := f.ok(t, f.bkit, "sync", "--no-migrate", "--no-tear"); strings.Contains(out, "merged/closed") {
 		t.Error("--no-tear still looked")
 	}
+}
+
+// A worktree that bkit cannot wash is no reason to run `wash --merged`.
+func TestSyncDoesNotCountWhatCannotBeWashed(t *testing.T) {
+	t.Parallel()
+	f := synced(t, pull)
+	dir := filepath.Join(f.dir, master)
+	f.git(t, dir, "checkout", "-qb", "side")
+	f.git(t, dir, "worktree", "add", "-q", filepath.Join(f.dir, "root", wt+"holds"), "master")
+	out := f.ok(t, f.bkit, "sync", "--no-migrate")
+	mustContain(t, out, wt+"holds has master checked out, which kit never deletes")
+	if strings.Contains(out, "merged/closed") || strings.Contains(out, "--merged") {
+		t.Errorf("offered to wash it:\n%s", out)
+	}
+}
+
+// What is left of other worktrees is still offered for cleaning when a wash fails.
+func TestSyncGoesOnAfterAFailedWash(t *testing.T) {
+	name := wt + "landed"
+	f := synced(t, pull)
+	dir := f.feature(t, name)
+	f.push(t, dir, name)
+	f.pr(t, name, "MERGED", "7")
+	f.land(t, name)
+	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees."+wt+"lost]\nslot = 72\n", 0o600)
+	f.failGit(t, "worktree remove")
+	s := f.open(t, "sync", "--no-migrate")
+	s.wait(name)
+	s.press("\r")
+	s.wait("Branches on GitHub stay.")
+	s.press("\r")
+	s.wait("not completely washed")
+	s.press("\r")
+	s.wait(wt + "lost")
+	s.press("\x1b")
+	s.end(1)
+	mustContain(t, s.text(), "wash --merged did not finish")
 }
