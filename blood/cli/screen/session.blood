@@ -212,6 +212,8 @@ priv fn run_screen(mut h: Home, name: str, remote: bool, d: Desk, p: Paint)
                     layout: if h.wizard.done() && t.kind == .Rex { "simple" } else { h.layout.clone() }
                 }
                 open_in(h.name, t, how, d)?
+                // The new session is in front now, so the tab that `design` ran in has no more use.
+                if h.wizard.done() && t.kind == .Rex { kitcore.close_own_rex_tab() }
             }
         }
         _ => {}

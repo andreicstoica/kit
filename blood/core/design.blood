@@ -259,7 +259,7 @@ priv fn last_line(path: str, at: u64) -> str needs { std.sys.Fs } {
     last
 }
 
-priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+pub fn read_file(path: str) -> str needs { std.sys.Fs } fails { Problem } {
     let into = std.bytes.Bytes.new()
     try { std.sys.Fs.read_into_os(std.path.OsPath.from_str(path), mut into)? } catch {
         std.sys.IoError { kind, path: _ } => fail Problem { message: "read ${path}: ${std.sys.IoKind.message(kind)}" }

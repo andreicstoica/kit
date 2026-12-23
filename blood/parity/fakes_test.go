@@ -8,15 +8,52 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
 type fakeWindow struct {
-	ID     string `json:"window_id"`
-	Label  string `json:"label"`
-	Active bool   `json:"active"`
+	ID     string      `json:"window_id"`
+	Label  string      `json:"label"`
+	Active bool        `json:"active"`
+	Blocks []fakeBlock `json:"blocks,omitempty"`
+}
+
+type fakeBlock struct {
+	ID string `json:"block_id"`
+}
+
+func (s *fakeSession) window(id string) *fakeWindow {
+	for i := range s.Windows {
+		if s.Windows[i].ID == id {
+			return &s.Windows[i]
+		}
+	}
+	return nil
+}
+
+func (r *fakeRexState) session(id string) *fakeSession {
+	for i := range r.Sessions {
+		if r.Sessions[i].ID == id {
+			return &r.Sessions[i]
+		}
+	}
+	return nil
+}
+
+// Go Kit writes the label into the script, and bkit passes it as an argument.
+var goLabel = regexp.MustCompile(`window_id="([^"]*)",label="([^"]*)"`)
+
+// once makes the first step that asks for it fail, when the knob name is set.
+func once(name string) error {
+	if !knob(name) {
+		return nil
+	}
+	_ = os.Remove(home(name))
+	return fmt.Errorf("injected failure")
 }
 
 type fakeSession struct {
@@ -122,6 +159,16 @@ func fakeRex(args []string) error {
 		kind = "simple"
 	case strings.Contains(script, "session.create"):
 		kind = "create"
+	case strings.Contains(script, "a.argv"):
+		kind = "agent"
+	case strings.Contains(script, "close_window"):
+		kind = "own tab"
+	case strings.Contains(script, "new_split"):
+		kind = "split"
+	case strings.Contains(script, "a.marker"):
+		kind = "import tab"
+	case strings.Contains(script, "set_window_label"):
+		kind = "label"
 	case strings.Contains(script, "session.new_window"):
 		kind = "ensure"
 	default:
@@ -132,6 +179,12 @@ func fakeRex(args []string) error {
 		CWD     string `json:"cwd"`
 		Command string `json:"command"`
 		Session string `json:"session_id"`
+		Label   string `json:"label"`
+		Marker  string `json:"marker"`
+		Window  string `json:"window_id"`
+		Block   string `json:"block_id"`
+		Anchor  string `json:"anchor"`
+		Argv    []string
 		Tabs    []struct{ Label, Command string }
 	}
 	if raw := flag(args, "--args"); raw != "" {
@@ -191,6 +244,71 @@ func fakeRex(args []string) error {
 		}
 		store("rex.json", state)
 		print(true)
+	case kind == "agent":
+		words, _ := json.Marshal(in.Argv)
+		note(fmt.Sprintf("rex agent %s %q in %s: %s", in.Session, in.Label, in.CWD, words))
+		if knob("rex-fail-agent") {
+			return fmt.Errorf("injected failure for %s", words)
+		}
+		if knob("rex-agent-no-id") {
+			print(map[string]any{})
+			return nil
+		}
+		s := state.session(in.Session)
+		id := fmt.Sprintf("window:%s:agent%d", in.Session, len(s.Windows))
+		s.Windows = append(s.Windows, fakeWindow{ID: id, Label: in.Label})
+		store("rex.json", state)
+		print(map[string]string{"window_id": id})
+	case kind == "own tab":
+		note("rex own tab " + in.Session + " " + in.Block)
+		if knob("rex-fail-own-tab") {
+			return fmt.Errorf("injected failure")
+		}
+		print(true)
+	case args[0] == "new":
+		note("rex " + strings.Join(args, " "))
+		s := fakeSession{ID: "session:" + args[1], Label: args[1]}
+		s.Windows = []fakeWindow{{ID: "window:" + args[1], Label: "shell", Active: true, Blocks: []fakeBlock{{"block:" + args[1]}}}}
+		state.Sessions = append(state.Sessions, s)
+		store("rex.json", state)
+		print(map[string]string{"session_id": s.ID})
+	case kind == "import tab":
+		note("rex import tab " + in.Marker + " in " + in.CWD)
+		if err := once("rex-fail-tab"); err != nil {
+			return err
+		}
+		s := state.session(flag(args, "-s"))
+		id := fmt.Sprintf("%s:%d", s.ID, len(s.Windows))
+		s.Windows = append(s.Windows, fakeWindow{ID: "window:" + id, Label: in.Marker, Blocks: []fakeBlock{{"block:" + id}}})
+		store("rex.json", state)
+		print(map[string]any{"window_id": "window:" + id, "block_ids": []string{"block:" + id}})
+	case kind == "split":
+		note("rex split " + in.Anchor + " in " + in.CWD)
+		if err := once("rex-fail-split"); err != nil {
+			return err
+		}
+		s := state.session(flag(args, "-s"))
+		for i := range s.Windows {
+			if w := &s.Windows[i]; slices.Contains(w.Blocks, fakeBlock{in.Anchor}) {
+				id := fmt.Sprintf("%s+%d", in.Anchor, len(w.Blocks))
+				w.Blocks = append(w.Blocks, fakeBlock{id})
+				store("rex.json", state)
+				if err := once("rex-lose-split"); err != nil {
+					return err
+				}
+				print(map[string]string{"block_id": id})
+				return nil
+			}
+		}
+		return fmt.Errorf("no block %s", in.Anchor)
+	case kind == "label":
+		if m := goLabel.FindStringSubmatch(script); m != nil {
+			in.Window, in.Label = m[1], m[2]
+		}
+		note(fmt.Sprintf("rex label %s %q", in.Window, in.Label))
+		state.session(flag(args, "-s")).window(in.Window).Label = in.Label
+		store("rex.json", state)
+		print(true)
 	case args[0] == "kill":
 		note("rex kill " + args[1])
 		if knob("rex-keep") {
@@ -212,6 +330,9 @@ func fakeRex(args []string) error {
 		print(map[string]any{"clients": []any{map[string]any{"client_id": "client:app", "info": map[string]string{"kind": "app"}}}})
 	case args[0] == "-C":
 		note("rex " + strings.Join(args, " "))
+		if knob("rex-fail-select") {
+			return fmt.Errorf("injected select failure")
+		}
 	default:
 		return fmt.Errorf("fake rex: unexpected %v", args)
 	}
@@ -237,6 +358,9 @@ type fakePane struct {
 	Tab   string `json:"tab_id"`
 	Space string `json:"workspace_id"`
 	CWD   string `json:"cwd"`
+
+	Agent  string `json:"agent,omitempty"`
+	Status string `json:"agent_status,omitempty"`
 }
 
 type fakeHerd struct {

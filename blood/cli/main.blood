@@ -219,6 +219,28 @@ pub enum Command {
         @cli.Command(help: "Show only parked worktrees")
         parked: bool,
     },
+    @cli.Command(help: "Go on with a saved fx session inside a worktree")
+    Enter {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Exact ID of the fx session; exit its old fx first")
+        session: str,
+        @cli.Command(help: "Only print the shell command")
+        print: bool,
+    },
+    @cli.Command(help: "Print or install the skill for coding agents, or launch an agent")
+    Agent { what: AgentCommand },
+    @cli.Command(help: "Pick a worktree and go back to its Rex or Herdr session")
+    Remote {
+        @cli.Command(positional: true, help: "Worktree name; leave it out to choose")
+        name: Option<str>,
+        @cli.Command(help: "rex or herdr; defaults to the config")
+        backend: Option<str>,
+    },
+    @cli.Command(help: "Act on the worktree of a Rex session, for Rex's command palette")
+    Rex { what: RexCommand },
+    @cli.Command(help: "Move terminal workspaces from Herdr to Rex")
+    Migrate { what: MigrateCommand },
     @cli.Command(help: "List worktree names, one per line", hidden: true)
     Names,
     @cli.Command(help: "Show the animations", hidden: true)
@@ -324,6 +346,11 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
         }
         // Handled in `run`, because it must work when the config cannot be read.
         .Doctor { .. } => {}
+        .Enter { name, session, print } => enter(c, l, name, session, print)?
+        .Agent { what } => agent(what, l)?
+        .Remote { name, backend } => remote(name, backend ?? "", d)?
+        .Rex { what } => rex(what, c, l)?
+        .Migrate { what: .Rex { apply, dry_run, workspace } } => migrate_rex(apply, dry_run, workspace ?? "")?
         .Completion { shell } => print(completion_script(match shell { .Zsh => "zsh", .Bash => "bash", .Fish => "fish" }))?
         .Open { name, layout, editor, herdr, rex } => open(name, OpenWith { command: "open", layout: (layout ?? "").clone() }, editor, rex, herdr, false, d, p)?
         .Swap { name, editor, workspace, detailed } => open(name, OpenWith { command: "swap", detailed, connect: .Ghostty }, editor, false, false, workspace, d, p)?
@@ -398,6 +425,8 @@ priv fn run(cmd: Command) -> u8
         let dark = rex_is_dark()
         let p = Paint { on: auto.is_enabled(1), dark: dark ?? true }
         if cmd is .Doctor { self_test } { return if diagnose(self_test, p)? { 1 } else { 0 } }
+        // An agent reads the skill to learn about Kit, perhaps before there is any setup.
+        if cmd is .Agent { what } && skill(what)? { return 0 }
         dispatch(cmd, p, dark)?
         0
     } catch {

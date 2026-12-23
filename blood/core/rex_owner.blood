@@ -1,0 +1,84 @@
+/// Which worktree a Rex session belongs to, and the tab that Kit itself runs in.
+namespace kitcore
+
+/// Does nothing when the block shares its tab, or when the tab is its session's last.
+priv const CLOSE_TAB_LUA: str = """
+    local a = rex.args
+    local _, attach_err = rex.session.attach{session_id=a.session_id}
+    if attach_err then error(attach_err, 0) end
+    local view, view_err = rex.session.view{session_id=a.session_id}
+    if view_err then error(view_err, 0) end
+    local blocks, blocks_err = rex.session.list_blocks{session_id=a.session_id}
+    if blocks_err then error(blocks_err, 0) end
+    local window_id
+    for _, block in ipairs(blocks.blocks or {}) do
+      if block.block_id == a.block_id then window_id = block.window_id end
+    end
+    if not window_id or #(view.windows or {}) < 2 then return false end
+    for _, block in ipairs(blocks.blocks or {}) do
+      if block.window_id == window_id and block.block_id ~= a.block_id then return false end
+    end
+    local _, close_err = rex.session.close_window{session_id=a.session_id, window_id=window_id}
+    if close_err then error(close_err, 0) end
+    return true
+    """
+
+/// The worktree that owns `session`: by its record, else by the checkout that an import noted.
+/// Neither a label nor a folder that a pane is in proves anything.
+pub fn rex_owner(session: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    if session.is_empty() { fail Problem { message: "select a Kit workspace in Rex first" } }
+    let c = load_config()?
+    if c.settings.rex_master_session == session { return "master" }
+    let owners = [w.name.clone() for w in c.worktrees if w.rex_session == session]
+    if owners.len() > 1 { fail Problem { message: "Rex session ${session} is recorded for ${std.text.join(owners, " and ")}; remove the wrong rex_session_id from the config first" } }
+    if owners.is_empty() {
+        let m = load_import_map()?
+        let places: Vec<str> = []
+        for x in m.workspaces {
+            let at = entry(m.checkouts, x.0)
+            if x.1 == session && !at.is_empty() && !places.contains(real_path(at)) { places.push(real_path(at)) }
+        }
+        if places.len() == 1 {
+            let l = Layout.resolve(c.settings)
+            if real_path(l.master) == places[0] { return "master" }
+            owners = [w.name.clone() for w in c.worktrees if real_path(if w.path.is_empty() { std.path.join(l.root, w.name) } else { w.path }) == places[0]]
+        }
+    }
+    if owners.len() == 1 { return owners[0].clone() }
+    fail Problem { message: "Rex session ${session} is not mapped to one Kit workspace; use Rex's sidebar or Cmd+K to select one" }
+}
+
+/// Closes the Rex tab that this process runs in, if nothing else is in it. That ends the process,
+/// so it must be the last thing done. Outside Rex it does nothing.
+pub fn close_own_rex_tab() needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(session) = std.sys.Env.var_non_empty("REX_SESSION") else { return }
+    let .Some(block) = std.sys.Env.var_non_empty("REX_BLOCK") else { return }
+    let args = "{\"session_id\":${toml_text(session)},\"block_id\":${toml_text(block)}}"
+    try { let _ = run_rex(["do", "-s", session.clone(), "-e", CLOSE_TAB_LUA, "--args", args.clone()], false)? } catch { Problem { .. } => {} }
+}
+
+/// What the last action from Rex's palette printed.
+pub fn rex_log(name: str) -> str needs { std.sys.Env } { std.path.join(run_dir(name), "rex-operation.log") }
+
+/// Starts it anew and returns its path.
+pub fn start_rex_log(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    make_dirs(run_dir(name))?
+    write_private(rex_log(name), "")?
+    rex_log(name)
+}
+
+pub fn append_line(path: str, line: str) needs { std.sys.Fs } fails { Problem } {
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, 384)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str("${line}\n").view_of())?
+    } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "write ${path}: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+/// A macOS notification. One that does not appear is no reason to fail.
+pub fn notify(text: str) needs { std.sys.Env, std.sys.Process } {
+    let script = "on run argv\ndisplay notification (item 1 of argv) with title \"Kit\"\nend run"
+    try { let _ = bounded(["osascript", "-e", script, text.clone()], [], 5000, "osascript")? } catch { Problem { .. } => {} }
+}
