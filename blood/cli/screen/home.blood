@@ -17,7 +17,7 @@ pub struct Home {
     picker: Picker
     /// The chosen menu item.
     item: str
-    /// The chosen worktree, for `log`, `links` and `restart`.
+    /// The chosen worktree.
     name: str = ""
     problem: str = ""
     places: Vec<kitcore.Place>
@@ -158,7 +158,7 @@ pub fn Home.key(mut h: Home, k: Key) -> Reply {
             .Chose(i) => {
                 if h.page == .Place { return h.settle(h.places[i].name.clone()) }
                 h.item = items()[i].0.clone()
-                if h.item == "slots" || h.item == "doctor" { return .Quit }
+                if h.item == "doctor" { return .Quit }
                 // The menu stays up until the worktrees are known.
                 if h.item == "lineup" { return .Do(h.call_roll()) }
                 h.page = .Waiting

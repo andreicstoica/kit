@@ -203,7 +203,6 @@ priv fn run_screen(mut h: Home, name: str, remote: bool, d: Desk, p: Paint)
         return
     }
     match h.item {
-        "slots" => print(slots_text(d.config, ink))?
         "doctor" => { if diagnose(false, ink)? { fail kitcore.Problem { message: "some checks failed; follow the fix lines above" } } }
         "links" => { if !h.name.is_empty() { print(links(d.config, h.name, ink))? } }
         "restart" => { if !h.name.is_empty() { restart(d.config, d.layout, h.name, "", false, ink)? } }

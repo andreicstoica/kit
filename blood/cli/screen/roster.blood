@@ -10,7 +10,6 @@ pub struct Roster {
     on: str = ""
     /// Counts the asks, so that answers to an older one are dropped.
     round: u64 = 0
-    problem: str = ""
 }
 
 pub enum Move { Stay, Redraw, Quit, Look(Ask), Open(str) }
@@ -93,7 +92,6 @@ pub fn Roster.hear(mut r: Roster, news: News) -> Reply {
             b.learn(fact)
             r.board = .Some(b)
         }
-        .Trouble(why) => { r.problem = why.clone() }
         _ => return .Nothing
     }
     .Redraw
