@@ -84,15 +84,7 @@ pub fn idle_sweep(l: Layout, after: i64, apply: bool) -> IdleReport
 {
     check_after(after)?
     let held = lock_workspace("idle-sweep")?
-    let done = try sweep_locked(l, after, apply)
-    unlock(move held)
-    done?
-}
-
-priv fn sweep_locked(l: Layout, after: i64, apply: bool) -> IdleReport
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc }
-    fails { Problem }
-{
+    defer unlock(move held)
     if apply { rotate_idle_log()? }
     let path = idle_state_path()
     let watched = if exists(path) { parse_watched(read_file(path)?, path)? } else { [] }
@@ -147,15 +139,7 @@ priv fn stop_unused(name: str, r: Recorded)
     fails { Problem }
 {
     let held = lock_workspace("start:${name}:${r.service.id()}")?
-    let done = try stop_unused_locked(name, r)
-    unlock(move held)
-    done?
-}
-
-priv fn stop_unused_locked(name: str, r: Recorded)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock }
-    fails { Problem }
-{
+    defer unlock(move held)
     let what = r.service.id()
     if read_pid(name, r.service) != .Some(r.pid) { fail Problem { message: "${what} changed since idle observation" } }
     let table = Procs.read()?

@@ -379,12 +379,7 @@ priv fn prove_config_writable()
     fails { Problem }
 {
     let held = lock_config()?
-    let done = try write_beside_config()
-    unlock(move held)
-    done?
-}
-
-priv fn write_beside_config() needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    defer unlock(move held)
     let _ = load_config()?
     let path = std.path.join(state_dir(), ".selftest")
     try {

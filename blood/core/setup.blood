@@ -46,12 +46,7 @@ pub fn configured() -> bool needs { std.sys.Env, std.sys.Fs } { exists(config_pa
 /// Writes down what setup used, filling in only settings that are not there.
 pub fn save_setup(l: Layout) needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { Problem } {
     let held = lock_config()?
-    let done = try save_setup_locked(l)
-    unlock(move held)
-    done?
-}
-
-priv fn save_setup_locked(l: Layout) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    defer unlock(move held)
     let c = load_config()?
     let s = c.settings
     let mine = std.sys.Env.var_non_empty("KIT_EDITOR") ?? ""

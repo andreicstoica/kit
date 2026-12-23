@@ -6,15 +6,7 @@ pub fn park(l: Layout, name: str)
     fails { Problem }
 {
     let held = lock_workspace("park:${name}")?
-    let got = try park_locked(l, name)
-    unlock(move held)
-    got?
-}
-
-priv fn park_locked(l: Layout, name: str)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
-    fails { Problem }
-{
+    defer unlock(move held)
     check_parkable(l, load_config()?, name)?
     // No ports: Kit only stops what it started, and someone else on a port is no reason to stay.
     let run = PauseRun.start(name, all_services(), Ports { slot: 0, app: 0, admin: 0, api: 0, admin_be: 0, mcp: 0 })?
@@ -41,9 +33,8 @@ pub fn resume_parked(l: Layout, name: str)
     fails { Problem }
 {
     let held = lock_workspace("park:${name}")?
-    let got = try set_parked(l, name, false)
-    unlock(move held)
-    got?
+    defer unlock(move held)
+    set_parked(l, name, false)?
 }
 
 priv fn check_parkable(l: Layout, c: Config, name: str) needs { std.sys.Fs } fails { Problem } {
@@ -59,12 +50,7 @@ priv fn set_parked(l: Layout, name: str, parked: bool)
     fails { Problem }
 {
     let held = lock_config()?
-    let got = try set_parked_locked(l, name, parked)
-    unlock(move held)
-    got?
-}
-
-priv fn set_parked_locked(l: Layout, name: str, parked: bool) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    defer unlock(move held)
     let c = load_config()?
     check_parkable(l, c, name)?
     if (c.find(name) ?? Worktree { name: name.clone() }).parked == parked { return }

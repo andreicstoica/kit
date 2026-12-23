@@ -205,15 +205,7 @@ pub fn apply_import(asked: str)
     fails { Problem }
 {
     let held = lock_workspace("rex:import")?
-    let done = try apply_import_locked(asked)
-    unlock(move held)
-    done?
-}
-
-priv fn apply_import_locked(asked: str)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
-    fails { Problem }
-{
+    defer unlock(move held)
     if !rex_available() { fail Problem { message: "cannot apply: Rex is unavailable" } }
     let h = only_space(read_herd()?, asked)?
     if h.spaces.is_empty() { fail Problem { message: "there are no Herdr workspaces to import" } }

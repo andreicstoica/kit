@@ -61,15 +61,7 @@ pub fn renumber(moves: Vec<SlotMove>)
     fails { Problem }
 {
     let held = lock_config()?
-    let done = try renumber_locked(moves)
-    unlock(move held)
-    done?
-}
-
-priv fn renumber_locked(moves: Vec<SlotMove>)
-    needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net, std.os.Libc }
-    fails { Problem }
-{
+    defer unlock(move held)
     let now = plan_for(load_config()?)?
     let same = now.len() == moves.len() && moves.all({ m => now.any({ n => n.name == m.name && n.from == m.from && n.to == m.to }) })
     if !same { fail Problem { message: "the worktrees or their ports changed while you were looking; run `bkit slots renumber` again" } }

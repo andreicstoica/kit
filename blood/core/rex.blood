@@ -208,9 +208,8 @@ pub fn open_rex(name: str, path: str, layout: str) -> str
     fails { Problem }
 {
     let held = lock_workspace("rex:${name}")?
-    let got = try open_rex_locked(name, path, layout)
-    unlock(move held)
-    got?
+    defer unlock(move held)
+    open_rex_locked(name, path, layout)?
 }
 
 priv fn rex_keys(name: str) -> (str, str) {
@@ -376,12 +375,7 @@ priv fn close_imported(name: str, path: str, keep: str) needs { std.sys.Env, std
 /// own, so it and its record stay, and only its other panes close.
 pub fn close_rex(name: str, path: str, keep: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
     let held = lock_workspace("rex:${name}")?
-    let done = try close_rex_locked(name, path, keep)
-    unlock(move held)
-    done?
-}
-
-priv fn close_rex_locked(name: str, path: str, keep: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
+    defer unlock(move held)
     let app = rex_without_program()
     if !app.is_empty() {
         if load_terminal_config()?.rex_id(name).is_empty() { return }

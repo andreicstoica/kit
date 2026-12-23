@@ -168,9 +168,8 @@ priv fn edit_config(owner: str, changes: Vec<Change>) -> bool
     fails { Problem }
 {
     let held = lock_config()?
-    let done = try edit_config_locked(owner, changes)
-    unlock(move held)
-    done?
+    defer unlock(move held)
+    edit_config_locked(owner, changes)?
 }
 
 priv fn edit_config_locked(owner: str, changes: Vec<Change>) -> bool needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {

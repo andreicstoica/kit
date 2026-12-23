@@ -161,18 +161,7 @@ pub fn touch_last_used(name: str)
     fails { Problem }
 {
     let held = lock_config()?
-    let done = try touch_locked(name)
-    unlock(move held)
-    done?
-}
-
-/// The TOML path of a worktree's record.
-priv fn worktree_key(name: str) -> str { if toml.is_valid_bare_key(name) { "worktrees.${name}" } else { "worktrees.${toml_text(name)}" } }
-
-priv fn touch_locked(name: str)
-    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock }
-    fails { Problem }
-{
+    defer unlock(move held)
     if load_config()?.find(name) is .None { return }
     let path = config_path()
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
@@ -186,6 +175,9 @@ priv fn touch_locked(name: str)
         e => fail Problem { message: "edit ${path}: ${std.text.show(e)}" },
     }
 }
+
+/// The TOML path of a worktree's record.
+priv fn worktree_key(name: str) -> str { if toml.is_valid_bare_key(name) { "worktrees.${name}" } else { "worktrees.${toml_text(name)}" } }
 
 test "parse reads what Go Kit writes" {
     let c = Config.parse("schema = 2\n\n[settings]\n  root = \"/w\"\n\n[worktrees]\n  [worktrees.alpha]\n    slot = 1\n    created = 2026-01-02T03:04:05Z\n    parked = true\n    future_key = 9\n  [worktrees.\"b.c\"]\n    slot = 0\n")?

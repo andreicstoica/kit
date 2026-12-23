@@ -204,12 +204,7 @@ priv fn change_ownership(was: Worktree, facts: Vec<(str, str)>, gone: Vec<str>)
     fails { Problem }
 {
     let held = lock_config()?
-    let done = try change_locked(was, facts, gone)
-    unlock(move held)
-    done?
-}
-
-priv fn change_locked(was: Worktree, facts: Vec<(str, str)>, gone: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    defer unlock(move held)
     let now = load_config()?.find(was.name)
     let same = if now is .Some(w) {
         w.database_uncertain == was.database_uncertain && w.intent_name == was.intent_name && w.intent_cluster == was.intent_cluster && w.database_name == was.database_name
@@ -340,15 +335,7 @@ pub fn provision(l: Layout, name: str, what: Database, allow_dump: bool, halt: |
     validate(name)?
     if database_name(name).len() > 63 { fail Problem { message: "${name} is too long for a database of its own (max 55 characters)" } }
     let held = lock_database(name)?
-    let done = try provision_locked(l, name, what, allow_dump, halt, hear)
-    held.release()
-    done?
-}
-
-priv fn provision_locked(l: Layout, name: str, what: Database, allow_dump: bool, halt: || -> bool, hear: |str| -> ())
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc }
-    fails { Problem }
-{
+    defer held.release()
     let c = load_config()?
     let w = recorded(name)?
     let db = database_name(name)

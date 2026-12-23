@@ -124,21 +124,13 @@ pub fn design(c: Config, l: Layout, p: DesignPlan, stop: std.sync.WaitFlag, tell
 {
     // Kit holds this lock whenever it creates, provisions or removes the worktree.
     let held = lock_database(p.name)?
-    let got = try design_locked(l, p, stop, tell)
-    held.release()
-    got?
-}
-
-priv fn design_locked(l: Layout, p: DesignPlan, stop: std.sync.WaitFlag, tell: |move DesignNews| -> ()) -> u64
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
-    fails { Problem }
-{
+    defer held.release()
     // Another Kit may have changed the config while this one waited for the lock.
-    let c = load_config()?
-    check_design(c, l, p)?
+    let current = load_config()?
+    check_design(current, l, p)?
     if p.database.is_created() && identity_of(database_name(p.name), 0)?.oid != 0 { fail Problem { message: "database ${database_name(p.name)} already exists; choose another name" } }
     make_private_dirs(run_dir(p.name))?
-    let d = Design { layout: l.clone(), settings: c.settings.clone(), plan: p.clone(), path: l.new_path(p.name), log: std.path.join(run_dir(p.name), "design.log") }
+    let d = Design { layout: l.clone(), settings: current.settings.clone(), plan: p.clone(), path: l.new_path(p.name), log: std.path.join(run_dir(p.name), "design.log") }
     write_private(d.log, "")?
     let slot: u64 = 0
     for s in p.steps() {
@@ -351,9 +343,8 @@ priv fn record(name: str, facts: Vec<(str, str)>)
     fails { Problem }
 {
     let held = lock_config()?
-    let done = try record_locked(name, facts)
-    unlock(move held)
-    done?
+    defer unlock(move held)
+    record_locked(name, facts)?
 }
 
 priv fn record_locked(name: str, facts: Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
@@ -376,15 +367,7 @@ priv fn allocate_slot(name: str) -> u64
     fails { Problem }
 {
     let held = lock_config()?
-    let got = try allocate_locked(name)
-    unlock(move held)
-    got?
-}
-
-priv fn allocate_locked(name: str) -> u64
-    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc }
-    fails { Problem }
-{
+    defer unlock(move held)
     let slot = free_slot(load_config()?)?
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
     record_locked(name, [("slot", "${slot}"), ("created", now.clone()), ("last_used", now)])?

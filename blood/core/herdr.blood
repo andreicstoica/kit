@@ -195,15 +195,7 @@ pub fn open_herdr(name: str, path: str, layout: str) -> str
     if name != "master" && !load_terminal_config()?.has_record(name) { fail Problem { message: "${name} is not registered with Kit; run `bkit adopt ${name}` first" } }
     ensure_herdr()?
     let held = lock_workspace("herdr:${name}")?
-    let got = try open_herdr_locked(name, path, layout, tabs)
-    unlock(move held)
-    got?
-}
-
-priv fn open_herdr_locked(name: str, path: str, layout: str, tabs: Vec<str>) -> str
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
-    fails { Problem }
-{
+    defer unlock(move held)
     let c = load_terminal_config()?
     let herd = read_herd()?
     let label = shell_tab_label(name)
@@ -307,12 +299,7 @@ priv fn build_tabs(name: str, path: str, id: str, tabs: Vec<str>, herd: Herd)
 /// Master has no record, so its workspace needs the same proof as one without an ID.
 pub fn close_herdr(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
     let held = lock_workspace("herdr:${name}")?
-    let done = try close_herdr_locked(name, path)
-    unlock(move held)
-    done?
-}
-
-priv fn close_herdr_locked(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
+    defer unlock(move held)
     let c = load_terminal_config()?
     let recorded = c.has_herdr(name)
     if !recorded && name != "master" { return }
