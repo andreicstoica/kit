@@ -373,6 +373,9 @@ echo "$1" >> "`+f.dir+`/curl.log"
 // current is the version of the bkit under test.
 func current(t *testing.T) string {
 	t.Helper()
+	if os.Getenv("BKIT") == "" {
+		t.Skip("set BKIT to a built bkit binary")
+	}
 	out, err := exec.Command(os.Getenv("BKIT"), "--version").Output()
 	if err != nil {
 		t.Fatal(err)
