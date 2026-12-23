@@ -102,6 +102,11 @@ func (f fixture) record(t *testing.T, name string) string {
 	return steps(strings.Join(lines, "\n"))
 }
 
+var slotLine = regexp.MustCompile(`(?m)^slot = \d+`)
+
+// anySlot hides the slot. Tests that run side by side see each other's ports as taken.
+func anySlot(record string) string { return slotLine.ReplaceAllString(record, "slot = N") }
+
 func TestDesignLeavesWhatGoLeaves(t *testing.T) {
 	for _, flags := range [][]string{{"--db", "none", "--backend-deps"}, {"--db", "shared"}} {
 		// One at a time: two that probe the same ports at once would skip a slot.
@@ -121,9 +126,8 @@ func TestDesignLeavesWhatGoLeaves(t *testing.T) {
 				if err := json.Unmarshal([]byte(r.out), &got); err != nil {
 					t.Fatalf("%v in %q", err, r.out)
 				}
-				// Only Go Kit offers these.
+				// Only Go Kit offers this.
 				delete(got, "checkout_backend")
-				delete(got, "allow_pg_dump")
 				text, _ := json.Marshal(got)
 				said[i] = strings.ReplaceAll(string(text), f.dir, "DIR")
 			}
@@ -174,7 +178,7 @@ func TestDesignFailureStaysUntilWash(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f.write(t, "bin/psql", "#!/bin/sh\nexit 0\n", 0o755)
+	f.postgres(t)
 	// The proxies keep its update check off the network.
 	k := f
 	k.bkit = f.kit

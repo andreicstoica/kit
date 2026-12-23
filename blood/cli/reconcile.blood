@@ -21,13 +21,14 @@ priv fn reconcile(c: kitcore.Config, l: kitcore.Layout, yes: bool, p: Paint)
         for o in ours {
             let pending = if o.pending { " ${p.ink(.Warn, "(wash pending)")}" } else { "" }
             say("  ${o.name}${pending}  ${p.ink(.Dim, "[${std.text.join(o.resources, ", ")}]")}")?
+            if o.database is .Some(d) { print(printed([indented(database_line(d))], p))? }
         }
     }
     for o in all {
-        if !o.kept.is_empty() { say("  ${o.name} is left alone: ${o.kept}; use `kit reconcile`")? }
+        if !o.kept.is_empty() { say("  ${o.name} is left alone: ${o.kept}")? }
     }
     // A database that could not be ruled out is a failure, not a choice.
-    let unsure = [o.name.clone() for o in all if o.kept.starts_with("Postgres cannot")]
+    let unsure = [o.name.clone() for o in all if o.kept.starts_with("cannot tell which database")]
     if !ours.is_empty() && !yes {
         if !interactive() { fail kitcore.Problem { message: "nothing was changed; add --yes to clean these records" } }
         if !yes_to("Clean these orphaned records? Their branches are kept.")? { return }

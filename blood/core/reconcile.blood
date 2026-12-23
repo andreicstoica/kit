@@ -1,5 +1,5 @@
 /// Records whose worktree is gone. Cleaning one never deletes its branch, because the folder may
-/// have been removed by hand while its commits are still wanted, and never drops a database.
+/// have been removed by hand while its commits are still wanted.
 namespace kitcore
 
 pub struct Orphan {
@@ -9,7 +9,9 @@ pub struct Orphan {
     resources: Vec<str>
     /// Git's entry for the missing folder, when it still has one.
     git_path: str = ""
-    /// Why `bkit` leaves it to Go Kit. Empty when it can be cleaned.
+    /// The database of its own that is dropped.
+    database: Option<OwnDatabase> = .None
+    /// Why it is left alone. Empty when it can be cleaned.
     kept: str = ""
 }
 
@@ -48,10 +50,20 @@ pub fn find_orphans(c: Config, l: Layout) -> Vec<Orphan>
             if matches(k, w) && (o.git_path.is_empty() || k.name() == w.name) { o.git_path = k.path.clone() }
         }
         if !o.git_path.is_empty() { o.resources.push("Git record") }
+        let path = if w.path.is_empty() { l.new_path(w.name) } else { w.path.clone() }
+        let fate = try l.database_fate(c, w, path)
+        match fate {
+            .Ok(f) => if f.drops is .Some(d) {
+                o.database = .Some(d.clone())
+                o.resources.push("db")
+                // There is no settings file left to look at, and no screen to ask on.
+                if !d.proven { o.kept = "only its name says that database ${d.name} is its own; use `bkit wash ${w.name}` to decide" }
+            }
+            .Err(e) => o.kept = e.message.clone()
+        }
         if (w.cleanup_removes_tabs ?? true) && !l.tab_files(c, w.name).is_empty() { o.resources.push("gtab") }
         if exists(run_dir(w.name)) { o.resources.push("run state") }
         if has_session(w, if w.path.is_empty() { l.new_path(w.name) } else { w.path.clone() })? { o.resources.push("terminal session") }
-        o.kept = kept_for(w)
         out.push(o)
     }
     out.sort_by { a, b => a.name.cmp(b.name) }
@@ -60,20 +72,6 @@ pub fn find_orphans(c: Config, l: Layout) -> Vec<Orphan>
 
 priv fn matches(k: Checkout, w: Worktree) -> bool needs { std.sys.Fs } {
     k.name() == w.name || (!w.branch.is_empty() && k.branch == w.branch) || (!w.path.is_empty() && real_path(k.path) == real_path(w.path))
-}
-
-/// Why this record has to stay for Go Kit: it may be all that remembers a database, which
-/// `bkit` cannot remove.
-priv fn kept_for(w: Worktree) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
-    if w.database_uncertain { return "it has a database" }
-    // Someone already decided that its database stays.
-    if (w.cleanup_drops_database ?? true) == false { return "" }
-    if w.database_proven || !w.database_name.is_empty() { return "it has a database" }
-    let query = "SELECT datname FROM pg_database WHERE datname = '${std.text.replace(database_name(w.name), "'", "''")}'"
-    match output_of("/", ["psql", "-d", "postgres", "-Atc", query]) {
-        .Some(found) => if found.trim().is_empty() { "" } else { "it has a database" }
-        .None => if w.database_deferred { "" } else { "Postgres cannot say whether it has a database" }
-    }
 }
 
 /// Cleans what is left of `name`, after looking again under its lock.
@@ -95,7 +93,7 @@ priv fn reconcile_locked(l: Layout, name: str, hear: |str| -> ())
     let found: Option<Orphan> = .None
     for o in find_orphans(c, l)? { if o.name == name { found = .Some(o.clone()) } }
     let .Some(o) = found else { fail Problem { message: "${name} has a worktree again, or its record is already gone" } }
-    if !o.kept.is_empty() { fail Problem { message: "${o.kept}; use `kit reconcile`" } }
+    if !o.kept.is_empty() { fail Problem { message: o.kept.clone() } }
     let w = c.find(name) ?? Worktree { name: name.clone() }
     // First, because a session that cannot be closed must keep its record.
     if o.resources.contains("terminal session") { close_workspaces(name, if w.path.is_empty() { l.new_path(name) } else { w.path.clone() })? }
@@ -105,5 +103,6 @@ priv fn reconcile_locked(l: Layout, name: str, hear: |str| -> ())
     stop_everything(name, w.slot, hear)?
     remove_run_dir(name)?
     if o.resources.contains("gtab") { for f in l.tab_files(c, name) { remove_file(f)? } }
+    if o.database is .Some(d) { drop_database(l, name, if w.path.is_empty() { l.new_path(name) } else { w.path.clone() }, d, wash_log()?, hear)? }
     forget_worktree(name)?
 }

@@ -83,7 +83,7 @@ func newFixture(t *testing.T) fixture {
 		}
 	}
 	// Anything that reaches outside the fixture hits a stub that fails loudly.
-	for _, name := range []string{"brew", "codesign", "createdb", "dropdb", "gh", "gt", "herdr", "launchctl", "open", "osascript", "pg_dump", "psql", "rex", "yarn"} {
+	for _, name := range []string{"brew", "codesign", "createdb", "dropdb", "gh", "gt", "herdr", "launchctl", "open", "osascript", "pg_dump", "pg_dumpall", "pg_restore", "psql", "rex", "yarn"} {
 		f.write(t, "bin/"+name, "#!/bin/sh\necho \"parity: blocked "+name+"\" >&2\nexit 97\n", 0o755)
 	}
 	f.write(t, "state/config.toml", config, 0o600)
@@ -93,6 +93,7 @@ func newFixture(t *testing.T) fixture {
 		"KIT_STATE_DIR=" + filepath.Join(dir, "state"),
 		"KIT_RUN_DIR=" + filepath.Join(dir, "run"),
 		"KIT_ROOT=" + filepath.Join(dir, "root"),
+		"PGHOST=" + filepath.Join(dir, "no-postgres"), "PGPORT=1",
 		"TERM=xterm-256color",
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
@@ -114,6 +115,9 @@ func (f fixture) run(t *testing.T, bin, cwd string, args ...string) result {
 		if !strings.Contains(strings.Join(f.env, "\n"), key+f.dir) {
 			t.Fatalf("refusing to run without an isolated %s", key)
 		}
+	}
+	if why := f.exposed(); why != "" {
+		t.Fatal("refusing to run near a real Postgres: " + why)
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = filepath.Join(f.dir, cwd)

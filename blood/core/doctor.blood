@@ -163,7 +163,7 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
             ok("kit-config", dir)
         }
         .Graphite => check_graphite(k.layout)
-        .Cleanups => check_cleanups(k.config, k.layout)
+        .Cleanups => check_cleanups(k.config)
     }
 }
 
@@ -255,33 +255,23 @@ priv fn check_graphite(l: Layout) -> Finding needs { std.sys.Env, std.sys.Fs, st
 }
 
 /// A `wash` that was started and not finished, with the command that finishes each.
-priv fn check_cleanups(c: Config, l: Layout) -> Finding needs { std.sys.Process, std.sys.Fs } {
+priv fn check_cleanups(c: Config) -> Finding {
     let left = [w.clone() for w in c.worktrees if w.cleanup_pending]
     left.sort_by { a, b => a.name.cmp(b.name) }
     if left.is_empty() { return skip("cleanups") }
     let fix: Vec<str> = []
     for w in left {
-        let command = finishing(w, l.wash_path(w.name, w.path) is .Some(p) && exists(p))
-        if !fix.contains(command) { fix.push(command) }
+        fix.push("bkit wash ${w.name}")
     }
     warn("cleanups", "unfinished: ${std.text.join([w.name.clone() for w in left], ", ")}", std.text.join(fix, "\n"))
 }
 
-/// The command that finishes the cleanup of `w`. `here` means that its folder still exists, which
-/// `reconcile` leaves alone.
-priv fn finishing(w: Worktree, here: bool) -> str {
-    // Only Go Kit drops databases.
-    let database = (w.cleanup_drops_database ?? false) || w.database_uncertain || w.database_proven || !w.database_name.is_empty()
-    if database { return if here { "kit wash ${w.name}" } else { "kit reconcile" } }
-    // Without its folder, `wash` goes on only when an earlier run has settled what the database is.
-    if here || w.database_deferred || w.cleanup_drops_database.is_some() { "bkit wash ${w.name}" } else { "bkit reconcile" }
-}
-
 test "each unfinished cleanup names the command that finishes it" {
-    let c = Config.parse("[worktrees.a]\ncleanup_pending = true\n[worktrees.b]\ncleanup_pending = true\n[worktrees.b.cleanup]\ndrop_db = true\n[worktrees.c]\ncleanup_pending = true\ndatabase_name = \"liftoff_c\"\n[worktrees.d]\ncleanup_pending = true\n[worktrees.d.cleanup]\ndrop_db = false\n")?
-    let w = c.worktrees
-    assert [finishing(x, true) for x in w] == ["bkit wash a", "kit wash b", "kit wash c", "bkit wash d"]
-    assert [finishing(x, false) for x in w] == ["bkit reconcile", "kit reconcile", "kit reconcile", "bkit wash d"]
+    let c = Config.parse("[worktrees.a]\ncleanup_pending = true\n[worktrees.b]\ncleanup_pending = true\n[worktrees.b.cleanup]\ndrop_db = true\n[worktrees.c]\ncleanup_pending = true\ndatabase_name = \"liftoff_c\"\n[worktrees.d]\nslot = 1\n")?
+    let f = check_cleanups(c)
+    assert f.health == .Warn && f.detail == "unfinished: a, b, c"
+    assert f.fix == "bkit wash a\nbkit wash b\nbkit wash c"
+    assert check_cleanups(Config.parse("")?).health == .Skip
 }
 
 /// What `--self-test` tries on top of the checks: whether Kit can reach the repository, its own

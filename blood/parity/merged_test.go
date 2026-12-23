@@ -119,11 +119,13 @@ func finished(t *testing.T) fixture {
 	f.pr(t, wt+"open", "OPEN", "5")
 	f.git(t, master, "worktree", "lock", filepath.Join(f.dir, "root", wt+"locked"))
 
-	// It has a database, so bkit cannot wash it.
+	// Only a name says that it has a database, so nothing ticks it.
+	f.postgres(t)
+	f.database(t, "liftoff_zz_parity_x", 7)
 	f.push(t, f.feature(t, wt+"owns"), wt+"owns")
 	f.land(t, wt+"owns")
 	f.pr(t, wt+"owns", "MERGED", "6")
-	f.set(t, wt+"owns", `database_name = "liftoff_x"`)
+	f.set(t, wt+"owns", `database_name = "liftoff_zz_parity_x"`)
 
 	// Never pushed, and pushed before any commit: nothing of theirs ever landed.
 	f.shared(t, wt+"fresh")
@@ -137,7 +139,7 @@ func TestMergedListsWhatGoListsAndTicksNoMore(t *testing.T) {
 	f := finished(t)
 	master := filepath.Join(f.dir, "root/liftoff-app-master")
 
-	// Two that bkit must list and cannot wash: one with a database, one with master checked out.
+	// One that bkit must list and cannot wash.
 	owns := wt + "owns"
 	f.git(t, master, "checkout", "-q", "-b", "elsewhere")
 	f.git(t, master, "worktree", "add", "-q", filepath.Join(f.dir, "root", wt+"trunk"), "master")
@@ -169,7 +171,8 @@ func TestMergedListsWhatGoListsAndTicksNoMore(t *testing.T) {
 	check("ScanMergedWorktrees_PreservesBranchWithOpenPR", absent("open"))
 	check("ScanMergedWorktrees_SkipsUnpushed", absent("wip", "fresh", "empty", "leftover"))
 	check("MergedCandidateBlockersOwnSafetyRule", len(safe) == 2)
-	check("CannotBeWashed", has("is locked") && has("has a database of its own") && has("has master checked out"))
+	check("CannotBeWashed", has("is locked") && has("has master checked out"))
+	check("MarksUnprovenDatabase", doubted[owns] && has("only its name says"))
 	check("OneCallToGh", f.read(t, "gh-calls") == "api graphql\n")
 
 	// Go Kit does not fetch and does not look for landed content without a pull request, so it may
@@ -345,7 +348,7 @@ func TestMergedStack(t *testing.T) {
 	f.github(t)
 	f.graphite(t)
 	// The worktrees added by hand have no settings, so only Postgres can rule out a database.
-	f.write(t, "bin/psql", "#!/bin/sh\nexit 0\n", 0o755)
+	f.postgres(t)
 	master := filepath.Join(f.dir, "root/liftoff-app-master")
 	low, mid, high, loose := wt+"a", wt+"b", wt+"c", wt+"d"
 	f.feature(t, low)

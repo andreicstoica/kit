@@ -17,6 +17,9 @@ pub struct Wizard {
     taken: Vec<str>
     choices: Vec<Choose>
     on: Vec<bool>
+    database: kitcore.Database = .Shared
+    /// Whether a database can be created now.
+    postgres: bool = false
     /// 0 is the name, and the choices follow.
     at: u64 = 0
     /// Whether enter was refused, which is when an empty name becomes a mistake.
@@ -56,13 +59,13 @@ priv fn Wizard.mistake(w: Wizard) -> str {
     let wrong = try { kitcore.validate(n)?; "" } catch { kitcore.Problem { message } => message }
     if !wrong.is_empty() { return wrong }
     if w.taken.contains(n) { return "${n} is already a worktree, folder or branch" }
-    if w.picked(.Database) && kitcore.database_name(n).len() > 63 { return "too long for a database of its own (max 55 characters)" }
+    if w.database != .Shared && kitcore.database_name(n).len() > 63 { return "too long for a database of its own (max 55 characters)" }
     ""
 }
 
 priv fn Wizard.plan(w: Wizard) -> kitcore.DesignPlan {
     kitcore.DesignPlan {
-        name: w.wanted(), database: if w.picked(.Database) { .Later } else { .Shared }
+        name: w.wanted(), database: w.database, allow_dump: w.database == .Copy
         backend_deps: w.picked(.Backend), share_frontend: w.picked(.Frontend), graphite: w.picked(.Graphite)
     }
 }
@@ -86,6 +89,15 @@ pub fn Wizard.key(mut w: Wizard, k: Key) -> Reply {
             if k.code == terminal.KEY_UP || (w.at > 0 && k.is_up()) { if w.at > 0 { w.at = w.at - 1 } }
             else if k.code == terminal.KEY_DOWN || k.code == terminal.KEY_TAB || (w.at > 0 && k.is_down()) { w.at = if w.at < w.choices.len() { w.at + 1 } else if k.code == terminal.KEY_TAB { 0 } else { w.at } }
             else if w.at == 0 { if !edit(mut w.name, k) { return .Nothing } }
+            else if k.code == ' ' && w.choices[w.at - 1] == .Database {
+                w.database = match w.database {
+                    .Shared => if w.postgres { .Copy } else { .Later }
+                    .Copy => .Empty
+                    .Empty => .Later
+                    .Later => .Shared
+                }
+                w.on[w.at - 1] = w.database != .Shared
+            }
             else if k.code == ' ' { w.on[w.at - 1] = !w.on[w.at - 1] }
             else { return .Nothing }
             .Redraw
@@ -95,7 +107,8 @@ pub fn Wizard.key(mut w: Wizard, k: Key) -> Reply {
 
 pub fn Wizard.hear(mut w: Wizard, news: News) -> Reply {
     match news {
-        .Names { taken, graphite } => {
+        .Names { taken, graphite, postgres } => {
+            w.postgres = postgres
             w.taken = [t.clone() for t in taken]
             if graphite { w.choices = [.Frontend, .Backend, .Graphite, .Database]; w.on = [true, true, true, false] }
         }
@@ -114,12 +127,17 @@ pub fn Wizard.hear(mut w: Wizard, news: News) -> Reply {
     .Redraw
 }
 
-priv fn Choose.label(c: Choose) -> (str, str) {
+priv fn Choose.label(c: Choose, d: kitcore.Database) -> (str, str) {
     match c {
         .Frontend => ("share master's frontend packages", "saves about 2 GB and a slow install")
         .Backend => ("install backend dependencies", "into the shared Python environment")
         .Graphite => ("add the branch to Graphite", "")
-        .Database => ("give it a database of its own", "you create it later with `kit db`")
+        .Database => match d {
+            .Shared => ("give it a database of its own", "otherwise it uses master's")
+            .Copy => ("give it a copy of master's database", "takes minutes, and as much disk space again")
+            .Empty => ("give it an empty database", "without tables, until you run the migrations")
+            .Later => ("give it a database later", "you create it with `bkit db`")
+        }
     }
 }
 
@@ -134,9 +152,9 @@ priv fn Wizard.ask_lines(w: Wizard, width: u64) -> Vec<Vec<Bit>> {
     out.push([if !wrong.is_empty() { inked("        ${wrong}", .Err) } else if n.is_empty() { inked("        used for the folder and the branch", .Dim) } else { inked("        ${w.path()} · branch ${n}", .Dim) }])
     out.push([])
     for i in 0..w.choices.len() {
-        let l = w.choices[i].label()
+        let l = w.choices[i].label(w.database)
         let here = w.at == i + 1
-        out.push([strong(if here { "> " } else { "  " }, .Accent), inked(if w.on[i] { "[x] " } else { "[ ] " }, if w.on[i] { .Ok } else { .Text }), Bit { text: fit(l.0, 34), ink: .Text, bold: here }, inked(l.1, .Dim)])
+        out.push([strong(if here { "> " } else { "  " }, .Accent), inked(if w.on[i] { "[x] " } else { "[ ] " }, if w.on[i] { .Ok } else { .Text }), Bit { text: fit(l.0, 37), ink: .Text, bold: here }, inked(l.1, .Dim)])
     }
     out.push([])
     for f in footer([hint("enter", "create"), hint("↑/↓", "move"), hint("space", "change"), hint("esc", "cancel")], width) { out.push(f.clone()) }
@@ -166,7 +184,8 @@ pub fn Wizard.summary(w: Wizard) -> Vec<Vec<Bit>> {
         let out: Vec<Vec<Bit>> = [[strong("✓ ${n} is ready", .Ok), inked("  slot ${w.slot}", .Dim)]]
         out.push([inked("  ${w.path()}", .Text)])
         out.push([inked("  app ${p.app} · admin ${p.admin} · api ${p.api} · admin api ${p.admin_be}", .Dim)])
-        if w.picked(.Database) { out.push([inked("  before starting the backend, run `kit db ${n} --mode empty` or `--mode copy`", .Warn)]) }
+        if w.database == .Later { out.push([inked("  before starting the backend, run `bkit db ${n} --mode empty` or `--mode copy`", .Warn)]) }
+        if w.database == .Empty { out.push([inked("  before starting the backend, run its migrations: the database has no tables yet", .Warn)]) }
         for d in w.doing { if d.step == .Frontend && !d.line.is_empty() { out.push([inked("  ${d.line}", .Warn)]) } }
         out.push([inked("  start it with `bkit play ${n}` · open it with `bkit open ${n}`", .Dim)])
         return out
@@ -249,7 +268,7 @@ priv fn cut(l: Vec<Bit>, room: u64) -> Vec<Bit> {
 
 priv fn typed(name: str) -> Wizard {
     let w = Wizard.new("/w")
-    let _ = w.hear(News.Names { taken: ["master", "otter"], graphite: true })
+    let _ = w.hear(News.Names { taken: ["master", "otter"], graphite: true, postgres: true })
     let _ = w.key(Key { pasted: name.clone() })
     w
 }
@@ -274,6 +293,19 @@ test "enter creates with the ticked choices" {
     assert text_of_lines(w.lines(1, 80, 30)).contains("✓  get the latest main code  1.2s")
     let _ = w.hear(News.Made(4))
     assert w.done() && text_of_lines(w.lines(1, 80, 30)).contains("app 3040")
+}
+
+test "the database goes round from master's to one of its own" {
+    let w = typed("fix")
+    for _ in 0..4 { let _ = w.key(Key { code: terminal.KEY_DOWN }) }
+    let seen: Vec<kitcore.Database> = [w.plan().database]
+    for _ in 0..4 { let _ = w.key(Key { code: ' ' }); seen.push(w.plan().database) }
+    assert seen == [.Shared, .Copy, .Empty, .Later, .Shared]
+    let bare = Wizard.new("/w")
+    for _ in 0..3 { let _ = bare.key(Key { code: terminal.KEY_DOWN }) }
+    let _ = bare.key(Key { code: ' ' })
+    assert bare.plan().database == .Later
+    assert text_of_lines(bare.lines(0, 100, 30)).contains("`bkit db`")
 }
 
 test "the animation stays at the right edge" {

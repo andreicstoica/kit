@@ -22,3 +22,25 @@ pub fn clear_inherited_signal_flags() needs { std.sys.ProcSys } {
         }
     }
 }
+
+/// Turns ctrl+c and a kill into a flag, for commands that must not end in the middle. Close it.
+pub struct Interrupts { watcher: Option<std.sys.SignalWatcher>, seen: std.sync.WaitFlag }
+
+pub fn Interrupts.watch() -> Interrupts needs { std.sys.Signals } {
+    let opened = try std.sys.Signals.open([.Int, .Term, .Hup])
+    Interrupts { watcher: match move opened { .Ok(w) => .Some(move w), .Err(_) => .None }, seen: std.sync.WaitFlag.new() }
+}
+
+/// Whether one has come. Something has to call this regularly.
+pub fn Interrupts.came(i: Interrupts) -> bool needs { std.sys.Signals } {
+    if i.watcher is .Some(w) && (try std.sys.Signals.try_recv(w)) is .Ok(.Some(_)) { i.seen.notify_all() }
+    i.seen.is_set()
+}
+
+pub fn Interrupts.close(move i: Interrupts) needs { std.sys.Signals } {
+    let Interrupts { watcher, seen } = move i
+    std.sync.WaitFlag.close(move seen)
+    let .Some(w) = move watcher else { return }
+    // `bkit` is about to exit, which closes it anyway.
+    if (try std.sys.Signals.close(move w)) is .Err(_) { return }
+}

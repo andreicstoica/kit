@@ -183,7 +183,7 @@ pub fn orphan_workers(c: Config) -> Vec<str> needs { std.sys.Env, std.sys.Fs, st
     out
 }
 
-/// Backend services need a database that Go Kit has finished creating.
+/// Backend services need a database that Kit has finished creating.
 priv fn check_database(c: Config, plan: PlayPlan) fails { Problem } {
     if ![s for s in plan.services if s.is_backend()].is_empty() && c.find(plan.name) is .Some(w) {
         let n = plan.name
@@ -191,7 +191,7 @@ priv fn check_database(c: Config, plan: PlayPlan) fails { Problem } {
             fail Problem { message: "database creation for ${n} is unverified; check it, then remove database_create_intent from config.toml" }
         }
         if w.database_deferred {
-            fail Problem { message: "${n} has an unprovisioned database; run `kit db ${n} --mode empty` or `kit db ${n} --mode copy` before starting backend services" }
+            fail Problem { message: "${n} has an unprovisioned database; run `bkit db ${n} --mode empty` or `bkit db ${n} --mode copy` before starting backend services" }
         }
     }
 }

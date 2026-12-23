@@ -91,8 +91,10 @@ pub enum Command {
         json: bool,
         @cli.Command(long: "dry-run", help: "Check and print the plan without changing anything")
         dry_run: bool,
-        @cli.Command(help: "none: a name of its own, created later with `kit db`; shared: master's database [default: none]")
+        @cli.Command(help: "none: a database name of its own, created later with `bkit db`; shared: master's database; empty: one of its own without tables; copy: one of its own with master's data [default: none]")
         db: Option<str>,
+        @cli.Command(long: "allow-pg-dump", help: "Let --db copy dump and restore when the files cannot be copied, which is much slower")
+        allow_pg_dump: bool,
         @cli.Command(long: "backend-deps", help: "Install backend dependencies into the Python environment")
         backend_deps: bool,
         @cli.Command(long: "no-symlink-frontend", help: "Do not share master's node_modules")
@@ -100,7 +102,16 @@ pub enum Command {
         @cli.Command(long: "no-graphite", help: "Do not add the branch to Graphite")
         no_graphite: bool,
     },
-    @cli.Command(help: "Remove a worktree, its branch and its port slot", alias: "rm remove")
+    @cli.Command(help: "Create the database of a worktree that has none yet")
+    Db {
+        @cli.Command(positional: true, help: "Worktree name")
+        name: str,
+        @cli.Command(help: "empty: without tables; copy: with master's data")
+        mode: Option<str>,
+        @cli.Command(long: "allow-pg-dump", help: "Let a copy dump and restore when the files cannot be copied, which is much slower")
+        allow_pg_dump: bool,
+    },
+    @cli.Command(help: "Remove a worktree with its branch, its port slot and its own database", alias: "rm remove")
     Wash {
         @cli.Command(positional: true, help: "Worktree name; leave it out to choose")
         name: Option<str>,
@@ -116,7 +127,7 @@ pub enum Command {
         @cli.Command(long: "no-migrate", help: "Leave master's database as it is")
         no_migrate: bool,
     },
-    @cli.Command(help: "Clean config records left by removed worktrees; branches and databases are kept")
+    @cli.Command(help: "Clean config records left by removed worktrees, and drop their own databases; branches are kept")
     Reconcile {
         @cli.Command(help: "Clean every record that can be, without asking")
         yes: bool,
@@ -308,7 +319,7 @@ priv fn no_master(l: kitcore.Layout) -> str { "master repo not found at ${l.mast
 
 /// The `play` and `pause` screens.
 priv fn flow(job: Job, name: Option<str>, only: str, no_celery: bool, d: Desk, p: Paint)
-    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    needs { Machine, Terminal, std.sys.Signals, std.sys.FsSys, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
     let asked = kitcore.parse_services(only)?
@@ -327,7 +338,7 @@ priv fn flow(job: Job, name: Option<str>, only: str, no_celery: bool, d: Desk, p
 }
 
 priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
-    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    needs { Machine, Terminal, std.sys.Signals, std.sys.FsSys, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
     let c = kitcore.load_config()?
@@ -337,22 +348,29 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
         .Menu => run_home("", [], "", "", d, p)?
         .Slots { action, yes } => if action.is_some() { renumber_slots(yes, d, p)? } else { print(slots_text(c, p))? }
         .Links { name } => print(links(c, target(name, l)?, p))?
-        .Design { name, non_interactive, json, dry_run, db, backend_deps, no_symlink_frontend, no_graphite } => {
-            let asked = non_interactive || json || dry_run || db.is_some() || backend_deps || no_symlink_frontend || no_graphite
+        .Design { name, non_interactive, json, dry_run, db, allow_pg_dump, backend_deps, no_symlink_frontend, no_graphite } => {
+            let asked = non_interactive || json || dry_run || db.is_some() || allow_pg_dump || backend_deps || no_symlink_frontend || no_graphite
             if !asked && interactive() {
                 if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
                 return run_home("design", [], name ?? "", "", d, p)?
             }
             let .Some(n) = name else { fail kitcore.Problem { message: "which name? Use `bkit design <name>`" } }
             let mode = db ?? "none"
-            if mode == "empty" || mode == "copy" { fail kitcore.Problem { message: "bkit cannot create databases yet; use `kit design ${n} --db ${mode}`" } }
-            if mode != "none" && mode != "shared" { fail kitcore.Problem { message: "--db must be none or shared" } }
+            let database = match mode {
+                "none" => kitcore.Database.Later
+                "shared" => kitcore.Database.Shared
+                "empty" => kitcore.Database.Empty
+                "copy" => kitcore.Database.Copy
+                _ => fail kitcore.Problem { message: "--db must be none, shared, empty, or copy" }
+            }
+            if allow_pg_dump && mode != "copy" { fail kitcore.Problem { message: "--allow-pg-dump requires --db copy" } }
             let plan = kitcore.DesignPlan {
-                name: kitcore.normalize(n), database: if mode == "none" { .Later } else { .Shared }
+                name: kitcore.normalize(n), database, allow_dump: allow_pg_dump
                 backend_deps, share_frontend: !no_symlink_frontend, graphite: !no_graphite && kitcore.has_program("gt")
             }
             design(c, l, plan, mode, dry_run, json)?
         }
+        .Db { name, mode, allow_pg_dump } => provision(l, kitcore.normalize(name), mode ?? "", allow_pg_dump)?
         .Wash { name, yes, merged } => {
             if merged {
                 if name.is_some() { fail kitcore.Problem { message: "--merged takes no name" } }
@@ -454,7 +472,7 @@ priv fn print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 
 priv fn run(cmd: Command) -> u8
-    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    needs { Machine, Terminal, std.sys.Signals, std.sys.FsSys, std.sys.Stdio }
 {
     let auto = std.sys.ColorMode.Auto
     try {
@@ -485,7 +503,7 @@ priv fn complain(message: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.os.
 /// The environment is a snapshot, because Blood does not let the worker thread read the live one.
 pub fn main() -> u8 {
     provide {
-        std.sys.Env.Snapshot, std.sys.SystemFs, std.sys.FsSys, std.sys.SystemProcess, std.sys.ProcSys, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Clock.Live
+        std.sys.Env.Snapshot, std.sys.SystemFs, std.sys.FsSys, std.sys.SystemProcess, std.sys.ProcSys, std.sys.SystemStdio, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Clock.Live
         std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys
     } {
         clear_inherited_signal_flags()

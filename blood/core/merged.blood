@@ -128,7 +128,7 @@ priv fn Layout.judge(l: Layout, c: Config, k: Checkout, pull: Pull, here: str, f
     .Some(f)
 }
 
-priv fn Layout.in_origin(l: Layout, head: str) -> bool needs { std.sys.Env, std.sys.Process } {
+pub fn Layout.in_origin(l: Layout, head: str) -> bool needs { std.sys.Env, std.sys.Process } {
     let theirs = "refs/remotes/origin/${l.main_branch}"
     if output_of(l.master, ["git", "merge-base", "--is-ancestor", head.clone(), theirs.clone()]).is_some() { return true }
     l.has_landed(head, [theirs.clone()]) ?? false
@@ -247,7 +247,7 @@ pub fn wash_again(l: Layout, seen: WashScan, here: str, halt: || -> bool, tell: 
     let went = try {
         let c = load_config()?
         let now = scan_fetched(c, l, seen.name, here, seen.fetched)?
-        if now.path != seen.path || now.branch != seen.branch || now.head != seen.head || now.changes != seen.changes || now.landed != seen.landed {
+        if now.path != seen.path || now.branch != seen.branch || now.head != seen.head || now.changes != seen.changes || now.landed != seen.landed || now.database != seen.database {
             fail Problem { message: "${seen.name} has changed since it was listed, so it was left alone" }
         }
         wash(l, now, halt, tell)?

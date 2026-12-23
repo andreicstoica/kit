@@ -88,7 +88,7 @@ func both(t *testing.T, commands func(name string) [][]string) (fixture, string)
 	for _, c := range []struct{ what, kit, bkit string }{
 		{"output", said[0], said[1]},
 		{"calls", editorsLast(kit.calls(t)), editorsLast(bkit.calls(t))},
-		{"record", kit.plain(kit.record(t, name)), bkit.plain(bkit.record(t, name))},
+		{"record", kit.plain(anySlot(kit.record(t, name))), bkit.plain(anySlot(bkit.record(t, name)))},
 		{"Rex sessions", kit.has("home/rex.json"), bkit.has("home/rex.json")},
 	} {
 		if c.kit != c.bkit {

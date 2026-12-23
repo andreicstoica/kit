@@ -50,7 +50,7 @@ func TestWashNeverTakesAnotherWorktree(t *testing.T) {
 	f.git(t, filepath.Join(f.dir, "root", beta), "checkout", "-q", alpha)
 
 	// Beta has alpha's branch checked out, which does not make it alpha.
-	f.refuses(t, alpha, "kit reconcile", "root/"+beta+"/backend")
+	f.refuses(t, alpha, "Postgres did not answer", "root/"+beta+"/backend")
 	// Finishing alpha's cleanup leaves the branch that beta uses.
 	f.set(t, alpha, "cleanup_pending = true\ncleanup = { drop_db = false, remove_gtab = true }")
 	f.ok(t, f.bkit, "wash", alpha, "--yes")
@@ -89,24 +89,26 @@ func TestWashDoesNotTrustACustomMerge(t *testing.T) {
 	f.refuses(t, name, "could not check", "root/"+name+"/a.txt")
 }
 
-func TestWashAsksGoKitAboutUnknownDatabases(t *testing.T) {
+func TestWashAsksPostgresAboutUnknownDatabases(t *testing.T) {
 	t.Parallel()
 	f := repo(t)
 	name := wt + "env"
 	f.shared(t, name)
 	env := "root/" + name + "/backend/.env"
 	f.write(t, env, "SQLALCHEMY_DATABASE_NAME=\n", 0o600)
-	f.refuses(t, name, "kit wash "+name, "root/"+name+"/backend")
+	f.refuses(t, name, "Postgres did not answer", "root/"+name+"/backend")
 	if err := os.Remove(filepath.Join(f.dir, env)); err != nil {
 		t.Fatal(err)
 	}
-	f.refuses(t, name, "kit wash "+name, "root/"+name+"/backend")
+	f.refuses(t, name, "Postgres did not answer", "root/"+name+"/backend")
 
 	// Postgres knows. The database outlives settings that no longer name it.
-	db := "liftoff_" + strings.ReplaceAll(name, "-", "_")
-	f.write(t, "bin/psql", "#!/bin/sh\ncase \"$*\" in *\"'"+db+"'\"*) echo "+db+";; esac\n", 0o755)
-	f.refuses(t, name, "database of its own", "root/"+name+"/backend")
-	f.write(t, "bin/psql", "#!/bin/sh\nexit 0\n", 0o755)
+	f.postgres(t)
+	f.database(t, owned(name), 7)
+	f.refuses(t, name, "nothing proves that it belongs to", "root/"+name+"/backend")
+	if err := os.Remove(filepath.Join(f.dir, "home/databases", owned(name))); err != nil {
+		t.Fatal(err)
+	}
 	f.ok(t, f.bkit, "wash", name, "--yes")
 	f.gone(t, name)
 

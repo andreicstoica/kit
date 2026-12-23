@@ -1,0 +1,506 @@
+/// A worktree's own database: creating it, proving whose it is, and dropping it.
+///
+/// Before a database is created, the config records that it will be. Once it is there, the config
+/// records which one it is: its name, the ID of the Postgres server, and the database's ID on that
+/// server. It is dropped only while all three still agree, checked in the session that drops it. A
+/// creation that was never confirmed is neither used nor dropped.
+namespace kitcore
+
+/// How long Postgres may take to answer a question. A server that is still writing a copy is slow.
+priv const ANSWER_NS: u64 = 20_000_000_000
+/// The same for progress, which can be left out.
+priv const GLANCE_NS: u64 = 2_000_000_000
+
+/// A database that washing a worktree drops.
+@derive(Eq)
+pub struct OwnDatabase {
+    name: str
+    /// The server's ID, and the database's ID there. The latter is 0 when it is already gone.
+    cluster: str
+    oid: u64
+    /// Whether the config recorded those IDs. Otherwise only the name speaks for it.
+    proven: bool
+}
+
+/// What washing a worktree means for its database.
+pub struct DatabaseFate {
+    drops: Option<OwnDatabase> = .None
+    /// What stays although it looks related, for the user to know.
+    note: str = ""
+}
+
+priv struct Identity { cluster: str, oid: u64 }
+
+priv fn sql_text(v: str) -> str { "'${std.text.replace(v, "'", "''")}'" }
+priv fn sql_name(v: str) -> str { "\"${std.text.replace(v, "\"", "\"\"")}\"" }
+
+/// Runs one query, and fails unless Postgres answered it.
+priv fn ask_postgres(query: str, limit: u64) -> str needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command("psql")
+    for a in ["-d", "postgres", "-X", "-w", "-A", "-t", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-c", query.clone()] { std.sys.arg(mut cmd, a) }
+    cmd.cwd = "/"
+    cmd.env = .Some(environment(["PGCONNECT_TIMEOUT=5"]))
+    cmd.timeout_ns = limit
+    let ran = try std.sys.Process.run_status(cmd)
+    let .Ok(out) = ran else { fail Problem { message: "Postgres did not answer; check that it runs and that psql is installed" } }
+    if !(out.status == std.sys.Exit.Code { code: 0 }) {
+        let said = what_went_wrong(out.stderr)
+        fail Problem { message: "Postgres did not answer${if said.is_empty() { "" } else { ": ${said}" }}" }
+    }
+    out.stdout.trim_end().clone()
+}
+
+/// The line that explains a failure. What follows it is detail.
+priv fn what_went_wrong(text: str) -> str {
+    let last = ""
+    let error = ""
+    for line in text.lines() {
+        if line.trim().is_empty() { continue }
+        last = line.trim().clone()
+        if last.contains("ERROR:") || last.contains("FATAL:") || last.contains("error:") { error = last.clone() }
+    }
+    if error.is_empty() { last } else { error }
+}
+
+/// The server's ID, with that of the database that `which` selects.
+priv fn identity_where(which: str) -> Identity needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    let query = "SELECT (pg_catalog.pg_control_system()).system_identifier::text, COALESCE((SELECT oid::text FROM pg_catalog.pg_database WHERE ${which}), '')"
+    let asked = try ask_postgres(query, ANSWER_NS)
+    let .Ok(answer) = asked else {
+        let why = if asked is .Err(e) { e.message.clone() } else { "" }
+        fail Problem { message: "cannot tell which database is which: ${why}\nThis needs a role that may run pg_control_system()." }
+    }
+    read_identity(answer)?
+}
+
+priv fn read_identity(answer: str) -> Identity fails { Problem } {
+    let parts = answer.split("\t")
+    // Without a database, the trailing tab may be trimmed with the newline.
+    let cluster = parts[0].trim().clone()
+    let oid = if parts.len() > 1 { parts[1].trim().clone() } else { "" }
+    if parts.len() > 2 || !is_number(cluster) || cluster == "0" { fail Problem { message: "Postgres gave no usable server ID" } }
+    if oid.is_empty() { return Identity { cluster, oid: 0 } }
+    let n = std.num.parse_i64(oid) ?? 0
+    if !is_number(oid) || n <= 0 || n > 4294967295 { fail Problem { message: "Postgres gave no usable database ID" } }
+    Identity { cluster, oid: n.to_u64() }
+}
+
+priv fn is_number(s: str) -> bool {
+    if s.is_empty() { return false }
+    for c in s.chars() { if c < '0' || c > '9' { return false } }
+    true
+}
+
+priv fn identity_of(db: str) -> Identity needs { std.sys.Env, std.sys.Process } fails { Problem } { identity_where("datname = ${sql_text(db)}")? }
+
+/// Whether `db` can never belong to a worktree.
+priv fn is_shared_database(db: str) -> bool { !db.starts_with("liftoff_") || db.len() == "liftoff_".len() }
+
+/// What a checkout's `backend/.env` says about its database.
+priv enum Setting { NoFile, Unset, Named(str) }
+
+priv fn database_setting(path: str) -> Setting needs { std.sys.Fs } fails { Problem } {
+    let env = std.path.join(path, "backend/.env")
+    if absent(env)? { return .NoFile }
+    let found = Setting.Unset
+    for line in read_file(env)?.lines() { if dotenv_value(line, "SQLALCHEMY_DATABASE_NAME") is .Some(v) { found = Setting.Named(v) } }
+    found
+}
+
+/// Who else has a claim on `db`: a record, or a checkout whose settings use it.
+pub fn Layout.other_claim(l: Layout, c: Config, name: str, path: str, db: str) -> Option<str>
+    needs { std.sys.Process, std.sys.Fs }
+    fails { Problem }
+{
+    for w in c.worktrees {
+        if w.name == name { continue }
+        // Without a recorded name it may still have the one its own name leads to.
+        if w.database_name == db || (w.database_name.is_empty() && database_name(w.name) == db) { return .Some(w.name.clone()) }
+    }
+    let ours = real_path(path)
+    for k in l.checkouts() {
+        if k.bare || real_path(k.path) == ours { continue }
+        if database_setting(k.path)? is .Named(v) && v == db { return .Some(if real_path(k.path) == real_path(l.master) { "master" } else { k.name() }) }
+    }
+    .None
+}
+
+/// Decides whether the database of `w`, whose checkout is or was at `path`, goes with it. Fails
+/// when that is disputed or cannot be told, because then nothing of the worktree may go either.
+pub fn Layout.database_fate(l: Layout, c: Config, w: Worktree, path: str) -> DatabaseFate
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs }
+    fails { Problem }
+{
+    if w.database_uncertain { fail Problem { message: uncertain(w) } }
+    if (w.cleanup_drops_database ?? true) == false {
+        // Someone already decided that it stays.
+        return DatabaseFate { note: if w.database_name.is_empty() { "" } else { "database ${w.database_name} stays, as an earlier cleanup decided" } }
+    }
+    if w.database_proven && (w.database_name.is_empty() || w.database_cluster.is_empty() || w.database_oid == 0) {
+        fail Problem { message: "the record of ${w.name}'s database is incomplete, so nothing was removed. ${keep_it(w.name)}" }
+    }
+    let recorded = !w.database_name.is_empty()
+    if w.database_deferred && !recorded { return DatabaseFate {} }
+    let db = if recorded { w.database_name.clone() } else { database_name(w.name) }
+    if is_shared_database(db) { fail Problem { message: "the record of ${w.name} names ${db}, which is not a worktree's own database, so nothing was removed. ${keep_it(w.name)}" } }
+
+    if !recorded {
+        // Without a record, only its settings can say that the database is its own.
+        let says = if exists(path) { database_setting(path)? } else { Setting.NoFile }
+        match says {
+            .Named(v) => if v != db && !v.is_empty() { return DatabaseFate {} } else if v.is_empty() { return unproven(w.name, db)? }
+            .Unset => {
+                let there = try identity_of(db)
+                return DatabaseFate { note: if there is .Ok(i) && i.oid > 0 { "database ${db} stays, because ${w.name} does not use it" } else { "" } }
+            }
+            .NoFile => return unproven(w.name, db)?
+        }
+    }
+    if l.other_claim(c, w.name, path, db)? is .Some(who) { fail Problem { message: "database ${db} is also claimed by ${who}, so ${w.name} was left alone; give ${who} another one first" } }
+    let now = identity_of(db)?
+    if w.database_proven {
+        if now.cluster != w.database_cluster { fail Problem { message: "${db} was created on another Postgres server than the one that answers now; connect to that one, then try again" } }
+        if now.oid != 0 && now.oid != w.database_oid { fail Problem { message: "${db} is no longer the database that Kit created for ${w.name}, so nothing was removed. ${keep_it(w.name)}" } }
+        if now.oid == 0 && identity_where("oid = ${w.database_oid}")?.oid != 0 { fail Problem { message: "the database of ${w.name} was renamed; it is no longer called ${db}, so nothing was removed. ${keep_it(w.name)}" } }
+    } else if now.oid == 0 {
+        // Nothing to drop, and nothing to remember.
+        return DatabaseFate {}
+    }
+    DatabaseFate { drops: .Some(OwnDatabase { name: db, cluster: now.cluster.clone(), oid: now.oid, proven: w.database_proven }) }
+}
+
+/// Nothing says whose `db` is. That matters only if it exists.
+priv fn unproven(name: str, db: str) -> DatabaseFate needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    if identity_of(db)?.oid == 0 { return DatabaseFate {} }
+    fail Problem { message: "database ${db} exists, but nothing proves that it belongs to ${name}, so nothing was removed. ${keep_it(name)}" }
+}
+
+/// How to go on without the database. Both Kits follow it.
+priv fn keep_it(name: str) -> str needs { std.sys.Env } {
+    "To remove ${name} and keep the database, set drop_db = false under [worktrees.${name}.cleanup] in ${config_path()}."
+}
+
+priv fn uncertain(w: Worktree) -> str needs { std.sys.Env } {
+    let db = if w.intent_name.is_empty() { database_name(w.name) } else { w.intent_name.clone() }
+    "creating database ${db} for ${w.name} was never confirmed, so bkit neither uses nor drops it. Look for it on the Postgres server and drop it there if it exists, then remove database_create_intent of ${w.name} from ${config_path()}"
+}
+
+/// Changes a worktree's record, if its database is still as `was` has it.
+priv fn change_ownership(was: Worktree, facts: Vec<(str, str)>, gone: Vec<str>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let held = lock_config()?
+    let done = try change_locked(was, facts, gone)
+    unlock(move held)
+    done?
+}
+
+priv fn change_locked(was: Worktree, facts: Vec<(str, str)>, gone: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    let now = load_config()?.find(was.name)
+    let same = if now is .Some(w) {
+        w.database_uncertain == was.database_uncertain && w.intent_name == was.intent_name && w.intent_cluster == was.intent_cluster && w.database_name == was.database_name
+            && w.database_proven == was.database_proven && w.database_cluster == was.database_cluster && w.database_oid == was.database_oid
+    } else { false }
+    if !same { fail Problem { message: "the record of ${was.name}'s database changed in the meantime" } }
+    let path = config_path()
+    let text = read_file(path)?
+    try {
+        for g in gone { text = toml.delete_path(text, "${worktree_key(was.name)}.${g}")? }
+        for f in facts { text = toml.set_value(text, "${worktree_key(was.name)}.${f.0}", f.1)? }
+        std.os.replace_file(path, std.bytes.of_str(text).view_of(), .Synced)?
+    } catch {
+        std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
+        e => fail Problem { message: "edit ${path}: ${std.text.show(e)}" }
+    }
+}
+
+priv fn recorded(name: str) -> Worktree needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let .Some(w) = load_config()?.find(name) else { fail Problem { message: "${name} is not registered" } }
+    w
+}
+
+/// Creates the database of `name`, empty or with what master's holds, and records that it is its
+/// own. Call it under the worktree's database lock. The caller says when it is ready for use.
+///
+/// Postgres copies files only while nothing is connected to the source. `allow_dump` permits the
+/// slow way when something is.
+priv fn create_database(name: str, what: Database, allow_dump: bool, log: str, halt: || -> bool, hear: |str| -> ())
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let db = database_name(name)
+    let w = recorded(name)?
+    if w.database_uncertain { fail Problem { message: uncertain(w) } }
+    if w.database_proven || !w.database_name.is_empty() { fail Problem { message: "${name} already has a database" } }
+    let before = identity_of(db)?
+    if before.oid != 0 { fail Problem { message: "database ${db} already exists and nothing says that it belongs to ${name}, so it was left alone" } }
+    change_ownership(w, [("database_deferred", "true"), ("database_create_intent.name", toml_text(db)), ("database_create_intent.cluster_id", toml_text(before.cluster))], [])?
+
+    let copy = what == .Copy
+    let dump = false
+    let make = "CREATE DATABASE ${sql_name(db)}"
+    if copy {
+        let ended = run_postgres(log, in_postgres(["${make} TEMPLATE ${sql_name(MASTER_DATABASE)} STRATEGY file_copy"]), Gauge.files(), halt, hear)
+        if ended is .Refused(why) && allow_dump && !halt() {
+            hear("cannot copy its files (${why}), so dumping it instead")
+            dump = true
+        } else {
+            let hint = if ended is .Refused(why) && why.contains("being accessed by other users") { "\nStop what uses master's database, such as with `bkit pause master`, or allow the slower way with --allow-pg-dump." } else { "" }
+            settle_creation(name, ended, hint)?
+        }
+    }
+    if !copy || dump { settle_creation(name, run_postgres(log, in_postgres([make]), Gauge.none(), halt, hear), "")? }
+    if dump {
+        // `kill 0` ends pg_dump too when psql gives up, because the group is theirs alone.
+        let pipe = "set -o pipefail; pg_dump -w \"$$1\" | { psql -X -q -w -v ON_ERROR_STOP=1 -d \"$$2\" > /dev/null || kill 0; }"
+        let ended = run_postgres(log, ["/bin/sh", "-c", pipe, "kit", MASTER_DATABASE, db.clone()], Gauge.database(db), halt, hear)
+        match ended {
+            .Done => {}
+            .Refused(why) | .Unknown(why) => fail Problem { message: "copying ${MASTER_DATABASE} did not finish: ${why}" }
+        }
+    }
+}
+
+/// Turns the end of `CREATE DATABASE` into a record of ownership, or into none.
+priv fn settle_creation(name: str, ended: Ended, hint: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let w = recorded(name)?
+    let why = match ended { .Done => "", .Refused(s) => s.clone(), .Unknown(s) => fail Problem { message: "${s}\n${uncertain(w)}" } }
+    let asked = try identity_of(w.intent_name)
+    let .Ok(now) = asked else { fail Problem { message: "${why}\n${uncertain(w)}".trim().clone() } }
+    // Another server, or not what the end of the command says: someone else is at work here.
+    if now.cluster != w.intent_cluster || (now.oid == 0) != (ended is .Refused(_)) { fail Problem { message: "${why}\n${uncertain(w)}".trim().clone() } }
+    if ended is .Refused(_) {
+        change_ownership(w, [], ["database_create_intent"])?
+        fail Problem { message: "${why}${hint}" }
+    }
+    change_ownership(w, [("database_name", toml_text(w.intent_name)), ("database_identity.cluster_id", toml_text(now.cluster)), ("database_identity.oid", "${now.oid}")], ["database_create_intent"])?
+}
+
+/// The backend may start from now on.
+priv fn database_is_ready(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Problem } {
+    record(name, [("database_deferred", "false")])?
+}
+
+priv fn in_postgres(statements: Vec<str>) -> Vec<str> {
+    let argv: Vec<str> = ["psql", "-d", "postgres", "-X", "-w", "-v", "ON_ERROR_STOP=1"]
+    for s in statements { argv.push("-c"); argv.push(s.clone()) }
+    argv
+}
+
+/// Drops `own`, if it is still exactly that database. Call it under the worktree's database lock.
+priv fn drop_database(l: Layout, name: str, path: str, own: OwnDatabase, log: str, hear: |str| -> ())
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock }
+    fails { Problem }
+{
+    let c = load_config()?
+    let w = c.find(name) ?? Worktree { name: name.clone() }
+    if w.database_uncertain { fail Problem { message: uncertain(w) } }
+    if is_shared_database(own.name) || !w.database_proven || w.database_name != own.name || w.database_cluster != own.cluster || (w.database_oid != own.oid && own.oid != 0) {
+        fail Problem { message: "the record of ${name} no longer names ${own.name} as its own, so it was not dropped" }
+    }
+    if l.other_claim(c, name, path, own.name)? is .Some(who) { fail Problem { message: "database ${own.name} is also claimed by ${who}, so it was not dropped" } }
+    if own.oid == 0 { return }
+    // One session checks and drops, so that a connection setting that changes in between cannot
+    // lead the drop to another server.
+    let db = sql_text(own.name)
+    let check = "DO $$kit$$ BEGIN IF (SELECT system_identifier::text FROM pg_catalog.pg_control_system()) <> ${sql_text(own.cluster)} OR EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = ${db} AND oid <> ${own.oid}) OR EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE oid = ${own.oid} AND datname <> ${db}) THEN RAISE EXCEPTION 'Kit PostgreSQL ownership changed; refusing database cleanup'; END IF; END $$kit$$"
+    match run_postgres(log, in_postgres([check, "DROP DATABASE IF EXISTS ${sql_name(own.name)}"]), Gauge.none(), { => false }, hear) {
+        .Done => {}
+        .Refused(why) | .Unknown(why) => {
+            let hint = if why.contains("being accessed by other users") { "\nClose what is still connected to it." } else { "" }
+            fail Problem { message: "database ${own.name} was not dropped: ${why}${hint}" }
+        }
+    }
+}
+
+/// Creates the database that a worktree was promised. When a copy breaks off, what was created here
+/// is dropped again, so that the command can be repeated.
+pub fn provision(l: Layout, name: str, what: Database, allow_dump: bool, halt: || -> bool, hear: |str| -> ())
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    validate(name)?
+    if database_name(name).len() > 63 { fail Problem { message: "${name} is too long for a database of its own (max 55 characters)" } }
+    let held = lock_workspace("database:${name}")?
+    let done = try provision_locked(l, name, what, allow_dump, halt, hear)
+    unlock(move held)
+    done?
+}
+
+priv fn provision_locked(l: Layout, name: str, what: Database, allow_dump: bool, halt: || -> bool, hear: |str| -> ())
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let c = load_config()?
+    let w = recorded(name)?
+    let db = database_name(name)
+    if w.database_uncertain { fail Problem { message: uncertain(w) } }
+    if w.database_proven || !w.database_name.is_empty() { fail Problem { message: "${name} already has a database" } }
+    if w.cleanup_pending { fail Problem { message: "${name} is being removed; finish that with `bkit wash ${name}`" } }
+    if !w.database_deferred { fail Problem { message: "${name} was not created with a database of its own, so there is none to create" } }
+    let path = l.path_of(c, name)?
+    let bound = if database_setting(path)? is .Named(v) { v == db } else { false }
+    if !bound { fail Problem { message: "${std.path.join(path, "backend/.env")} does not name ${db}, so its backend would not use it; set SQLALCHEMY_DATABASE_NAME=${db} first" } }
+    if l.other_claim(c, name, path, db)? is .Some(who) { fail Problem { message: "database ${db} is reserved by ${who}" } }
+    make_dirs(run_dir(name))?
+    let log = std.path.join(run_dir(name), "database.log")
+    write_private(log, "")?
+    let went = try { create_database(name, what, allow_dump, log, halt, hear)?; database_is_ready(name)? }
+    let .Err(e) = went else { return }
+    fail Problem { message: "${e.message}${undo_provision(l, name, path, log)}" }
+}
+
+/// Drops the database that this run created and could not fill. Returns what to add to the error.
+priv fn undo_provision(l: Layout, name: str, path: str, log: str) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc }
+{
+    let read = try recorded(name)
+    let .Ok(w) = read else { return "" }
+    if w.database_uncertain || !w.database_proven { return "" }
+    let own = OwnDatabase { name: w.database_name.clone(), cluster: w.database_cluster.clone(), oid: w.database_oid, proven: true }
+    let undone = try {
+        drop_database(l, name, path, own, log, { _ => })?
+        change_ownership(w, [("database_deferred", "true")], ["database_name", "database_identity"])?
+    }
+    let .Err(e) = undone else { return "\nThe unfinished copy was dropped again." }
+    let marked = try record(name, [("database_deferred", "true"), ("cleanup_pending", "true")])
+    "\n${e.message}\n${if marked is .Err(_) { "It is" } else { "${name} is marked as unfinished, and its database is" }} still recorded as its own."
+}
+
+/// How a program that talks to Postgres ended.
+priv enum Ended {
+    Done,
+    /// Postgres said no, so nothing changed.
+    Refused(str),
+    /// It ended some other way, and Postgres may have done the work all the same.
+    Unknown(str),
+}
+
+/// How far a copy is: a query for the bytes written so far, and the size of what is copied.
+priv struct Gauge { query: str, total: str }
+
+priv fn Gauge.none() -> Gauge { Gauge { query: "", total: "" } }
+
+/// For a database that is there already and being filled.
+priv fn Gauge.database(db: str) -> Gauge {
+    Gauge { query: "SELECT pg_catalog.pg_database_size(${sql_text(db)})", total: MASTER_SIZE }
+}
+
+priv const MASTER_SIZE: str = "SELECT pg_catalog.pg_database_size('liftoff')"
+
+/// For a copy of files. Postgres lists the new database only once it is complete, but its folder is
+/// there: the one that no database has. Only a superuser may look.
+priv fn Gauge.files() -> Gauge {
+    Gauge {
+        query: "WITH fresh AS MATERIALIZED (SELECT dir FROM pg_catalog.pg_ls_dir('base') AS dir WHERE dir ~ '^[0-9]+$$' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE oid::text = dir)) SELECT COALESCE(sum((pg_catalog.pg_stat_file('base/' || fresh.dir || '/' || file, true)).size), 0)::bigint FROM fresh, LATERAL pg_catalog.pg_ls_dir('base/' || fresh.dir, true, false) AS file"
+        total: MASTER_SIZE
+    }
+}
+
+/// A number of bytes, or 0 when it cannot be told. Only the display depends on it.
+priv fn measure_bytes(query: str) -> u64 needs { std.sys.Env, std.sys.Process } {
+    if query.is_empty() { return 0 }
+    let n = std.num.parse_i64(ask_postgres(query, GLANCE_NS) ?? "") ?? 0
+    if n > 0 { n.to_u64() } else { 0 }
+}
+
+/// Such as `1.2 of 6.4 GB · 42s`.
+priv fn progress(done: u64, total: u64, seconds: u64) -> str {
+    let time = if seconds < 60 { "${seconds}s" } else { "${seconds / 60}m ${seconds % 60}s" }
+    if total == 0 { return time }
+    let unit: u64 = if total >= 1_000_000_000 { 1_000_000_000 } else { 1_000_000 }
+    let word = if unit == 1_000_000_000 { "GB" } else { "MB" }
+    if done == 0 { return "${tenths(total, unit)} ${word} · ${time}" }
+    "${tenths(std.num.min(done, total), unit)} of ${tenths(total, unit)} ${word} · ${time}"
+}
+
+priv fn tenths(bytes: u64, unit: u64) -> str { "${bytes / unit}.${bytes % unit * 10 / unit}" }
+
+/// How long a cancelled statement may take to be undone.
+priv const CANCEL_NS: u64 = 10_000_000_000
+
+/// Runs a program that changes something in Postgres, with its output in `log`. While it runs,
+/// `hear` gets the progress every few milliseconds. `halt` asks Postgres itself to cancel the
+/// statement, as ctrl+c in psql does, because ending psql alone would leave Postgres at work.
+priv fn run_postgres(log: str, argv: Vec<str>, gauge: Gauge, halt: || -> bool, hear: |str| -> ()) -> Ended
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock }
+{
+    let cmd = std.sys.command(argv[0])
+    for a in argv[1..argv.len()] { std.sys.arg(mut cmd, a) }
+    cmd.cwd = "/"
+    cmd.env = .Some(environment(["PGCONNECT_TIMEOUT=5"]))
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = std.sys.StdinMode.Null
+    opts.stdout = std.sys.Stream.File { path: log.clone(), append: true }
+    opts.stderr = std.sys.Stream.File { path: log.clone(), append: true }
+    opts.detached = true
+    // Leftovers of an earlier crash look like a new copy, so they do not count.
+    let total = measure_bytes(gauge.total)
+    let base = if total == 0 { 0 } else { measure_bytes(gauge.query) }
+    let at = (read_file(log) ?? "").len()
+    let t0 = std.sys.Clock.now()
+    let done: u64 = 0
+    let looked = t0
+    let asked: Option<u64> = .None
+    let nudged = t0
+    let status = try {
+        let child = std.sys.spawn_io(cmd, opts)?
+        loop {
+            let over = try child.wait_within(33_000_000)
+            if over is .Ok(.Some(_)) { break }
+            let now = std.sys.Clock.now()
+            if asked is .None && halt() { asked = .Some(now); nudged = 0 }
+            if asked is .Some(since) {
+                if over is .Err(_) || now - since > CANCEL_NS { child.abort(); return .Unknown("stopped, but Postgres did not confirm it") }
+                // Before psql has connected, there is nothing to cancel yet, so ask again.
+                if now - nudged > 1_000_000_000 { nudged = now; signal(0 - child.pid().to_i32(), std.os.SIGINT) }
+            } else if over is .Err(_) { child.abort(); return .Unknown("lost sight of ${argv[0]}") }
+            else if total > 0 && now - looked > 2_000_000_000 {
+                let bytes = measure_bytes(gauge.query)
+                done = if bytes > base { bytes - base } else { 0 }
+                looked = std.sys.Clock.now()
+            }
+            hear(if asked.is_some() { "stopping" } else { progress(done, total, (now - t0) / 1_000_000_000) })
+        }
+        child.close_exit()?
+    } catch {
+        std.sys.IoError { kind, path: _ } => return .Unknown("${argv[0]}: ${std.sys.IoKind.message(kind)}")
+    }
+    if (status == std.sys.Exit.Code { code: 0 }) { return .Done }
+    let text = read_file(log) ?? ""
+    let said = if text.len() > at && text.is_char_boundary(at) { what_went_wrong(text[at..text.len()]) } else { "" }
+    let why = if asked.is_some() { "stopped" } else if said.is_empty() { "${argv[0]} failed" } else { said }
+    // psql ends with 1 when a statement failed, and with 2 when it lost the server.
+    if (status == std.sys.Exit.Code { code: 1 }) { .Refused(why) } else { .Unknown(why) }
+}
+
+test "shared databases are never a worktree's own" {
+    for db in ["", "liftoff", "liftoff_", "postgres", "template1", "other_x"] { assert is_shared_database(db) }
+    assert !is_shared_database("liftoff_login_fix")
+}
+
+test "an identity is read whole or not at all" {
+    assert read_identity("12345\t42")?.oid == 42
+    assert read_identity("12345\t")?.oid == 0 && read_identity("12345")?.cluster == "12345"
+    for bad in ["", "0\t1", "x\t1", "1\tx", "1\t0", "1\t99999999999", "1\t2\t3"] { assert (try read_identity(bad)) is .Err(_) }
+}
+
+test "names and values are quoted for SQL" {
+    assert sql_text("a'b") == "'a''b'" && sql_name("a\"b") == "\"a\"\"b\""
+}
+
+test "progress says how much and how long" {
+    assert progress(0, 0, 5) == "5s"
+    assert progress(0, 6_450_000_000, 61) == "6.4 GB · 1m 1s"
+    assert progress(1_250_000_000, 6_450_000_000, 5) == "1.2 of 6.4 GB · 5s"
+    assert progress(9_000_000, 8_000_000, 5) == "8.0 of 8.0 MB · 5s"
+}
+
+test "the error line is found before its details" {
+    assert what_went_wrong("NOTICE:  x\npsql: ERROR:  source database is busy\nDETAIL:  There is 1 other session.\n") == "psql: ERROR:  source database is busy"
+    assert what_went_wrong("one\ntwo\n\n") == "two"
+}

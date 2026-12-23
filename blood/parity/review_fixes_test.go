@@ -151,7 +151,7 @@ func TestCloseMasterInHerdr(t *testing.T) {
 func TestImportedSessionsGoWithTheirWorktree(t *testing.T) {
 	t.Parallel()
 	f, name := places(t)
-	f.write(t, "bin/psql", "#!/bin/sh\nexit 0\n", 0o755)
+	f.postgres(t)
 	dir := filepath.Join(f.dir, "root", name)
 	f.write(t, "state/rex-import.json", `{"workspaces":{"w1":"session:imp"},"checkouts":{"w1":"`+dir+`"}}`, 0o600)
 	arrive := func() {
@@ -204,18 +204,18 @@ func TestReopeningKeepsTheLayout(t *testing.T) {
 func TestUnfinishedCleanupsNameTheRightCommand(t *testing.T) {
 	t.Parallel()
 	f := repo(t)
-	here := wt + "here"
+	f.postgres(t)
+	here, gone := wt+"here", wt+"gone"
 	f.shared(t, here)
 	f.set(t, here, "cleanup_pending = true\ncleanup = { drop_db = true }")
-	add := "  [worktrees." + wt + "gone]\n    cleanup_pending = true\n"
+	add := "  [worktrees." + gone + "]\n    cleanup_pending = true\n"
 	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+add, 0o600)
 	out := f.run(t, f.bkit, "root", "doctor").out
-	mustContain(t, out, "kit wash "+here)
-	mustContain(t, out, "bkit reconcile")
-	if strings.Contains(out, "bkit wash "+wt) {
-		t.Error(out)
+	for _, name := range []string{here, gone} {
+		mustContain(t, out, "bkit wash "+name)
+		f.ok(t, f.bkit, "wash", name, "--yes")
+		f.gone(t, name)
 	}
-	f.refuses(t, here, "finish it with `kit wash "+here+"`", "root/"+here)
 }
 
 func TestWashSaysHowToGoOnWhenHerdrIsStopped(t *testing.T) {
@@ -277,8 +277,8 @@ func TestLineupAsksForTheRecordedDatabase(t *testing.T) {
 	f := lineupFixture(t)
 	f.set(t, "alpha", `database_name = "liftoff_custom"`)
 	f.write(t, "bin/psql", "#!/bin/sh\necho liftoff_custom\n", 0o755)
-	// Only psql is asked, so pg_dump does not matter.
-	if err := os.Remove(filepath.Join(f.dir, "bin/pg_dump")); err != nil {
+	// Only psql is asked, so a pg_dump that cannot be run does not matter.
+	if err := os.Chmod(filepath.Join(f.dir, "bin/pg_dump"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out := normalize(f.ok(t, f.bkit, "lineup", "--tree"))
