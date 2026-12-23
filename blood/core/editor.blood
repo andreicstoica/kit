@@ -153,7 +153,7 @@ pub fn open_ghostty(name: str, path: str, detailed: bool)
 {
     let file = write_gtab(name, path, if detailed { "detailed" } else { "default" })?
     if has_program("gtab") { launch(["gtab", name.clone()])? } else { launch(["osascript", file.clone()])? }
-    let _ = try touch_last_used(name)
+    try { touch_last_used(name)? } catch { Problem { .. } => {} }
 }
 
 test "one editor alone needs no choice" {

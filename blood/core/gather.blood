@@ -1,0 +1,71 @@
+/// Running many read-only programs at once, and hearing each answer as it comes.
+namespace kitcore
+
+/// A program to run, and the caller's own `tag` for its answer.
+struct Job {
+    tag: u64
+    argv: Vec<str>
+    cwd: str = ""
+    env: Vec<str>
+    seconds: u64 = 60
+    /// Jobs of one kind share a limit on how many run at once. Zero means no limit of their own.
+    limit: u64 = 0
+}
+
+/// What a finished job printed. `ok` means it exited with zero.
+struct Answer { tag: u64, ok: bool, out: str = "", err: str = "" }
+
+priv const WIDTH: u64 = 16
+
+/// Runs `jobs`, and those that `hear` adds after an answer, until none is left or `halt` says to
+/// stop. What still runs then is killed.
+fn gather(move jobs: Vec<Job>, halt: || -> bool, hear: |Answer| -> Vec<Job>) needs { std.sys.Env, std.sys.Process } {
+    let queued = move jobs
+    // Parallel to `children`.
+    let running: Vec<Job> = []
+    let children: Vec<std.sys.IoChild> = []
+    loop {
+        if halt() { break }
+        let ready: Vec<Answer> = []
+        let i: u64 = 0
+        while i < queued.len() && running.len() < WIDTH {
+            let kind = queued[i].limit
+            if kind > 0 && [j.tag for j in running if j.limit == kind].len() >= kind { i = i + 1; continue }
+            let .Ok(job) = try queued.remove(i) else { break }
+            let cmd = std.sys.command(job.argv[0])
+            for a in job.argv[1..job.argv.len()] { std.sys.arg(mut cmd, a) }
+            cmd.cwd = job.cwd.clone()
+            cmd.env = .Some(environment(job.env))
+            cmd.timeout_ns = job.seconds * 1_000_000_000
+            let opts = std.sys.SpawnOptions.piped()
+            opts.stdin = std.sys.StdinMode.Null
+            try {
+                let child = std.sys.spawn_io(cmd, opts)?
+                children.push(child)
+                running.push(job)
+            } catch {
+                std.sys.IoError { kind, path: _ } => ready.push(Answer { tag: job.tag, ok: false, err: std.sys.IoKind.message(kind) })
+            }
+        }
+        if ready.is_empty() && running.is_empty() { break }
+        let at: u64 = 0
+        while at < children.len() {
+            let done = try children[at].wait_within(2_000_000)
+            if done is .Ok(.None) { at = at + 1; continue }
+            let .Ok(job) = try running.remove(at) else { break }
+            let .Ok(child) = try children.remove(at) else { break }
+            if done is .Err(_) {
+                child.abort()
+                ready.push(Answer { tag: job.tag, ok: false, err: "timed out" })
+                continue
+            }
+            let out = try child.close()
+            ready.push(match out {
+                .Ok(o) => Answer { tag: job.tag, ok: o.status == std.sys.Exit.Code { code: 0 }, out: o.stdout.clone(), err: o.stderr.trim().clone() }
+                .Err(_) => Answer { tag: job.tag, ok: false, err: "could not read its output" }
+            })
+        }
+        for a in ready { for job in hear(a) { queued.push(job.clone()) } }
+    }
+    for child in move children { child.abort() }
+}

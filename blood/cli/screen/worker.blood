@@ -20,6 +20,8 @@ pub enum Ask {
     Move { owner: str, name: str },
     Pause { name: str, slot: u64, services: Vec<kitcore.Service> },
     Follow { name: str },
+    /// The `lineup` screen's facts, which `round` labels.
+    Lineup { round: u64, parked: bool, tree: bool },
 }
 
 /// What the worker reports back.
@@ -39,6 +41,8 @@ pub enum News {
     Finished,
     Lines(Vec<kitcore.LogLine>),
     Trouble(str),
+    Lineup { round: u64, board: kitcore.Board },
+    Fact { round: u64, fact: kitcore.Fact },
 }
 
 priv const TICK_MS: i64 = 50
@@ -53,7 +57,8 @@ priv fn work(l: kitcore.Layout, asks: std.sync.Channel<Ask>, stop: std.sync.Wait
     while !stop.is_set() {
         match asks.recv_timeout(50_000_000) {
             .Ok(ask) => {
-                try { answer(l, ask, stop, tell)? } catch {
+                // A newer ask ends the lookups that `lineup` still waits for.
+                try { answer(l, ask, stop, { => stop.is_set() || std.sync.Channel.len(asks) > 0 }, tell)? } catch {
                     kitcore.Problem { message } => tell(News.Trouble(message))
                 }
             }
@@ -62,7 +67,7 @@ priv fn work(l: kitcore.Layout, asks: std.sync.Channel<Ask>, stop: std.sync.Wait
     }
 }
 
-priv fn answer(l: kitcore.Layout, ask: Ask, stop: std.sync.WaitFlag, tell: |move News| -> ())
+priv fn answer(l: kitcore.Layout, ask: Ask, stop: std.sync.WaitFlag, newer: || -> bool, tell: |move News| -> ())
     needs { Machine }
     fails { kitcore.Problem }
 {
@@ -96,6 +101,11 @@ priv fn answer(l: kitcore.Layout, ask: Ask, stop: std.sync.WaitFlag, tell: |move
             tell(News.Finished)
         }
         .Follow { name } => follow(name, stop, tell)
+        .Lineup { round, parked, tree } => {
+            let board = kitcore.lineup(c, l, parked)?
+            tell(News.Lineup { round, board: board.clone() })
+            kitcore.ask_around(c, l, board, kitcore.Wanted { terminal: true, tree, github: true }, newer, { move f => tell(News.Fact { round, fact: move f }) })
+        }
     }
 }
 

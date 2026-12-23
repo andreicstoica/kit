@@ -1,0 +1,392 @@
+/// Every worktree and what is known about it. Local facts come at once, and the rest arrives one
+/// [[Fact]] at a time from programs run side by side. Nothing here writes.
+namespace kitcore
+
+pub struct StackLine { glyph: str, branch: str, hint: str, current: bool }
+
+pub struct ServiceState { service: Service, port: Option<u16>, live: bool }
+
+/// One row of `lineup`.
+pub struct Kit {
+    name: str
+    emoji: str
+    path: str
+    branch: str
+    master: bool
+    slot: Option<u64>
+    /// A directory still named `liftoff-<name>`.
+    legacy: bool
+    missing: bool
+    services: Vec<ServiceState>
+    /// Each of these is `None` until Git has answered.
+    dirty: Option<bool> = .None
+    ahead: u64 = 0
+    behind: u64 = 0
+    /// What its terminal session holds; `None` until Rex or Herdr has answered.
+    terminal: Option<str> = .None
+    /// The Graphite stack from the trunk up to this branch, for the tree.
+    stack: Vec<StackLine>
+    own_db: bool = false
+    shared_frontend: bool = false
+}
+
+pub fn Kit.running(k: Kit) -> u64 { [s.live for s in k.services if s.live].len() }
+
+/// The branch below this one in its stack.
+pub fn Kit.parent(k: Kit) -> str {
+    for i in 1..k.stack.len() { if k.stack[i].current { return k.stack[i - 1].branch.clone() } }
+    ""
+}
+
+/// A worktree as `--remote` lists it, which includes saved records with no checkout.
+pub struct RemoteRow { name: str, branch: str, checkout: str }
+
+pub struct Board {
+    master: str
+    main_branch: str
+    parked: bool
+    /// `REX` or `HERDR`.
+    terminal: str
+    kits: Vec<Kit>
+    remote: Vec<RemoteRow>
+    celery: Option<(str, i32)>
+    prs: Vec<PrFor>
+    /// Whether GitHub has been asked and every answer is in, and why some are unknown.
+    checked: bool = false
+    problem: str = ""
+}
+
+pub fn Board.pr(b: Board, branch: str) -> Option<Pr> {
+    for p in b.prs { if p.branch == branch { return .Some(p.pr.clone()) } }
+    .None
+}
+
+/// One answer that arrived after the board was built. `kit` indexes `Board.kits`.
+pub enum Fact {
+    Dirty { kit: u64, dirty: bool },
+    Distance { kit: u64, ahead: u64, behind: u64 },
+    Terminal { kit: u64, text: str },
+    Stack { kit: u64, stack: Vec<StackLine> },
+    Database { kit: u64, own: bool },
+    Pr { branch: str, pr: Pr },
+    /// Some pull requests stay unknown, for this reason.
+    Unchecked(str),
+    Checked,
+}
+
+pub fn Board.learn(mut b: Board, f: Fact) {
+    match f {
+        .Dirty { kit, dirty } => b.kits[kit].dirty = .Some(dirty)
+        .Distance { kit, ahead, behind } => { b.kits[kit].ahead = ahead; b.kits[kit].behind = behind }
+        .Terminal { kit, text } => b.kits[kit].terminal = .Some(text.clone())
+        .Stack { kit, stack } => b.kits[kit].stack = [s.clone() for s in stack]
+        .Database { kit, own } => b.kits[kit].own_db = own
+        .Pr { branch, pr } => b.prs.push(PrFor { branch: branch.clone(), pr: pr.clone() })
+        .Unchecked(why) => if b.problem.is_empty() { b.problem = why.clone() }
+        .Checked => b.checked = true
+    }
+}
+
+priv fn Layout.listed(l: Layout) -> Vec<Checkout> needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command("git")
+    for a in ["-C", l.master.clone(), "worktree", "list", "--porcelain"] { std.sys.arg(mut cmd, a) }
+    try {
+        let out = std.sys.Process.run_status(cmd)?
+        if (out.status == std.sys.Exit.Code { code: 0 }) { return parse_checkouts(out.stdout) }
+        fail Problem { message: "git cannot list the worktrees of ${l.master}: ${out.stderr.trim()}" }
+    } catch {
+        Problem { message } => fail Problem { message }
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "run git: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+/// Lineup counts what `play` starts by default, with celery as one.
+priv fn service_states(name: str, slot: u64) -> Vec<ServiceState> needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net } {
+    let p = Ports.for_slot(slot)
+    let shown: Vec<Service> = [.App, .Admin, .Api, .AdminBe, .Celery]
+    [ServiceState { service: s, port: s.port(p), live: service_alive(name, s, p) } for s in shown]
+}
+
+priv fn is_link(dir: str, name: str) -> bool needs { std.sys.Fs } {
+    let got = try std.sys.Fs.list(dir)
+    let .Ok(entries) = got else { return false }
+    for e in entries { if e.name == name { return e.kind == .Symlink } }
+    false
+}
+
+priv fn worker_of(c: Config) -> Option<(str, i32)> needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys } {
+    let names: Vec<str> = [w.name.clone() for w in c.worktrees]
+    let dirs = try { std.sys.Fs.list(run_dir(""))? } catch { std.sys.IoError { .. } => [] }
+    for d in dirs { if !names.contains(d.name) { names.push(d.name.clone()) } }
+    for n in names {
+        if read_pid(n, .Celery) is .Some(pid) && pid_alive(pid) { return .Some((n.clone(), pid)) }
+    }
+    .None
+}
+
+priv fn remote_rows(c: Config, l: Layout, all: Vec<Checkout>, parked: bool) -> Vec<RemoteRow> needs { std.sys.Fs } {
+    let master = real_path(l.master)
+    let live = [k.clone() for k in all if !k.bare && real_path(k.path) != master]
+    let rows: Vec<RemoteRow> = []
+    for k in live {
+        let name = k.name()
+        if (c.find(name) is .Some(w) && w.parked) != parked { continue }
+        let checkout = if exists(k.path) { "present" } else { "missing" }
+        rows.push(RemoteRow { name, branch: k.branch.clone(), checkout: if k.locked { "${checkout} (locked)" } else { checkout.clone() } })
+    }
+    for w in c.worktrees {
+        if w.parked != parked || w.name == "master" { continue }
+        let found = false
+        for k in live {
+            if k.name() == w.name || (!w.branch.is_empty() && k.branch == w.branch) || (!w.path.is_empty() && real_path(k.path) == real_path(w.path)) { found = true }
+        }
+        if found { continue }
+        let checkout = if exists(w.path) { "unregistered" } else { "missing" }
+        rows.push(RemoteRow { name: w.name.clone(), branch: w.branch.clone(), checkout })
+    }
+    rows.sort_by { a, b => a.name.cmp(b.name) }
+    rows
+}
+
+/// The local facts: every worktree that is parked, or every one that is not, most recently used
+/// first. Master is never parked and always leads.
+pub fn lineup(c: Config, l: Layout, parked: bool) -> Board
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net }
+    fails { Problem }
+{
+    let all = l.listed()?
+    let backend = workspace_backend()?
+    let master = real_path(l.master)
+    let kits: Vec<Kit> = []
+    // Negated time first, then Git's order.
+    let order: Vec<(i64, u64)> = []
+    for k in all {
+        if k.bare { continue }
+        let is_master = real_path(k.path) == master
+        let name = if is_master { "master" } else { k.name() }
+        let record = c.find(name) ?? Worktree { name: name.clone() }
+        if (is_master && parked) || (!is_master && record.parked != parked) { continue }
+        let slot: Option<u64> = if is_master { .Some(0) } else { c.slot_for(name) }
+        let dir = base_name(k.path)
+        order.push((if is_master { -9223372036854775807 } else { 0 - record.last_used }, kits.len()))
+        kits.push(Kit {
+            emoji: emoji_for(name), path: k.path.clone(), branch: k.branch.clone(), master: is_master, slot
+            legacy: !is_master && dir.starts_with("liftoff-") && dir != "liftoff-app-master"
+            missing: !exists(k.path)
+            services: if slot is .Some(n) { service_states(name, n) } else { [] }
+            shared_frontend: is_link(std.path.join(k.path, "frontend/app"), "node_modules")
+            stack: []
+            name
+        })
+    }
+    order.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    Board {
+        master: l.master.clone(), main_branch: l.main_branch.clone(), parked
+        terminal: if backend == .Rex { "REX" } else { "HERDR" }
+        kits: [kits[o.1].clone() for o in order]
+        remote: remote_rows(c, l, all, parked)
+        celery: worker_of(c)
+        prs: []
+    }
+}
+
+/// What [[ask_around]] looks up beside Git's answers.
+pub struct Wanted { terminal: bool = false, tree: bool = false, github: bool = false }
+
+priv enum Query { Status(u64), Distance(u64), Stack(u64), Databases, RexList, RexRead, Snapshot, Repo, Pulls(str, str) }
+
+/// Remembers what was asked, so that the answer's tag leads back to it.
+priv fn asked(mut queries: Vec<Query>, q: Query, move job: Job) -> Job {
+    job.tag = queries.len()
+    queries.push(q.clone())
+    job
+}
+
+priv fn git_job(path: str, words: Vec<str>) -> Job {
+    let argv: Vec<str> = ["git", "-C", path.clone()]
+    for w in words { argv.push(w.clone()) }
+    // Status would otherwise refresh and lock the index of a worktree someone is using.
+    Job { tag: 0, argv, env: ["GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0"] }
+}
+
+/// The two counts of `git rev-list --left-right --count`.
+priv fn parse_distance(out: str) -> (u64, u64) {
+    let parts = [w.clone() for w in out.trim().split("\t") if !w.is_empty()]
+    if parts.len() != 2 { return (0, 0) }
+    let a = std.num.parse_i64(parts[0]) ?? 0
+    let b = std.num.parse_i64(parts[1]) ?? 0
+    (if a > 0 { a.to_u64() } else { 0 }, if b > 0 { b.to_u64() } else { 0 })
+}
+
+/// The rows of `gt ls -s`, which prints the current branch first. The trunk comes first here.
+priv fn parse_gt_stack(out: str) -> Vec<StackLine> {
+    let rows: Vec<StackLine> = []
+    for line in out.lines() {
+        let row = line.trim()
+        let at = try std.text.find(row, "  ")
+        let .Ok(i) = at else { continue }
+        let glyph = row[0..i].trim()
+        let rest = row[i + 2..row.len()].trim()
+        if rest.is_empty() { continue }
+        let cut = try std.text.find(rest, " (")
+        let end = if cut is .Ok(n) { n } else { rest.len() }
+        rows.push(StackLine { glyph: glyph.clone(), branch: rest[0..end].clone(), hint: if end < rest.len() { rest[end + 1..rest.len()].clone() } else { "" }, current: glyph.contains("◉") })
+    }
+    rows.reverse()
+    rows
+}
+
+priv fn Board.terminal_of(b: Board, c: Config, name: str) -> str {
+    let w = c.find(name) ?? Worktree { name: name.clone() }
+    if b.terminal == "REX" { return "—" }
+    if w.herdr_space.is_empty() { "—" } else { w.herdr_space.clone() }
+}
+
+priv fn Config.rex_session_of(c: Config, k: Kit) -> str {
+    if k.master { return c.settings.rex_master_session.clone() }
+    if c.find(k.name) is .Some(w) { w.rex_session.clone() } else { "" }
+}
+
+priv fn session_of(found: Vec<Session>, id: str) -> str {
+    for s in found { if !id.is_empty() && s.id == id { return s.summary() } }
+    "—"
+}
+
+/// The session column of every row, out of what Rex said.
+priv fn rex_column(b: Board, c: Config, found: Vec<Session>) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in b.kits {
+        out.push(session_of(found, c.rex_session_of(k)))
+    }
+    out
+}
+
+/// Runs every slow lookup at once and tells each answer as it comes, until all are in or `halt`
+/// says to stop.
+pub fn ask_around(c: Config, l: Layout, b: Board, want: Wanted, halt: || -> bool, tell: |move Fact| -> ())
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    let queries: Vec<Query> = []
+    let jobs: Vec<Job> = []
+    for i in 0..b.kits.len() {
+        let k = b.kits[i].clone()
+        if k.missing { continue }
+        jobs.push(asked(mut queries, .Status(i), git_job(k.path, ["status", "--porcelain"])))
+        if !k.master { jobs.push(asked(mut queries, .Distance(i), git_job(k.path, ["rev-list", "--left-right", "--count", "HEAD...origin/${l.main_branch}"]))) }
+        if want.tree && !k.master && l.uses_graphite() { jobs.push(asked(mut queries, .Stack(i), Job { tag: 0, argv: ["gt", "ls", "-s"], cwd: k.path.clone(), env: [] })) }
+    }
+    if want.tree && has_program("pg_dump") {
+        let names = std.text.join(["'${std.text.replace(database_name(k.name), "'", "''")}'" for k in b.kits if !k.master], ",")
+        if !names.is_empty() {
+            let sql = "SELECT datname FROM pg_database WHERE datname IN (${names})"
+            jobs.push(asked(mut queries, .Databases, Job { tag: 0, argv: ["psql", "-d", "postgres", "-Atc", sql], env: ["PGCONNECT_TIMEOUT=2"], seconds: 2 }))
+        }
+    }
+    let rex = ""
+    if want.terminal {
+        let asking = false
+        if b.terminal == "REX" {
+            let found = rex_cli()
+            if !found.is_empty() {
+                rex = found.clone()
+                jobs.push(asked(mut queries, .RexList, rex_list_job(0, found)))
+                asking = true
+            }
+        } else if has_program("herdr") {
+            jobs.push(asked(mut queries, .Snapshot, herdr_job(0, c.settings)))
+            asking = true
+        }
+        if !asking { for i in 0..b.kits.len() { tell(Fact.Terminal { kit: i, text: b.terminal_of(c, b.kits[i].name) }) } }
+    }
+
+    let branches: Vec<str> = []
+    for r in b.remote { if !r.branch.is_empty() && !branches.contains(r.branch) { branches.push(r.branch.clone()) } }
+    let left: u64 = 0
+    if want.github && !branches.is_empty() {
+        if has_program("gh") { jobs.push(asked(mut queries, .Repo, repo_job(0, l))) } else { tell(Fact.Unchecked("gh is not installed")) }
+    }
+    if want.github && (branches.is_empty() || !has_program("gh")) {
+        for br in branches { tell(Fact.Pr { branch: br.clone(), pr: Pr { state: "UNKNOWN" } }) }
+        tell(Fact.Checked)
+    }
+
+    gather(move jobs, halt, { a =>
+        let more: Vec<Job> = []
+        let query = queries[a.tag].clone()
+        match query {
+            // A failed status counts as dirty, so an unknown checkout never looks clean.
+            .Status(i) => tell(Fact.Dirty { kit: i, dirty: !a.ok || !a.out.trim().is_empty() })
+            .Distance(i) => {
+                let n: (u64, u64) = if a.ok { parse_distance(a.out) } else { (0, 0) }
+                tell(Fact.Distance { kit: i, ahead: n.0, behind: n.1 })
+            }
+            .Stack(i) => if a.ok { tell(Fact.Stack { kit: i, stack: parse_gt_stack(a.out) }) }
+            .Databases => if a.ok {
+                let found = [x.trim().clone() for x in a.out.lines()]
+                for i in 0..b.kits.len() {
+                    if !b.kits[i].master && found.contains(database_name(b.kits[i].name)) { tell(Fact.Database { kit: i, own: true }) }
+                }
+            }
+            .RexList => {
+                let got = try parse_sessions(a.out)
+                if a.ok && got is .Ok(found) && !found.is_empty() { more.push(asked(mut queries, .RexRead, rex_read_job(0, rex, found[0].id))) }
+                else { for i in 0..b.kits.len() { tell(Fact.Terminal { kit: i, text: "—" }) } }
+            }
+            .RexRead => {
+                let got = try parse_sessions(a.out)
+                let found: Vec<Session> = []
+                if a.ok && got is .Ok(all) { found = [x.clone() for x in all] }
+                let column = rex_column(b, c, found)
+                for i in 0..column.len() { tell(Fact.Terminal { kit: i, text: column[i].clone() }) }
+            }
+            .Snapshot => {
+                let h = parse_herdr(if a.ok { a.out.clone() } else { "" })
+                for i in 0..b.kits.len() {
+                    let w = c.find(b.kits[i].name) ?? Worktree { name: b.kits[i].name.clone() }
+                    let space = h.find(w.herdr_workspace, b.kits[i].name, b.kits[i].path)
+                    tell(Fact.Terminal { kit: i, text: if space is .Some(id) { h.summary(id) } else { b.terminal_of(c, b.kits[i].name) } })
+                }
+            }
+            .Repo => {
+                let got = try parse_repo(a.out)
+                if a.ok && got is .Ok(repo) {
+                    left = branches.len()
+                    for br in branches { more.push(asked(mut queries, .Pulls(br.clone(), repo.clone()), pulls_job(0, l, repo, br))) }
+                } else {
+                    tell(Fact.Unchecked(gh_reason(a)))
+                    for br in branches { tell(Fact.Pr { branch: br.clone(), pr: Pr { state: "UNKNOWN" } }) }
+                    tell(Fact.Checked)
+                }
+            }
+            .Pulls(branch, repo) => {
+                let pr = Pr { state: "UNKNOWN" }
+                if !a.ok { tell(Fact.Unchecked(gh_reason(a))) }
+                else {
+                    let got = try parse_pulls(a.out, repo, branch)
+                    match got {
+                        .Ok(p) => pr = p.clone()
+                        .Err(e) => tell(Fact.Unchecked(e.message))
+                    }
+                }
+                tell(Fact.Pr { branch: branch.clone(), pr })
+                left = left - 1
+                if left == 0 { tell(Fact.Checked) }
+            }
+        }
+        more
+    })
+}
+
+/// The last line `gh` printed, which names the trouble.
+priv fn gh_reason(a: Answer) -> str {
+    let last = ""
+    for line in a.err.lines() { if !line.trim().is_empty() { last = line.trim().clone() } }
+    if last.is_empty() { "gh did not answer" } else { last }
+}
+
+test "distance and stack come from what git and gt print" {
+    assert parse_distance("2\t15\n") == (2, 15)
+    assert parse_distance("fatal: bad revision") == (0, 0)
+    let s = parse_gt_stack("◉  top (needs restack)\n◯  low\n◯  master\n")
+    assert s.len() == 3 && s[0].branch == "master" && s[2].branch == "top" && s[2].current && s[2].hint == "(needs restack)"
+}

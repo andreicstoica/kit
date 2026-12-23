@@ -1,142 +1,24 @@
 /// Doctor reads one Rex snapshot, because a Rex update can change its output without notice and
-/// break workspace selection in `kit open`.
+/// break workspace selection in `open`.
 namespace kitcore
 
-priv const REX_NS: u64 = 5_000_000_000
-
-/// Counts the tabs and the active ones of every session. Read-only.
-priv const SNAPSHOT: str = """
-local out = {}
-local list, err = rex.call("session.list")
-if err then error(err, 0) end
-for _, s in ipairs(list.sessions or {}) do
-  local _, attach_err = rex.session.attach{session_id=s.session_id}
-  if not attach_err then
-    local v, view_err = rex.session.view{session_id=s.session_id}
-    if not view_err then
-      local windows = {}
-      for _, w in ipairs(v.windows or {}) do
-        table.insert(windows, {active=w.active or w.window_id == v.active_window_id})
-      end
-      table.insert(out, {session_id=s.session_id, label=s.label, windows=windows})
-    end
-  end
-end
-return {sessions=out}
-"""
-
-/// Rex's command moves between releases, so every known place is tried.
-priv fn rex_binary() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    if std.sys.which("rex", .AllowScripts) is .Some(found) { return .Some(found) }
-    let apps: Vec<str> = []
-    for root in [std.path.join(home(), "Applications"), "/Applications"] {
-        for app in ["Rex.app", "Rex Beta.app"] { apps.push(std.path.join(root, app)) }
-    }
-    let paths: Vec<str> = []
-    for a in apps {
-        paths.push("${a}/Contents/Helpers/rex")
-        paths.push("${a}/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")
-    }
-    let versions = std.path.join(home(), "Library/Application Support/com.superlogical.rex/RexServer/Versions")
-    let server = "Rex Server.app/Contents/MacOS/rex"
-    paths.push("${versions}/Current/${server}")
-    let names: Vec<str> = []
-    let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(versions)
-    if listed is .Some(entries) {
-        for e in entries { if e.kind == .Dir && e.name != "Current" && !e.name.starts_with(".") { names.push(e.name.clone()) } }
-    }
-    names.sort_by { a, b => b.cmp(a) }
-    for n in names { paths.push("${versions}/${n}/${server}") }
-    for p in paths { if std.sys.which(p, .AllowScripts) is .Some(found) { return .Some(found) } }
-    .None
-}
-
-priv struct Session { label: str, id: str, tabs: u64, active: u64 }
-
-/// Rex writes an empty list as `{}`. Anything else that is not a list means its output changed.
-priv fn rex_list(v: std.json.Value, key: str) -> Vec<std.json.Value> fails { Problem } {
-    let got = try v.get(key)
-    let .Ok(found) = got else { return [] }
-    if found.is_null() || (found.is_object() && found.len() == 0) { return [] }
-    if !found.is_array() { fail Problem { message: "parse Rex state: expected Rex array" } }
-    let out: Vec<std.json.Value> = []
-    for i in 0..found.len() { if (try found.at(i)) is .Ok(x) { out.push(x.clone()) } }
-    out
-}
-
-priv fn rex_text(v: std.json.Value, key: str) -> str {
-    if (try v.get(key)) is .Ok(found) { found.as_str() ?? "" } else { "" }
-}
-
-priv fn parse_sessions(text: str) -> Vec<Session> fails { Problem } {
-    let root = try { std.json.decode_value_bytes(std.bytes.of_str(text).view_of(), 32)? } catch {
-        std.json.Bad { .. } => fail Problem { message: "parse Rex state: not JSON" }
-    }
-    let out: Vec<Session> = []
-    for s in rex_list(root, "sessions")? {
-        let windows = rex_list(s, "windows")?
-        let active: u64 = 0
-        for w in windows {
-            if (try w.get("active")) is .Ok(a) && (a.as_bool() ?? false) { active = active + 1 }
-        }
-        out.push(Session { label: rex_text(s, "label"), id: rex_text(s, "session_id"), tabs: windows.len(), active })
-    }
-    out
-}
-
-/// One Rex request that never starts its server.
-priv fn ask_rex(bin: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Problem } {
-    let argv: Vec<str> = [bin.clone()]
-    for a in args { argv.push(a.clone()) }
-    argv.push("--autostart=false")
-    let .Some(o) = probe(argv, REX_NS) else { fail Problem { message: "Rex CLI did not answer" } }
-    if !succeeded(o) { fail Problem { message: "Rex CLI failed: ${first_line("${o.stdout}${o.stderr}".trim())}" } }
-    o.stdout.clone()
-}
-
-priv fn rex_sessions(bin: str) -> Vec<Session> needs { std.sys.Process } fails { Problem } {
-    let listed = parse_sessions(ask_rex(bin, ["ls", "--json"])?)?
-    if listed.is_empty() { return listed }
-    parse_sessions(ask_rex(bin, ["do", "-s", listed[0].id.clone(), "-e", SNAPSHOT])?)?
-}
-
-/// `KIT_WORKSPACE_BACKEND`, else the config, else Rex.
-priv fn rex_is_backend() -> bool needs { std.sys.Env, std.sys.Fs } {
-    if std.sys.Env.var_non_empty("KIT_WORKSPACE_BACKEND") is .Some(v) { return v == "rex" }
-    try {
-        let doc = toml.parse(std.sys.Fs.read_text(config_path())?)?
-        let set = if doc.get_table("settings") is .Some(s) { s.get_str("workspace_backend") ?? "" } else { "" }
-        set.is_empty() || set == "rex"
-    } catch {
-        toml.Error { .. } => true
-        std.sys.IoError { .. } => true
-        std.Malformed { .. } => true
-    }
-}
-
 priv fn check_rex() -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let .Some(bin) = rex_binary() else {
-        if !rex_is_backend() { return Finding { health: .Skip, name: "rex", detail: "not installed" } }
+    if !rex_available() {
+        let backend = try workspace_backend()
+        if backend is .Ok(b) && b == .Herdr { return Finding { health: .Skip, name: "rex", detail: "not installed" } }
         return warn("rex", "not installed; Rex is the workspace backend", "install Rex, or set KIT_WORKSPACE_BACKEND=herdr")
     }
-    let got = try rex_sessions(bin)
+    let got = try read_rex("", false)
     match got {
         .Err(e) => warn("rex", "cannot read Rex state: ${first_line(e.message)}", "open the Rex app")
         .Ok(sessions) => {
             for s in sessions {
-                if s.tabs > 0 && s.active != 1 {
-                    return warn("rex", "session \"${s.label}\" reports ${s.active} active tabs, want 1; Rex output may have changed", "KIT_TEST_REX=1 go test -run Live ./internal/liftoff")
+                let active = [w.id.clone() for w in s.windows if w.active].len()
+                if !s.windows.is_empty() && active != 1 {
+                    return warn("rex", "session \"${s.label}\" reports ${active} active tabs, want 1; Rex output may have changed", "KIT_TEST_REX=1 go test -run Live ./internal/liftoff")
                 }
             }
             ok("rex", "${sessions.len()} sessions")
         }
     }
-}
-
-test "Rex snapshots" {
-    let s = parse_sessions("{\"sessions\":[{\"label\":\"a\",\"windows\":[{\"active\":true},{\"active\":false}]},{\"windows\":{}}]}")?
-    assert s.len() == 2 && s[0].tabs == 2 && s[0].active == 1 && s[1].tabs == 0
-    assert parse_sessions("{\"sessions\":{}}")?.is_empty()
-    assert (try parse_sessions("{\"sessions\":{\"a\":1}}")) is .Err(_)
-    assert (try parse_sessions("nope")) is .Err(_)
 }

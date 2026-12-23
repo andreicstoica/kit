@@ -1,0 +1,92 @@
+/// The pull request of each branch, asked of GitHub through `gh`.
+namespace kitcore
+
+/// `NONE` means that GitHub has no pull request for the branch, `UNKNOWN` that nobody could say.
+pub struct Pr { state: str, number: u64 = 0, url: str = "", draft: bool = false }
+
+pub struct PrFor { branch: str, pr: Pr }
+
+priv fn gh_job(tag: u64, l: Layout, words: Vec<str>) -> Job {
+    let argv: Vec<str> = ["gh"]
+    for w in words { argv.push(w.clone()) }
+    Job { tag, argv, cwd: l.master.clone(), env: ["GH_PROMPT_DISABLED=1"], seconds: 30, limit: 4 }
+}
+
+priv fn repo_job(tag: u64, l: Layout) -> Job { gh_job(tag, l, ["repo", "view", "--json", "nameWithOwner"]) }
+
+priv fn pulls_job(tag: u64, l: Layout, repo: str, branch: str) -> Job {
+    let owner = repo.split("/")[0].clone()
+    gh_job(tag, l, ["api", "repos/${repo}/pulls", "--method", "GET", "--paginate", "--slurp", "-f", "state=all", "-f", "head=${owner}:${branch}", "-f", "sort=created", "-f", "direction=desc", "-f", "per_page=100"])
+}
+
+priv fn json_of(text: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.decode_value_bytes(std.bytes.of_str(text).view_of(), 32)?
+}
+
+priv fn field_text(v: std.json.Value, key: str) -> str {
+    if (try v.get(key)) is .Ok(.Str { value }) { value.clone() } else { "" }
+}
+
+priv fn items_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v is .List { items } {
+        for i in 0..items.len() { out.push(items.get(i).clone()) }
+    }
+    out
+}
+
+/// `owner/name` out of `gh repo view`.
+priv fn parse_repo(text: str) -> str fails { Problem } {
+    let got = try json_of(text)
+    let repo = if got is .Ok(v) { field_text(v, "nameWithOwner") } else { "" }
+    let parts = repo.split("/")
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() { fail Problem { message: "gh did not name the GitHub repository" } }
+    repo
+}
+
+/// An open pull request beats a finished one, and otherwise the newest wins, so that an old closed
+/// one never speaks for a reused branch. Forks do not count.
+priv fn parse_pulls(text: str, repo: str, branch: str) -> Pr fails { Problem } {
+    let got = try json_of(text)
+    let .Ok(pages) = got else { fail Problem { message: "could not read GitHub's answer for ${branch}" } }
+    if !(pages is .List { .. }) { fail Problem { message: "could not read GitHub's answer for ${branch}" } }
+    let out = Pr { state: "NONE" }
+    let ours = std.text.ascii_lower_str(repo)
+    for page in items_of(pages) {
+        for p in items_of(page) {
+            let .Ok(head) = try p.get("head") else { continue }
+            let .Ok(from) = try head.get("repo") else { continue }
+            if field_text(head, "ref") != branch || std.text.ascii_lower_str(field_text(from, "full_name")) != ours { continue }
+            let number: u64 = if (try p.get("number")) is .Ok(n) { n.as_u64() ?? 0 } else { 0 }
+            let word = field_text(p, "state")
+            if word != "open" && word != "closed" { fail Problem { message: "GitHub gave PR #${number} the unknown state \"${word}\"" } }
+            let state = if !field_text(p, "merged_at").is_empty() { "MERGED" } else if word == "open" { "OPEN" } else { "CLOSED" }
+            if out.state == "OPEN" && state != "OPEN" { continue }
+            if (state == "OPEN" && out.state != "OPEN") || number > out.number {
+                out = Pr { state, number, url: field_text(p, "html_url"), draft: if (try p.get("draft")) is .Ok(d) { d.as_bool() ?? false } else { false } }
+            }
+        }
+    }
+    out
+}
+
+priv fn pulls(entries: str) -> str { "[[${entries}]]" }
+
+priv fn pull(number: u64, state: str, merged: bool, from: str) -> str {
+    let at = if merged { "\"merged_at\":\"2026-01-01T00:00:00Z\"," } else { "" }
+    "{\"number\":${number},\"state\":\"${state}\",${at}\"head\":{\"ref\":\"work\",\"repo\":{\"full_name\":\"${from}\"}}}"
+}
+
+priv fn seen(text: str) -> str fails { Problem } {
+    let p = parse_pulls(text, "test/repo", "work")?
+    "${p.state} ${p.number}"
+}
+
+test "TestRemotePRStatuses_HistoryAndFailures" {
+    assert seen("[[]]")? == "NONE 0"
+    assert seen(pulls("${pull(2, "closed", false, "test/repo")},${pull(1, "closed", true, "test/repo")}"))? == "CLOSED 2"
+    assert seen("[[${pull(2, "closed", false, "test/repo")}],[${pull(1, "open", false, "test/repo")}]]")? == "OPEN 1"
+    assert seen(pulls("${pull(3, "closed", false, "other/repo")},${pull(2, "open", false, "Test/Repo")}"))? == "OPEN 2"
+    assert (try seen("invalid JSON")) is .Err(_)
+    assert (try seen(pulls(pull(3, "unexpected", false, "test/repo")))) is .Err(_)
+}

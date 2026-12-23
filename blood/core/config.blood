@@ -10,6 +10,8 @@ pub struct Settings {
     editor: str = ""
     celery_concurrency: u64 = 0
     celery_max_tasks: u64 = 0
+    herdr_session: str = ""
+    rex_master_session: str = ""
 }
 
 pub struct Worktree {
@@ -35,6 +37,11 @@ pub struct Worktree {
     cleanup_drops_database: Option<bool> = .None
     /// What it decided about the saved Ghostty tabs.
     cleanup_removes_tabs: Option<bool> = .None
+    /// Nanoseconds since 1970, or zero when it was never used.
+    last_used: i64 = 0
+    rex_session: str = ""
+    herdr_workspace: str = ""
+    herdr_space: str = ""
 }
 
 pub struct Config {
@@ -47,6 +54,13 @@ priv fn text_of(t: toml.Value, key: str) -> str { t.get_str(key) ?? "" }
 priv fn count_of(t: toml.Value, key: str) -> u64 {
     let n = t.get_int(key) ?? 0
     if n > 0 { n.to_u64() } else { 0 }
+}
+
+/// Go Kit writes a TOML date-time and `bkit` a string.
+priv fn instant(t: toml.Value, key: str) -> i64 {
+    let text = if t.get_datetime(key) is .Some(d) { d.0.clone() } else { text_of(t, key) }
+    let at: Option<std.time.Timestamp> = try std.time.parse_rfc3339(std.text.replace(text, " ", "T"))
+    if at is .Some(a) && a.ns > 0 { a.ns } else { 0 }
 }
 
 /// Missing keys take their defaults, and unknown keys are ignored.
@@ -63,6 +77,8 @@ pub fn Config.parse(text: str) -> Config fails { toml.Error } {
             editor: text_of(s, "editor")
             celery_concurrency: count_of(s, "celery_concurrency")
             celery_max_tasks: count_of(s, "celery_max_tasks_per_child")
+            herdr_session: text_of(s, "herdr_session")
+            rex_master_session: text_of(s, "rex_master_session_id")
         }
     }
     if doc.get_table("worktrees") is .Some(.Table(entries)) {
@@ -82,6 +98,10 @@ pub fn Config.parse(text: str) -> Config fails { toml.Error } {
                 cleanup_pending: e.value.get_bool("cleanup_pending") ?? false
                 cleanup_drops_database: if e.value.get_table("cleanup") is .Some(k) { k.get_bool("drop_db") } else { .None }
                 cleanup_removes_tabs: if e.value.get_table("cleanup") is .Some(k) { k.get_bool("remove_gtab") } else { .None }
+                last_used: instant(e.value, "last_used")
+                rex_session: text_of(e.value, "rex_session_id")
+                herdr_workspace: text_of(e.value, "herdr_workspace_id")
+                herdr_space: text_of(e.value, "space")
             })
         }
     }

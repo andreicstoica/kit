@@ -1,0 +1,265 @@
+/// The `lineup` screen. It draws from local facts at once and fills in the rest as it arrives,
+/// with column widths that do not depend on what has arrived.
+namespace bkit
+
+pub struct Roster {
+    board: Option<kitcore.Board> = .None
+    parked: bool = false
+    tree: bool = false
+    /// Which worktree is selected, by name, so that a new board keeps it.
+    on: str = ""
+    /// Counts the asks, so that answers to an older one are dropped.
+    round: u64 = 0
+    problem: str = ""
+}
+
+pub enum Move { Stay, Redraw, Quit, Look(Ask), Open(str) }
+
+pub fn Roster.look(mut r: Roster) -> Ask {
+    r.round = r.round + 1
+    Ask.Lineup { round: r.round, parked: r.parked, tree: r.tree }
+}
+
+/// The names that can be selected, in the order they are drawn.
+priv fn Roster.order(r: Roster) -> Vec<str> {
+    let .Some(b) = r.board.clone() else { return [] }
+    if !r.tree { return [k.name.clone() for k in b.kits] }
+    let out: Vec<str> = []
+    for l in tree_leaves(b) { if l.kit is .Some(i) { out.push(b.kits[i].name.clone()) } }
+    out
+}
+
+priv fn position(names: Vec<str>, name: str) -> u64 {
+    for i in 0..names.len() { if names[i] == name { return i } }
+    0
+}
+
+pub fn Roster.key(mut r: Roster, k: Key) -> Move {
+    if k.is_interrupt() || k.code == terminal.KEY_ESCAPE || k.code == 'q' { return .Quit }
+    if k.code == 'r' { return .Look(r.look()) }
+    if k.code == 'p' {
+        r.parked = !r.parked
+        r.on = ""
+        return .Look(r.look())
+    }
+    if k.code == 't' {
+        r.tree = !r.tree
+        // Graphite and Postgres are only asked for the tree.
+        return if r.tree { Move.Look(r.look()) } else { .Redraw }
+    }
+    let names = r.order()
+    if names.is_empty() { return .Stay }
+    let at = position(names, r.on)
+    if k.code == terminal.KEY_ENTER { return .Open(names[at].clone()) }
+    if k.is_up() { if at > 0 { at = at - 1 } }
+    else if k.is_down() { if at + 1 < names.len() { at = at + 1 } }
+    else if k.code == 'g' || k.code == terminal.KEY_HOME { at = 0 }
+    else if k.code == 'G' || k.code == terminal.KEY_END { at = names.len() - 1 }
+    else { return .Stay }
+    r.on = names[at].clone()
+    .Redraw
+}
+
+/// What the old board knew about a worktree stands until the new answer replaces it.
+priv fn carry(old: kitcore.Board, mut new: kitcore.Board) {
+    for i in 0..new.kits.len() {
+        for k in old.kits {
+            if k.name != new.kits[i].name { continue }
+            new.kits[i].dirty = k.dirty
+            new.kits[i].ahead = k.ahead
+            new.kits[i].behind = k.behind
+            new.kits[i].terminal = if k.terminal is .Some(t) { .Some(t.clone()) } else { .None }
+            new.kits[i].stack = [s.clone() for s in k.stack]
+            new.kits[i].own_db = k.own_db
+        }
+    }
+    new.prs = [p.clone() for p in old.prs]
+}
+
+/// Takes in a board or a fact of the current round.
+pub fn Roster.hear(mut r: Roster, news: News) -> Reply {
+    match news {
+        .Lineup { round, board } => {
+            if round != r.round { return .Nothing }
+            let new = board.clone()
+            if r.board is .Some(old) { carry(old, mut new) }
+            r.board = .Some(new)
+        }
+        .Fact { round, fact } => {
+            if round != r.round { return .Nothing }
+            let .Some(b) = r.board.clone() else { return .Nothing }
+            if fact is .Pr { branch, pr } { b.prs = [p.clone() for p in b.prs if p.branch != branch] }
+            b.learn(fact)
+            r.board = .Some(b)
+        }
+        .Trouble(why) => { r.problem = why.clone() }
+        _ => return .Nothing
+    }
+    .Redraw
+}
+
+/// Columns in the order that they give up room, the most wanted first.
+priv fn wanted() -> Vec<Column> { [.Name, .Status, .Running, .PullRequest, .Branch, .Slot, .Terminal] }
+
+priv fn shown_columns() -> Vec<Column> { [.Name, .Slot, .Running, .Terminal, .Branch, .Status, .PullRequest] }
+
+priv fn size_of(b: kitcore.Board, c: Column) -> u64 {
+    match c {
+        .Name => std.num.min(widest(b, .Name), 32)
+        .Slot => 4
+        .Running => 7
+        .Terminal => 22
+        .Branch => std.num.min(widest(b, .Branch), 32)
+        .Status => 14
+        .PullRequest => 13
+    }
+}
+
+/// The session column shows what needs attention; the counts of tabs and panes are in the details.
+priv fn brief(b: kitcore.Board, k: kitcore.Kit, c: Column) -> Bit {
+    let full = cell_of(b, k, c)
+    if c != .Terminal { return full }
+    let at = try std.text.find(full.text, " panes · ")
+    let .Ok(i) = at else { return full }
+    inked(full.text[i + " panes · ".len()..full.text.len()].clone(), full.ink)
+}
+
+/// The columns that fit and their widths. Only names and branches, which are known at the start,
+/// affect them.
+priv fn columns_for(b: kitcore.Board, width: u64) -> (Vec<Column>, Vec<u64>) {
+    let used: u64 = 2
+    let fits: Vec<Column> = []
+    for c in wanted() {
+        let need = size_of(b, c) + 2
+        // Narrow terminals still show the session column, cut short.
+        if c == .Terminal && used + need > width && used + 12 <= width { fits.push(c); used = width; continue }
+        if fits.is_empty() || used + need <= width + 2 { fits.push(c); used = used + need }
+    }
+    let columns = [c for c in shown_columns() if fits.contains(c)]
+    let widths = [size_of(b, c) for c in columns]
+    let total: u64 = 2
+    for w in widths { total = total + w + 2 }
+    for i in 0..columns.len() {
+        if columns[i] == .Terminal && total > width + 2 && widths[i] > total - width - 2 { widths[i] = widths[i] - (total - width - 2) }
+    }
+    (columns, widths)
+}
+
+/// The first of `room` lines to draw, so that line `at` is among them.
+priv fn window(out: Vec<Vec<Bit>>, at: u64, room: u64) -> Vec<Vec<Bit>> {
+    let first = first_row(at, out.len(), room)
+    [out[i].clone() for i in first..std.num.min(first + room, out.len())]
+}
+
+priv fn mark(line: Vec<Bit>, selected: bool) -> Vec<Bit> {
+    let out: Vec<Bit> = [strong(if selected { "> " } else { "  " }, .Accent)]
+    for b in line { out.push(Bit { text: b.text.clone(), ink: b.ink, bold: b.bold || (selected && b.ink == .Text) }) }
+    out
+}
+
+/// The selected worktree in full, which the columns may have cut or left out.
+priv fn details(b: kitcore.Board, name: str) -> Vec<Vec<Bit>> {
+    for k in b.kits {
+        if k.name != name { continue }
+        let session = k.terminal ?? "…"
+        let second: Vec<Bit> = [inked("${b.terminal}: ${session}", .Dim)]
+        if !k.master && b.pr(k.branch) is .Some(pr) && !pr.url.is_empty() { second.push(inked(" · ${pr.url}", .Dim)) }
+        return [[inked("${k.path}${if k.branch.is_empty() { "" } else { " · ${k.branch}" }}", .Dim)], second]
+    }
+    [[], []]
+}
+
+pub fn Roster.lines(mut r: Roster, width: u64, height: u64) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = [[strong(if r.parked { "bkit lineup · parked" } else { "bkit lineup" }, .Accent)], []]
+    let hints: Vec<Hint> = [hint("↑/↓", "move"), hint("enter", "actions"), hint("t", if r.tree { "table" } else { "tree" }), hint("p", if r.parked { "active" } else { "parked" }), hint("r", "refresh"), hint("esc", "exit")]
+    let foot = footer(hints, width)
+    let .Some(b) = r.board.clone() else {
+        out.push([inked("looking around", .Dim)])
+        out.push([])
+        for f in foot { out.push(f.clone()) }
+        return out
+    }
+    let names = r.order()
+    if !names.is_empty() && !names.contains(r.on) { r.on = names[0].clone() }
+
+    let rows: Vec<Vec<Bit>> = []
+    let at: u64 = 0
+    if r.tree {
+        for l in tree_leaves(b) {
+            let selected = if l.kit is .Some(i) { b.kits[i].name == r.on } else { false }
+            if selected { at = rows.len() }
+            rows.push(mark(l.line, selected))
+        }
+    } else if b.kits.is_empty() {
+        rows.push(mark(empty_note(b), false))
+    } else {
+        let fitted = columns_for(b, width)
+        out.push(mark(row_of([strong(title_of(c, b.terminal), .Accent) for c in fitted.0], fitted.1), false))
+        for i in 0..b.kits.len() {
+            let selected = b.kits[i].name == r.on
+            if selected { at = i }
+            rows.push(mark(row_of([brief(b, b.kits[i], c) for c in fitted.0], fitted.1), selected))
+        }
+    }
+
+    // Room for the heading, the blank lines, the details, the status line and the hints.
+    let around = out.len() + foot.len() + 6
+    for l in window(rows, at, if height > around { height - around } else { 1 }) { out.push(l.clone()) }
+    out.push([])
+    for l in details(b, r.on) { out.push(l.clone()) }
+    // Always there, so that a late answer moves nothing.
+    let quiet = if !r.tree && celery_line(b) is .Some(line) { plain(line) } else { "" }
+    let remote = if !b.checked { "checking GitHub…" } else { remote_trouble(b) }
+    out.push([inked(std.text.join([x.clone() for x in [quiet, remote] if !x.is_empty()], " · "), .Dim)])
+    out.push([])
+    for f in foot { out.push(f.clone()) }
+    out
+}
+
+priv fn kit(name: str) -> kitcore.Kit {
+    kitcore.Kit { name: name.clone(), emoji: "", path: "/w/${name}", branch: name.clone(), master: name == "master", slot: .Some(1), legacy: false, missing: false, services: [], stack: [] }
+}
+
+priv fn board() -> kitcore.Board {
+    kitcore.Board { master: "/w/master", main_branch: "master", parked: false, terminal: "REX", kits: [kit("master"), kit("otter")], remote: [], celery: .None, prs: [] }
+}
+
+priv fn drawn(mut r: Roster, width: u64) -> Vec<str> { [plain(l) for l in r.lines(width, 30)] }
+
+test "late answers change cells and move nothing" {
+    let r = Roster {}
+    let _ = r.look()
+    let _ = r.hear(News.Lineup { round: 1, board: board() })
+    let before = drawn(mut r, 110)
+    for fact in [kitcore.Fact.Dirty { kit: 1, dirty: true }, .Distance { kit: 1, ahead: 3, behind: 120 }, .Terminal { kit: 1, text: "3 tabs · 4 panes · 1 blocked" }, .Pr { branch: "otter", pr: kitcore.Pr { state: "OPEN", number: 12345, url: "https://x/12345" } }, .Checked] {
+        let _ = r.hear(News.Fact { round: 1, fact: fact.clone() })
+    }
+    let after = drawn(mut r, 110)
+    assert after.len() == before.len()
+    assert after[2] == before[2]
+    let text = std.text.join(after, "\n")
+    assert text.contains("dirty ↑3↓120") && text.contains("#12345 open") && !text.contains("checking GitHub")
+    // The column leads with what needs attention, and the details keep the counts.
+    assert drawn(mut r, 130)[4].contains("  1 blocked")
+}
+
+test "an answer to an earlier ask is dropped, and a new board keeps what was known" {
+    let r = Roster {}
+    let _ = r.look()
+    let _ = r.hear(News.Lineup { round: 1, board: board() })
+    let _ = r.hear(News.Fact { round: 1, fact: .Dirty { kit: 1, dirty: false } })
+    assert r.key(Key { code: 'r' }) is .Look(_)
+    assert r.hear(News.Fact { round: 1, fact: .Dirty { kit: 0, dirty: true } }) is .Nothing
+    let _ = r.hear(News.Lineup { round: 2, board: board() })
+    let text = std.text.join(drawn(mut r, 110), "\n")
+    assert text.contains("clean") && !text.contains("dirty")
+}
+
+test "enter opens the selected worktree" {
+    let r = Roster {}
+    let _ = r.look()
+    let _ = r.hear(News.Lineup { round: 1, board: board() })
+    let _ = drawn(mut r, 80)
+    assert r.key(Key { code: 'j' }) is .Redraw
+    assert r.key(Key { code: terminal.KEY_ENTER }) is .Open(name) && name == "otter"
+}

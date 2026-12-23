@@ -3,11 +3,11 @@ namespace kitcore
 
 priv struct Space { id: str, label: str, checkout: str }
 
-priv struct Tab { id: str, space: str, label: str }
+priv struct HerdTab { id: str, space: str, label: str }
 
-priv struct HerdrPane { id: str, tab: str, space: str, cwd: str }
+priv struct HerdPane { id: str, tab: str, space: str, cwd: str }
 
-priv struct Herd { spaces: Vec<Space>, tabs: Vec<Tab>, panes: Vec<HerdrPane> }
+priv struct Herd { spaces: Vec<Space>, tabs: Vec<HerdTab>, panes: Vec<HerdPane> }
 
 /// Accepts the enveloped answer and the older flat one. An answer that cannot be read is an error,
 /// never an empty herd, which would read as "the workspace does not exist".
@@ -21,8 +21,8 @@ priv fn parse_herd(text: str) -> Herd fails { Problem } {
     if !has_key(doc, "workspaces") { fail Problem { message: "parse Herdr snapshot: no workspaces in the answer" } }
     let h = Herd { spaces: [], tabs: [], panes: [] }
     for w in list_at(doc, "workspaces")? { h.spaces.push(Space { id: text_at(w, "workspace_id"), label: text_at(w, "label"), checkout: text_at(member(w, "worktree"), "checkout_path") }) }
-    for t in list_at(doc, "tabs")? { h.tabs.push(Tab { id: text_at(t, "tab_id"), space: text_at(t, "workspace_id"), label: text_at(t, "label") }) }
-    for p in list_at(doc, "panes")? { h.panes.push(HerdrPane { id: text_at(p, "pane_id"), tab: text_at(p, "tab_id"), space: text_at(p, "workspace_id"), cwd: text_at(p, "cwd") }) }
+    for t in list_at(doc, "tabs")? { h.tabs.push(HerdTab { id: text_at(t, "tab_id"), space: text_at(t, "workspace_id"), label: text_at(t, "label") }) }
+    for p in list_at(doc, "panes")? { h.panes.push(HerdPane { id: text_at(p, "pane_id"), tab: text_at(p, "tab_id"), space: text_at(p, "workspace_id"), cwd: text_at(p, "cwd") }) }
     h
 }
 
@@ -162,7 +162,7 @@ priv fn open_herdr_locked(name: str, path: str, layout: str, tabs: Vec<str>) -> 
         id = herd.spaces[i].id.clone()
         // Spaces from before the emoji take it on; a name that the user chose stays.
         if herd.spaces[i].label != label && label_matches(herd.spaces[i].label, name) {
-            let _ = try run_herdr(["workspace", "rename", id.clone(), label.clone()])
+            try { let _ = run_herdr(["workspace", "rename", id.clone(), label.clone()])? } catch { Problem { .. } => {} }
         }
     } else {
         let made = try run_herdr(["workspace", "create", "--cwd", path.clone(), "--label", label.clone(), "--no-focus"])

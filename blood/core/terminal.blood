@@ -59,18 +59,16 @@ pub fn TermConfig.other_owner(c: TermConfig, name: str, key: str, id: str) -> st
     ""
 }
 
-priv fn argv0_name() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let (pid, _) = std.sys.Fs.temp_seed("")
-    let line = output_of("/", ["/bin/ps", "-o", "command=", "-p", "${pid}"]) ?? ""
-    let parts = line.split(" ")
-    base_name(parts[0])
+/// The name this program was started by.
+priv fn started_as() -> str needs { std.sys.Env } {
+    if std.os.argv0_bytes() is .Some(b) { base_name(std.text.from_utf8_lossy(b.view_of())) } else { "" }
 }
 
 /// The environment, then the name `kit-herdr`, then the config, then Rex. A config that cannot be
 /// read is an error, because it must never send a command to the other program.
-pub fn workspace_backend() -> Backend needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+pub fn workspace_backend() -> Backend needs { std.sys.Env, std.sys.Fs } fails { Problem } {
     let value = std.sys.Env.var_non_empty("KIT_WORKSPACE_BACKEND") ?? ""
-    if value.is_empty() && argv0_name() == "kit-herdr" { value = "herdr" }
+    if value.is_empty() && started_as() == "kit-herdr" { value = "herdr" }
     if value.is_empty() { value = load_terminal_config()?.setting("workspace_backend") }
     if value.is_empty() { .Rex } else { parse_backend(value)? }
 }
@@ -132,12 +130,12 @@ priv fn tab_command(name: str, tab: str, me: str) -> str needs { std.sys.Env } {
     }
 }
 
-priv struct Pane { command: str, cwd: str }
+priv struct Split { command: str, cwd: str }
 
-priv fn pane(command: str, cwd: str) -> Pane { Pane { command: command.clone(), cwd: cwd.clone() } }
+priv fn pane(command: str, cwd: str) -> Split { Split { command: command.clone(), cwd: cwd.clone() } }
 
 /// The panes of one tab, for Herdr and Ghostty. An empty command is a plain shell.
-priv fn tab_panes(name: str, path: str, tab: str, me: str) -> Vec<Pane> needs { std.sys.Env } {
+priv fn tab_panes(name: str, path: str, tab: str, me: str) -> Vec<Split> needs { std.sys.Env } {
     match tab {
         "frontend" => [pane(tail_logs(name, [.App]), "${path}/frontend/app"), pane(tail_logs(name, [.Admin]), "${path}/frontend/admin")]
         "backend" => [pane(tail_logs(name, [.Api]), "${path}/backend"), pane(tail_logs(name, [.AdminBe]), "${path}/backend")]

@@ -263,7 +263,7 @@ priv fn open_rex_locked(name: str, path: str, layout: str) -> str
         let kept = try edit_config(owner, changes)
         if !(kept is .Ok(true)) {
             // An unrecorded session would hold the label forever.
-            let _ = try run_rex(["kill", id.clone()], false)
+            try { let _ = run_rex(["kill", id.clone()], false)? } catch { Problem { .. } => {} }
             fail Problem { message: "save new Rex session mapping: ${if kept is .Err(e) { e.message.clone() } else { "${name} is no longer in the config" }}" }
         }
         // Window IDs of a replaced session mean nothing.

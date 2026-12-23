@@ -7,7 +7,7 @@ namespace bkit
 pub struct Survey { places: Vec<kitcore.Place>, here: str, problem: str = "" }
 
 @derive(Copy, Eq)
-priv enum Page { Menu, Waiting, Place, Flow, Logs, Design, Wash, Open }
+priv enum Page { Menu, Waiting, Place, Flow, Logs, Design, Wash, Open, Lineup, Act }
 
 pub struct Home {
     page: Page
@@ -27,7 +27,12 @@ pub struct Home {
     logs: Logs
     wizard: Wizard
     scrub: Scrub
+    roster: Roster
+    /// The worktree picked on the `lineup` screen, which then counts as the one to act on.
+    chosen: str = ""
     only: Vec<kitcore.Service>
+    /// The terminal layout that `open` was asked for.
+    layout: str = ""
     /// Where a worktree can open, and whether Rex is the preferred terminal.
     targets: Vec<kitcore.OpenTarget>
     rex: bool = false
@@ -40,7 +45,7 @@ pub struct Home {
 }
 
 priv fn items() -> Vec<(str, str)> {
-    [("play", "start a worktree"), ("pause", "stop a worktree"), ("restart", "stop and start a worktree"), ("log", "read a worktree's logs"), ("links", "show a worktree's URLs"), ("open", "open a worktree in an editor, Rex or Herdr"), ("design", "create a worktree"), ("wash", "remove a worktree"), ("diff", "changes since the main branch"), ("doctor", "check your setup")]
+    [("play", "start a worktree"), ("pause", "stop a worktree"), ("restart", "stop and start a worktree"), ("log", "read a worktree's logs"), ("lineup", "see what every worktree is doing"), ("open", "open a worktree in an editor, Rex or Herdr"), ("design", "create a worktree"), ("wash", "remove a worktree"), ("diff", "changes since the main branch"), ("doctor", "check your setup")]
 }
 
 /// Opens the menu, or goes straight to `item` when it is not empty. `dir` is the current directory
@@ -51,7 +56,7 @@ pub fn Home.new(item: str, only: Vec<kitcore.Service>, runs: str, dir: str, root
         page: if item.is_empty() { .Menu } else { .Waiting }
         direct: !item.is_empty()
         picker: Picker.new("bkit · what do you want to do?", rows)
-        item: item.clone(), places: [], early: [], flow: Flow.new(.Play, [], "", []), logs: Logs.new("", ""), wizard: Wizard.new(root), scrub: Scrub.new("")
+        item: item.clone(), places: [], early: [], flow: Flow.new(.Play, [], "", []), logs: Logs.new("", ""), wizard: Wizard.new(root), scrub: Scrub.new(""), roster: Roster {}
         targets: [], opener: Opener.new("open", "", []), only: only.clone(), runs: runs.clone(), dir: dir.clone()
     }
 }
@@ -59,9 +64,29 @@ pub fn Home.new(item: str, only: Vec<kitcore.Service>, runs: str, dir: str, root
 /// The work to do as soon as the screen opens. `name` is a worktree that was given beforehand.
 pub fn Home.opening(mut h: Home, name: str) -> Option<Ask> {
     if h.page != .Waiting { return .None }
+    if h.item == "lineup" { return .Some(h.call_roll()) }
     if h.item == "wash" && !name.is_empty() && h.settle(name) is .Do(ask) { return .Some(ask.clone()) }
     if h.item == "open" || h.item == "swap" { h.name = name.clone() }
     .Some(h.look())
+}
+
+priv fn Home.call_roll(mut h: Home) -> Ask {
+    h.page = .Lineup
+    h.roster.look()
+}
+
+/// What can be done with the worktree `name` from the lineup. Master is never put aside or washed.
+priv fn actions(name: str, parked: bool) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("play", "start it"), ("pause", "stop it"), ("restart", "stop and start it"), ("log", "read its logs"), ("links", "show its URLs"), ("open", "open it in an editor, Rex or Herdr")]
+    if name == "master" { return out }
+    out.push(("diff", "changes since the main branch"))
+    out.push(if parked { ("resume", "show it in the lineup again") } else { ("park", "stop it and put it aside") })
+    out.push(("wash", "remove it"))
+    out
+}
+
+priv fn action_picker(name: str, parked: bool) -> Picker {
+    Picker.new("bkit lineup · ${name}", [Choice { name: x.0.clone(), row: [inked(fit(x.0, 9), .Text), inked(x.1, .Dim)] } for x in actions(name, parked)])
 }
 
 priv fn Home.look(h: Home) -> Ask { if h.item == "design" { Ask.Names } else { Ask.Survey { dir: h.dir.clone() } } }
@@ -93,6 +118,29 @@ pub fn Home.key(mut h: Home, k: Key) -> Reply {
         .Open => h.opener.key(k)
         .Logs => h.logs.key(k)
         .Wash => h.scrub.key(k)
+        .Lineup => match h.roster.key(k) {
+            .Stay => .Nothing
+            .Redraw => .Redraw
+            .Quit => .Quit
+            .Look(ask) => .Do(ask.clone())
+            .Open(name) => {
+                h.chosen = name.clone()
+                h.picker = action_picker(name, h.roster.parked)
+                h.page = .Act
+                .Redraw
+            }
+        }
+        .Act => if k.is_interrupt() { .Quit } else { match h.picker.key(k) {
+            .Nothing => .Nothing
+            .Redraw => .Redraw
+            .Cancel => { h.page = .Lineup; .Redraw }
+            .Chose(i) => {
+                h.item = actions(h.chosen, h.roster.parked)[i].0.clone()
+                if h.item != "play" && h.item != "pause" { return h.settle(h.chosen.clone()) }
+                h.page = .Waiting
+                .Do(h.look())
+            }
+        } }
         .Menu | .Place => match h.picker.key(k) {
             .Nothing => .Nothing
             .Redraw => .Redraw
@@ -102,6 +150,7 @@ pub fn Home.key(mut h: Home, k: Key) -> Reply {
                 h.item = items()[i].0.clone()
                 if h.item == "slots" || h.item == "doctor" { return .Quit }
                 // The menu stays up until the worktrees are known.
+                if h.item == "lineup" { return .Do(h.call_roll()) }
                 h.page = .Waiting
                 .Do(h.look())
             }
@@ -115,6 +164,12 @@ pub fn Home.hear(mut h: Home, news: News) -> Reply {
         .Design => h.wizard.hear(news)
         .Logs => h.logs.hear(news)
         .Wash => h.scrub.hear(news)
+        // Answers keep arriving while the actions are up.
+        .Lineup | .Act => {
+            if news is .Trouble(why) { h.problem = why.clone(); return .Quit }
+            let seen = h.roster.hear(news)
+            if h.page == .Lineup { seen } else { .Nothing }
+        }
         .Waiting => {
             let out = match news {
                 .Surveyed(s) => h.arrive(s)
@@ -139,7 +194,7 @@ pub fn Home.hear(mut h: Home, news: News) -> Reply {
 /// Opens the page that the chosen item leads to.
 priv fn Home.arrive(mut h: Home, s: Survey) -> Reply {
     // Master only counts when named, because acting on it is rarely meant.
-    let here = if s.here == "master" { "" } else { s.here.clone() }
+    let here = if !h.chosen.is_empty() { h.chosen.clone() } else if s.here == "master" { "" } else { s.here.clone() }
     h.places = [p.clone() for p in s.places]
     if h.item == "play" || h.item == "pause" {
         let job = if h.item == "play" { Job.Play } else { Job.Pause }
@@ -202,13 +257,15 @@ pub fn Home.lines(mut h: Home, now: u64, width: u64, height: u64) -> Vec<Vec<Bit
         .Logs => h.logs.lines(width, height)
         .Wash => h.scrub.lines(now, width)
         .Open => h.opener.picker.lines(width, height)
+        .Lineup => h.roster.lines(width, height)
+        .Act => h.picker.lines(width, height)
     }
 }
 
 test "open goes from the menu to the places of one worktree" {
     let h = at_home("")
     h.targets = [kitcore.OpenTarget { name: "Zed", desc: "" }, kitcore.OpenTarget { name: "Rex workspace", desc: "", kind: .Rex }]
-    assert h.key(Key { code: '9' }) is .Do(.Survey { .. })
+    assert h.key(Key { code: '6' }) is .Do(.Survey { .. })
     assert h.hear(News.Surveyed(Survey { places: spots(), here: "otter" })) is .Redraw
     assert text_of_lines(h.lines(0, 80, 24)).contains("where to open otter")
     assert h.key(Key { code: '2' }) is .Quit
@@ -266,4 +323,23 @@ test "wash always asks which worktree, and never offers master" {
     assert h.key(Key { code: '1' }) is .Do(.Scan { name, .. }) && name == "otter"
     let named = at_home("wash")
     assert named.opening("stray") is .Some(.Scan { name, .. }) && name == "stray"
+}
+
+test "lineup leads to the actions for the selected worktree, and back" {
+    let h = at_home("lineup")
+    assert h.opening("") is .Some(.Lineup { .. })
+    let board = kitcore.Board { master: "/m", main_branch: "master", parked: false, terminal: "REX", remote: [], celery: .None, prs: [], kits: [kitcore.Kit { name: "otter", emoji: "", path: "/w/otter", branch: "otter", master: false, slot: .Some(1), legacy: false, missing: false, services: [], stack: [] }] }
+    let _ = h.hear(News.Lineup { round: 1, board: board })
+    let _ = h.lines(0, 100, 30)
+    assert h.key(Key { code: terminal.KEY_ENTER }) is .Redraw
+    assert text_of_lines(h.lines(0, 100, 30)).contains("bkit lineup · otter")
+    assert h.key(Key { code: terminal.KEY_ESCAPE }) is .Redraw
+    let _ = h.key(Key { code: terminal.KEY_ENTER })
+    // wash
+    assert h.key(Key { code: '9' }) is .Do(.Scan { name, .. }) && name == "otter"
+}
+
+test "the lineup offers what fits the worktree" {
+    assert [a.0.clone() for a in actions("master", false)] == ["play", "pause", "restart", "log", "links", "open"]
+    assert [a.0.clone() for a in actions("otter", true)].contains("resume")
 }
