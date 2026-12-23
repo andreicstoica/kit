@@ -83,5 +83,5 @@ Blood does not take outside pull requests, so we contribute issues. For each pro
 
 ## Open decisions
 
-1. **Platform:** Blood binaries need macOS 15+ on Apple Silicon. Does anyone run Kit on an Intel Mac? Needed by M8.
+1. **Platform:** decided on Dec 22, 2026. Blood binaries need macOS 15+ on Apple Silicon, and Intel Macs are not supported.
 2. **Distribution:** Go Kit installs with `go install`. Blood Kit would ship prebuilt binaries instead. Needed by M8.
