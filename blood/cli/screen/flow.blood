@@ -186,12 +186,13 @@ pub fn Flow.failed(f: Flow) -> bool {
     false
 }
 
-priv const SPIN: [str; 8] = ["⠮⠇", "⠧⠇", "⠯⠆", "⠯⠅", "⠯⠃", "⠏⠇", "⠫⠇", "⠭⠇"]
+/// A ring as tall and wide as the two cells that a terminal gives the check mark.
+priv const SPIN: [str; 12] = ["⠉⣹", "⢈⣹", "⣀⣹", "⣄⣸", "⣆⣰", "⣇⣠", "⣏⣀", "⣏⡁", "⣏⠉", "⡏⠙", "⠏⠹", "⠋⢹"]
 
 priv fn Flow.mark(f: Flow, step: Option<kitcore.Step>) -> Bit {
     let .Some(s) = step else { return inked("○ ", .Dim) }
     match s {
-        .Running => inked(SPIN[(f.now / 100_000_000) % 8], .Accent)
+        .Running => inked(SPIN[(f.now / 100_000_000) % 12], .Accent)
         .Done => inked("✓ ", .Ok)
         .Skipped => inked("· ", .Dim)
         .Failed => inked("✗ ", .Err)
