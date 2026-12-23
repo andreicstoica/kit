@@ -164,6 +164,34 @@ func TestScreensStartAndStop(t *testing.T) {
 	}
 }
 
+// The menu and the page it opens share one full-screen session, so the shell never shows between them.
+func TestMenuPagesDoNotFlashTheShell(t *testing.T) {
+	name := wt + "steady"
+	f := services(t, map[string]int{name: 92})
+	f.ok(t, f.bkit, "play", name, "--only", "app")
+	for _, c := range []struct{ item, page, leave string }{
+		{"1", "pick a worktree to start", "\x1b"},
+		{"2", "pick a worktree to stop", "\x1b"},
+		{"4", "pick a worktree", "/steady\r\r"},
+	} {
+		s := f.open(t)
+		s.wait("what do you want to do?")
+		s.press(c.item)
+		s.wait(c.page)
+		s.press(c.leave)
+		if c.item == "4" {
+			s.wait("yarn started")
+			s.press("q")
+		}
+		s.end(0)
+		s.mu.Lock()
+		if n := bytes.Count(s.out.Bytes(), []byte("\x1b[?1049h")); n != 1 {
+			t.Errorf("menu item %s opened the full screen %d times, want once", c.item, n)
+		}
+		s.mu.Unlock()
+	}
+}
+
 // Closing the screen in the middle of a stop must still finish it.
 func TestClosingThePauseScreenFinishesTheStop(t *testing.T) {
 	name := wt + "leave"

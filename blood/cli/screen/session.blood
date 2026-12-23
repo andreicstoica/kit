@@ -100,23 +100,36 @@ priv fn printed(lines: Vec<Vec<Bit>>, p: Paint) -> str {
     out
 }
 
-pub struct Chooser { picker: Picker, chosen: Option<u64> = .None }
-
-/// Lets the user pick one of `picker`'s rows.
-priv fn choose(move picker: Picker, d: Desk) -> Option<u64>
-    needs { Machine, Terminal }
+/// Opens the menu, or the page of `item`, and does what the user settles on.
+priv fn run_home(item: str, only: Vec<kitcore.Service>, d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
 {
-    let s = Chooser { picker: move picker }
-    let _ = session(mut s, d, .None, 0,
-        { st, v, dark => let a = area(mut v); show(mut v, st.picker.lines(a.0, a.1), dark) },
-        { _, _ => Reply.Nothing },
-        { st, k => match st.picker.key(k) {
-            .Nothing => Reply.Nothing
-            .Redraw => Reply.Redraw
-            .Cancel => Reply.Quit
-            .Chose(i) => { st.chosen = .Some(i); Reply.Quit }
-        } })
-    s.chosen
+    let h = Home.new(item, only, kitcore.run_dir(""), std.sys.cwd()?)
+    let opening = h.opening()
+    let dark = session(mut h, d, opening, 100,
+        { st, v, dark => let a = area(mut v); let now = v.now(); show(mut v, st.lines(now, a.0, a.1), dark) },
+        { st, n => st.hear(n) },
+        { st, k => st.key(k) })
+    let ink = Paint { on: p.on, dark }
+    if h.page == .Flow { return conclude(h.flow, ink)? }
+    if !h.problem.is_empty() { fail kitcore.Problem { message: h.problem.clone() } }
+    match h.item {
+        "slots" => print(slots_text(d.config, ink))?
+        "links" => { if !h.name.is_empty() { print(links(d.config, h.name, ink))? } }
+        "restart" => { if !h.name.is_empty() { restart(d.config, d.layout, h.name, "", false, ink)? } }
+        "pause" => say("nothing is running")?
+        _ => {}
+    }
+}
+
+/// Leaves the outcome in the scrollback, after the screen has closed.
+priv fn conclude(f: Flow, p: Paint)
+    needs { std.sys.Env, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    print(printed(f.summary(kitcore.run_dir(f.name)), p))?
+    if f.failed() { fail kitcore.Problem { message: "bkit ${verb(f.job)} did not finish cleanly" } }
 }
 
 priv fn run_flow(mut f: Flow, d: Desk, opening: Option<Ask>, p: Paint)
@@ -132,8 +145,7 @@ priv fn run_flow(mut f: Flow, d: Desk, opening: Option<Ask>, p: Paint)
         },
         { st, n => st.hear(n) },
         { st, k => st.key(k) })
-    print(printed(f.summary(kitcore.run_dir(f.name)), Paint { on: p.on, dark }))?
-    if f.failed() { fail kitcore.Problem { message: "bkit ${verb(f.job)} did not finish cleanly" } }
+    conclude(f, Paint { on: p.on, dark })?
 }
 
 priv fn run_logs(name: str, only: Vec<kitcore.Service>, d: Desk)

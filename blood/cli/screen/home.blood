@@ -1,0 +1,167 @@
+/// The menu and the page behind each of its items. They share one session, so moving between them
+/// never shows the shell underneath.
+namespace bkit
+
+/// What `Survey` finds out: every worktree, the one that `bkit` was started in, and why nothing
+/// could be started, if so.
+pub struct Survey { places: Vec<kitcore.Place>, here: str, problem: str = "" }
+
+@derive(Copy, Eq)
+priv enum Page { Menu, Waiting, Place, Flow, Logs }
+
+pub struct Home {
+    page: Page
+    /// The menu, then the worktrees when an item needs one.
+    picker: Picker
+    /// The chosen menu item.
+    item: str
+    /// The chosen worktree, for `log`, `links` and `restart`.
+    name: str = ""
+    problem: str = ""
+    places: Vec<kitcore.Place>
+    /// Keys pressed before the page they are meant for was ready.
+    early: Vec<Key>
+    flow: Flow
+    logs: Logs
+    only: Vec<kitcore.Service>
+    /// Where the logs of all worktrees are.
+    runs: str
+    dir: str
+}
+
+priv fn items() -> Vec<(str, str)> {
+    [("play", "start a worktree"), ("pause", "stop a worktree"), ("restart", "stop and start a worktree"), ("log", "read a worktree's logs"), ("links", "show a worktree's URLs"), ("slots", "show port-slot allocations")]
+}
+
+/// Opens the menu, or goes straight to `item` when it is not empty. `dir` is the current directory
+/// and `only` the services that the log viewer starts with.
+pub fn Home.new(item: str, only: Vec<kitcore.Service>, runs: str, dir: str) -> Home {
+    let rows = [Choice { name: x.0.clone(), row: [inked(fit(x.0, 9), .Text), inked(x.1, .Dim)] } for x in items()]
+    Home {
+        page: if item.is_empty() { .Menu } else { .Waiting }
+        picker: Picker.new("bkit · what do you want to do?", rows)
+        item: item.clone(), places: [], early: [], flow: Flow.new(.Play, [], "", []), logs: Logs.new("", "")
+        only: only.clone(), runs: runs.clone(), dir: dir.clone()
+    }
+}
+
+/// The work to do as soon as the screen opens.
+pub fn Home.opening(h: Home) -> Option<Ask> { if h.page == .Waiting { .Some(h.look()) } else { .None } }
+
+priv fn Home.look(h: Home) -> Ask { Ask.Survey { dir: h.dir.clone() } }
+
+pub fn Home.key(mut h: Home, k: Key) -> Reply {
+    match h.page {
+        .Waiting => {
+            if k.is_interrupt() { h.item = ""; return .Quit }
+            h.early.push(k.clone())
+            .Nothing
+        }
+        .Flow => h.flow.key(k)
+        .Logs => h.logs.key(k)
+        .Menu | .Place => match h.picker.key(k) {
+            .Nothing => .Nothing
+            .Redraw => .Redraw
+            .Cancel => { h.item = ""; .Quit }
+            .Chose(i) => {
+                if h.page == .Place { return h.settle(h.places[i].name.clone()) }
+                h.item = items()[i].0.clone()
+                if h.item == "slots" { return .Quit }
+                // The menu stays up until the worktrees are known.
+                h.page = .Waiting
+                .Do(h.look())
+            }
+        }
+    }
+}
+
+pub fn Home.hear(mut h: Home, news: News) -> Reply {
+    match h.page {
+        .Flow => h.flow.hear(news)
+        .Logs => h.logs.hear(news)
+        .Waiting => {
+            let .Surveyed(s) = news else { return .Nothing }
+            let out = h.arrive(s)
+            for k in std.mem.take(mut h.early) {
+                match h.key(k) {
+                    .Nothing | .Redraw => {}
+                    .Quit => return .Quit
+                    // Work that an early key asks for replaces the page's own.
+                    .Do(ask) => out = Reply.Do(ask.clone())
+                }
+            }
+            out
+        }
+        _ => .Nothing
+    }
+}
+
+/// Opens the page that the chosen item leads to.
+priv fn Home.arrive(mut h: Home, s: Survey) -> Reply {
+    // Master only counts when named, because acting on it is rarely meant.
+    let here = if s.here == "master" { "" } else { s.here.clone() }
+    h.places = [p.clone() for p in s.places]
+    if h.item == "play" || h.item == "pause" {
+        let job = if h.item == "play" { Job.Play } else { Job.Pause }
+        if job == .Pause { h.places = [p.clone() for p in s.places if p.running > 0 || p.name == here] }
+        if job == .Play && !s.problem.is_empty() { h.problem = s.problem.clone(); return .Quit }
+        if h.places.is_empty() { return .Quit }
+        h.page = .Flow
+        h.flow = Flow.new(job, h.places, here, if job == .Play { default_services(false) } else { [] })
+        return if h.flow.opening() is .Some(ask) { Reply.Do(ask.clone()) } else { .Redraw }
+    }
+    if !here.is_empty() { return h.settle(here) }
+    h.page = .Place
+    h.picker = place_picker("bkit ${h.item} · pick a worktree", h.places)
+    .Redraw
+}
+
+/// Goes on with worktree `name`. Only the logs have a page; the rest prints below the prompt.
+priv fn Home.settle(mut h: Home, name: str) -> Reply {
+    h.name = name.clone()
+    if h.item != "log" { return .Quit }
+    h.page = .Logs
+    h.logs = Logs.new(name, std.path.join(h.runs, name))
+    if !h.only.is_empty() { h.logs.on = [h.only.contains(s) for s in h.logs.services] }
+    .Do(Ask.Follow { name: name.clone() })
+}
+
+pub fn Home.lines(mut h: Home, now: u64, width: u64, height: u64) -> Vec<Vec<Bit>> {
+    match h.page {
+        .Menu | .Waiting | .Place => h.picker.lines(width, height)
+        .Flow => { h.flow.clock(now); h.flow.lines(std.path.join(h.runs, h.flow.name), width, height) }
+        .Logs => h.logs.lines(width, height)
+    }
+}
+
+priv fn at_home(item: str) -> Home { Home.new(item, [], "/run", "/w") }
+
+test "the menu stays up until the worktrees are known, and keeps early keys" {
+    let h = at_home("")
+    assert h.key(Key { code: '1' }) is .Do(.Survey { .. })
+    assert text_of_lines(h.lines(0, 80, 24)).contains("what do you want to do?")
+    // Meant for the worktree picker.
+    assert h.key(Key { code: '2' }) is .Nothing
+    assert h.hear(News.Surveyed(Survey { places: spots(), here: "" })) is .Do(.Look { .. })
+    assert text_of_lines(h.lines(0, 80, 24)).contains("bkit play · otter")
+}
+
+test "being inside a worktree skips the picker, except in master" {
+    let h = at_home("log")
+    assert h.hear(News.Surveyed(Survey { places: spots(), here: "otter" })) is .Do(.Follow { name }) && name == "otter"
+    let m = at_home("log")
+    assert m.hear(News.Surveyed(Survey { places: spots(), here: "master" })) is .Redraw
+    assert text_of_lines(m.lines(0, 80, 24)).contains("bkit log · pick a worktree")
+    assert m.key(Key { code: '2' }) is .Do(.Follow { name }) && name == "otter"
+}
+
+test "nothing to pause closes the screen, and so do the pages that print" {
+    let h = at_home("pause")
+    let idle = [p.clone() for p in spots() if p.running == 0]
+    assert h.hear(News.Surveyed(Survey { places: idle, here: "" })) is .Quit
+    assert h.page == .Waiting
+    let l = at_home("links")
+    let _ = l.hear(News.Surveyed(Survey { places: spots(), here: "" }))
+    assert l.key(Key { code: '2' }) is .Quit
+    assert l.name == "otter"
+}

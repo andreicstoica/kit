@@ -3,6 +3,8 @@ namespace bkit
 
 /// Work that a screen asks for.
 pub enum Ask {
+    /// Every worktree, and which one contains `dir`.
+    Survey { dir: str },
     /// Which services of a worktree run.
     Look { name: str, slot: u64 },
     Play { name: str, services: Vec<kitcore.Service> },
@@ -14,6 +16,7 @@ pub enum Ask {
 
 /// What the worker reports back.
 pub enum News {
+    Surveyed(Survey),
     Live(Vec<kitcore.Service>),
     Steps(Vec<kitcore.Update>),
     /// Another worktree's worker holds the shared broker.
@@ -49,6 +52,10 @@ priv fn answer(c: kitcore.Config, l: kitcore.Layout, ask: Ask, stop: std.sync.Wa
     fails { kitcore.Problem }
 {
     match ask {
+        .Survey { dir } => {
+            let problem = if l.master_is_repo() { "" } else { no_master(l) }
+            tell(News.Surveyed(Survey { places: kitcore.places(c, l), here: l.containing(dir) ?? "", problem }))
+        }
         .Look { name, slot } => tell(News.Live(kitcore.live_services(name, kitcore.Ports.for_slot(slot), [])))
         .Play { name, services } => {
             kitcore.touch_last_used(name)?

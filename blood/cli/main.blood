@@ -96,18 +96,7 @@ priv fn feature_target(name: Option<str>, l: kitcore.Layout) -> str
     who
 }
 
-/// The worktree to work on: the one named, else the one around the current directory, else one
-/// that the user picks from `places`. Nothing means the user backed out.
-priv fn ask_target(name: Option<str>, d: Desk, title: str) -> Option<str>
-    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
-    fails { kitcore.Problem, std.sys.IoError }
-{
-    if name.is_some() || !interactive() { return .Some(feature_target(name, d.layout)?) }
-    if d.layout.containing(std.sys.cwd()?) is .Some(here) && here != "master" { return .Some(here) }
-    let all = kitcore.places(d.config, d.layout)
-    let i = choose(place_picker(title, all), d)
-    if i is .Some(n) { .Some(all[n].name.clone()) } else { .None }
-}
+priv fn no_master(l: kitcore.Layout) -> str { "master repo not found at ${l.master}" }
 
 /// The `play` and `pause` screens.
 priv fn flow(job: Job, name: Option<str>, only: str, no_celery: bool, d: Desk, p: Paint)
@@ -115,7 +104,7 @@ priv fn flow(job: Job, name: Option<str>, only: str, no_celery: bool, d: Desk, p
     fails { kitcore.Problem, std.sys.IoError }
 {
     let asked = kitcore.parse_services(only)?
-    if job == .Play && !d.layout.master_is_repo() { fail kitcore.Problem { message: "master repo not found at ${d.layout.master}" } }
+    if job == .Play && !d.layout.master_is_repo() { fail kitcore.Problem { message: no_master(d.layout) } }
     let here = if name is .Some(_) { target(name, d.layout)? } else { d.layout.containing(std.sys.cwd()?) ?? "" }
     let who = if here == "master" && name.is_none() { "" } else { here }
     if !who.is_empty() { let _ = d.layout.path_of(d.config, who)? }
@@ -129,24 +118,6 @@ priv fn flow(job: Job, name: Option<str>, only: str, no_celery: bool, d: Desk, p
     run_flow(mut f, d, opening, p)?
 }
 
-/// `bkit` alone: a menu of what it can do.
-priv fn menu(d: Desk, p: Paint)
-    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
-    fails { kitcore.Problem, std.sys.IoError }
-{
-    let items = [("play", "start a worktree"), ("pause", "stop a worktree"), ("restart", "stop and start a worktree"), ("log", "read a worktree's logs"), ("links", "show a worktree's URLs"), ("slots", "show port-slot allocations")]
-    let i = choose(Picker.new("bkit · what do you want to do?", [Choice { name: x.0.clone(), row: [inked(fit(x.0, 9), .Text), inked(x.1, .Dim)] } for x in items]), d)
-    let .Some(n) = i else { return }
-    let pick = items[n].0
-    if pick == "play" { return flow(.Play, .None, "", false, d, p)? }
-    if pick == "pause" { return flow(.Pause, .None, "", false, d, p)? }
-    if pick == "slots" { return print(slots_text(d.config, p))? }
-    let .Some(who) = ask_target(.None, d, "bkit ${pick} · pick a worktree")? else { return }
-    if pick == "restart" { restart(d.config, d.layout, who, "", false, p)? }
-    else if pick == "log" { run_logs(who, [], d) }
-    else { print(links(d.config, who, p))? }
-}
-
 priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
     needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
@@ -155,7 +126,7 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
     let l = kitcore.Layout.resolve(c.settings)
     let d = Desk { config: c.clone(), layout: l.clone(), dark }
     match cmd {
-        .Menu => menu(d, p)?
+        .Menu => run_home("", [], d, p)?
         .Slots => print(slots_text(c, p))?
         .Links { name } => print(links(c, target(name, l)?, p))?
         .Names => say(std.text.join(kitcore.known_names(c, l), "\n"))?
@@ -177,8 +148,8 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
         .Log { name, only, lines, follow, plain, delete_all, yes } => {
             if !delete_all && !follow && !plain && interactive() {
                 let asked = kitcore.parse_services(only ?? "")?
-                if ask_target(name, d, "bkit log · pick a worktree")? is .Some(who) { run_logs(who, asked, d) }
-                return
+                if name.is_none() { return run_home("log", asked, d, p)? }
+                return run_logs(target(name, l)?, asked, d)
             }
             let who = target(name, l)?
             if !delete_all { return log(who, only ?? "", lines, follow, p)? }
