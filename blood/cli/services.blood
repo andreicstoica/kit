@@ -58,14 +58,15 @@ priv fn stop_all(name: str, services: Vec<kitcore.Service>, ports: kitcore.Ports
     failed
 }
 
+/// Admin is opt-in: it is rarely needed, and its pair of servers costs the most.
+priv fn default_services(no_celery: bool) -> Vec<kitcore.Service> { if no_celery { [.App, .Api] } else { [.App, .Api, .Celery] } }
+
 priv fn play(c: kitcore.Config, l: kitcore.Layout, name: str, only: str, no_celery: bool, p: Paint)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.os.Libc }
     fails { kitcore.Problem, std.sys.IoError }
 {
     let asked = kitcore.parse_services(only)?
-    // Admin is opt-in: it is rarely needed, and its pair of servers costs the most.
-    let defaults: Vec<kitcore.Service> = if no_celery { [.App, .Api] } else { [.App, .Api, .Celery] }
-    let services = kitcore.ordered(if asked.is_empty() { defaults } else { asked })
+    let services = kitcore.ordered(if asked.is_empty() { default_services(no_celery) } else { asked })
     if !l.master_is_repo() { fail kitcore.Problem { message: "master repo not found at ${l.master}" } }
     let _ = l.path_of(c, name)?
     let _ = slot_of(c, name)?

@@ -1,0 +1,37 @@
+/// An assembly line that stamps a package and ships it.
+namespace bkit
+
+@derive(Copy)
+pub struct Factory { t: u64 = 0, frame: u64 = 0, x: f32 = 2.0, moving: bool = true, shipped: u64 = 0 }
+
+priv const BELT: i64 = 13
+
+pub fn Factory.step(mut f: Factory) {
+    f.t = f.t + 1
+    f.frame = f.frame + 1
+    if f.moving {
+        f.x = f.x + 0.6
+        if f.x >= 35.0 { f.shipped = f.shipped + 1; f.moving = false; f.t = 0 }
+    } else if f.t > 16 {
+        f.x = 2.0
+        f.moving = true
+        f.t = 0
+    }
+}
+
+pub fn Factory.paint(f: Factory, mut c: Canvas) {
+    c.across(1, WIDE - 2, BELT, "═", .Muted)
+    for x in 1..WIDE - 1 { if (x + f.frame.to_i64()) % 3 == 0 { c.text(x, BELT + 1, "╱", .Dim) } }
+    let presses: Vec<i64> = [9, 19, 28]
+    for x in presses {
+        c.down(x, 1, BELT - 3, "│", .Muted)
+        if f.moving && (f.x - x.to_f64().to_f32()).abs() < 1.0 {
+            c.text(x, BELT - 2, "▼", .Warn)
+            c.text(x, BELT - 1, "✦", .Warn)
+        } else {
+            c.text(x, BELT - 2, "┳", .Muted)
+        }
+    }
+    if f.moving { c.text(cell(f.x), BELT - 1, "▣", .Ok) } else { c.center(8, "SHIPPED!", .Ok) }
+    c.center(HIGH - 1, "shipped ${f.shipped}", .Dim)
+}

@@ -2,32 +2,40 @@
 namespace bkit
 
 @derive(Copy, Eq)
-pub enum Ink { Accent, Muted, Dim, Ok, Warn, Err }
+pub enum Ink { Text, Accent, Muted, Dim, Ok, Warn, Err, Api, AdminBe }
 
 /// Text for a terminal, or the same text without escapes for a pipe or `NO_COLOR`.
 @derive(Copy)
 pub struct Paint { on: bool, dark: bool }
 
-/// Light and dark values of Kit's palette, as SGR `r;g;b`.
-priv fn rgb(i: Ink, dark: bool) -> str {
+/// Light and dark values of Kit's palette, as `0xRRGGBB`. `Text` is the terminal's own color.
+pub fn Ink.rgb(i: Ink, dark: bool) -> u32 {
     match i {
-        .Accent => if dark { "93;211;158" } else { "15;138;78" }
-        .Muted => if dark { "154;165;177" } else { "63;71;80" }
-        .Dim => if dark { "108;112;134" } else { "124;133;144" }
-        .Ok => if dark { "166;227;161" } else { "31;127;63" }
-        .Warn => if dark { "249;226;175" } else { "154;103;0" }
-        .Err => if dark { "243;139;168" } else { "185;28;28" }
+        .Text => 0
+        .Accent => if dark { 0x5DD39E } else { 0x0F8A4E }
+        .Muted => if dark { 0x9AA5B1 } else { 0x3F4750 }
+        .Dim => if dark { 0x6C7086 } else { 0x7C8590 }
+        .Ok => if dark { 0xA6E3A1 } else { 0x1F7F3F }
+        .Warn => if dark { 0xF9E2AF } else { 0x9A6700 }
+        .Err => if dark { 0xF38BA8 } else { 0xB91C1C }
+        .Api => if dark { 0x89DCEB } else { 0x0060C0 }
+        .AdminBe => if dark { 0xCBA6F7 } else { 0x8B4FC6 }
     }
 }
 
+priv fn Paint.sgr(p: Paint, i: Ink) -> str {
+    let c = i.rgb(p.dark)
+    "38;2;${c >> 16};${(c >> 8) & 255};${c & 255}"
+}
+
 pub fn Paint.ink(p: Paint, i: Ink, s: str) -> str {
-    if !p.on { return s.clone() }
-    "\x1b[38;2;${rgb(i, p.dark)}m$s\x1b[0m"
+    if !p.on || i == .Text { return s.clone() }
+    "\x1b[${p.sgr(i)}m$s\x1b[0m"
 }
 
 pub fn Paint.bold(p: Paint, i: Ink, s: str) -> str {
     if !p.on { return s.clone() }
-    "\x1b[1;38;2;${rgb(i, p.dark)}m$s\x1b[0m"
+    if i == .Text { "\x1b[1m$s\x1b[0m" } else { "\x1b[1;${p.sgr(i)}m$s\x1b[0m" }
 }
 
 /// An OSC 8 link, which terminals make clickable.

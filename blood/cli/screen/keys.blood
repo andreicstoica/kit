@@ -1,0 +1,34 @@
+/// Keys as the screens see them.
+namespace bkit
+
+/// A key press, or pasted text with `code` 0.
+pub struct Key { code: u32 = 0, ctrl: bool = false, pasted: str = "" }
+
+/// What a screen wants after a key or after news.
+pub enum Reply { Nothing, Redraw, Quit, Do(Ask) }
+
+priv fn key_of(ev: terminal.Event, rx: [u8]) -> Option<Key> {
+    if ev is terminal.Event.Paste { span } {
+        let from = span.off.to_u64()
+        return .Some(Key { pasted: std.text.from_utf8_lossy(rx[from..from + span.len.to_u64()]) })
+    }
+    if ev is terminal.Event.Key { code, mods, kind, .. } && kind != terminal.KEY_RELEASE {
+        return .Some(Key { code, ctrl: (mods & terminal.MOD_CTRL) != 0 })
+    }
+    .None
+}
+
+pub fn Key.is_interrupt(k: Key) -> bool { k.ctrl && k.code == 'c' }
+
+pub fn Key.is_up(k: Key) -> bool { !k.ctrl && (k.code == terminal.KEY_UP || k.code == 'k') }
+
+pub fn Key.is_down(k: Key) -> bool { !k.ctrl && (k.code == terminal.KEY_DOWN || k.code == 'j') }
+
+/// Applies `k` to a one-line text field.
+priv fn edit(mut field: tui.TextInputState, k: Key) -> bool {
+    if !k.pasted.is_empty() { return field.paste(k.pasted) }
+    match field.handle_key(tui.KeyEvent { code: k.code, mods: if k.ctrl { terminal.MOD_CTRL } else { 0 }, kind: terminal.KEY_PRESS }) {
+        .Changed => true
+        _ => false
+    }
+}

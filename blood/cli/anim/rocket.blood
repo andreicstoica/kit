@@ -1,0 +1,48 @@
+/// A countdown, then a climb through a scrolling starfield.
+namespace bkit
+
+@derive(Copy)
+pub struct Star { x: i64, y: f32, speed: f32 }
+
+pub struct Rocket { phase: Phase = .Ready, t: u64 = 0, frame: u64 = 0, nose: motion.Value, stars: Vec<Star>, launches: u64 = 0 }
+
+pub fn Rocket.new(mut rng: std.rand.Rng) -> Rocket {
+    let stars: Vec<Star> = []
+    for _ in 0..16 { stars.push(Star { x: rng.below(38).to_i64(), y: rng.unit_f32() * 15.0, speed: 0.15 + rng.unit_f32() * 0.35 }) }
+    Rocket { nose: motion.rest(13.0), stars }
+}
+
+pub fn Rocket.step(mut r: Rocket, mut rng: std.rand.Rng) {
+    r.t = r.t + 1
+    r.frame = r.frame + 1
+    let boost: f32 = if r.phase == .Moving { 3.0 } else { 1.0 }
+    for s in mut r.stars {
+        s.y = s.y + s.speed * boost
+        if s.y >= 16.0 { s.y = 0.0; s.x = rng.below(38).to_i64() }
+    }
+    match r.phase {
+        .Ready => { if r.t > 30 { r.launches = r.launches + 1; r.phase = .Moving; r.t = 0 } }
+        .Moving => {
+            spring(mut r.nose, -6.0, 4.0, 1.0)
+            if r.t > 30 { r.phase = .Over; r.t = 0 }
+        }
+        .Over => { if r.t > 18 { r.nose = motion.rest(13.0); r.phase = .Ready; r.t = 0 } }
+    }
+}
+
+pub fn Rocket.paint(r: Rocket, mut c: Canvas) {
+    for s in r.stars { c.text(s.x, cell(s.y), "·", .Dim) }
+    c.across(MID - 3, MID + 3, HIGH - 2, "═", .Muted)
+    let y = r.nose.x.to_i64()
+    c.text(MID, y, "▲", .Ok)
+    c.text(MID, y + 1, "█", .Accent)
+    c.text(MID - 1, y + 2, "◣", .Muted)
+    c.text(MID, y + 2, "█", .Accent)
+    c.text(MID + 1, y + 2, "◢", .Muted)
+    match r.phase {
+        .Ready => c.center(8, if r.t >= 30 { "GO!" } else { "${3 - r.t / 10}" }, .Warn)
+        .Moving => { for d in 1..4 { c.put(MID, y + 2 + d.to_i64(), glyph("░▒▓", r.frame + d), .Warn) } }
+        .Over => c.center(8, "LIFTOFF!", .Ok)
+    }
+    if r.launches > 0 { c.center(HIGH - 1, "launches ${r.launches}", .Dim) }
+}

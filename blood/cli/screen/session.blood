@@ -1,0 +1,174 @@
+/// Opens a screen in the terminal and runs it to its end.
+namespace bkit
+
+/// What every session needs.
+pub struct Desk {
+    config: kitcore.Config
+    layout: kitcore.Layout
+    /// Whether the terminal is dark, when that is known without asking it.
+    dark: Option<bool>
+}
+
+/// Whether a screen can run: scripts and agents pipe at least one side.
+priv fn interactive() -> bool needs { std.sys.Stdio } { std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) }
+
+/// Rex never answers the question that asks a terminal for its background, but it stores its
+/// appearance. Everywhere else this returns nothing.
+priv fn rex_is_dark() -> Option<bool> needs { std.sys.Env, std.sys.Process } {
+    if (std.sys.Env.var_non_empty("TERM_PROGRAM") ?? "") != "rex" { return .None }
+    let mode = std.text.ascii_lower_str(setting(["com.superlogical.rex", "Workspace.appearance"]))
+    if mode.contains("dark") { return .Some(true) }
+    if mode.contains("light") { return .Some(false) }
+    // macOS leaves this setting out in light mode.
+    .Some(std.text.ascii_lower_str(setting(["-g", "AppleInterfaceStyle"])) == "dark")
+}
+
+priv fn setting(words: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/defaults")
+    std.sys.arg(mut cmd, "read")
+    for w in words { std.sys.arg(mut cmd, w) }
+    let out: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    if out is .Some(o) && (o.status == std.sys.Exit.Code { code: 0 }) { o.stdout.trim().clone() } else { "" }
+}
+
+/// Runs a screen until it quits. `hear` gets what the worker reports, and `key` gets key presses.
+/// Returns whether the terminal turned out to be dark.
+priv fn session<S: std.Storable>(
+    mut s: S,
+    d: Desk,
+    opening: Option<Ask>,
+    tick_ms: u64,
+    draw: |mut S, mut tui.View<News>, bool| -> (),
+    hear: |mut S, News| -> Reply,
+    key: |mut S, Key| -> Reply,
+) -> bool
+    needs { Machine, Terminal }
+{
+    // Without mouse capture the wheel arrives as arrow keys, and text stays selectable.
+    let cfg = tui.RunConfig { mouse: false, tick_ms }
+    let rt = tui.Runtime.new<News>(80, 24, if d.dark ?? true { .Dark } else { .Light }, terminal.caps_from_env(), cfg)
+    if d.dark.is_none() { rt.set_ground_follow(true) }
+    let wake = terminal.WakeChannel.open()
+    let waker = wake.waker()
+    let news = std.sync.Channel.new<News>(0)
+    let asks = std.sync.Channel.new<Ask>(0)
+    let stop = std.sync.WaitFlag.new()
+    if opening is .Some(first) { let _ = asks.try_send(first.clone()) }
+    scope {
+        let t = fork {
+            work(d.config, d.layout, asks, stop, { move n =>
+                let _ = news.try_send(move n)
+                let _ = waker.wake()
+            })
+        }
+        let _ = tui.run(mut rt, mut s, cfg, wake, news,
+            { st, v => draw(mut st, mut v, d.dark ?? (v.theme().mode is .Dark)) },
+            { st, move n => act(hear(mut st, n), asks) },
+            { st, ev, rx => if key_of(ev, rx) is .Some(k) { act(key(mut st, k), asks) } else { tui.Action.None } })
+        stop.notify_all()
+        let _ = std.tasks.Task.join(move t)
+    }
+    std.sync.WaitFlag.close(move stop)
+    let _ = std.sync.Channel.into_vec(move asks)
+    let _ = std.sync.Channel.into_vec(move news)
+    terminal.WakeChannel.close(move wake)
+    d.dark ?? (rt.theme().mode is .Dark)
+}
+
+priv fn act(r: Reply, asks: std.sync.Channel<Ask>) -> tui.Action {
+    match r {
+        .Nothing => .None
+        .Redraw => .Redraw
+        .Quit => .Quit
+        .Do(ask) => { let _ = asks.try_send(ask.clone()); .Redraw }
+    }
+}
+
+/// The size of the text area inside the margins.
+priv fn area(mut v: tui.View<News>) -> (u64, u64) {
+    let w = v.width().to_u64()
+    (if w > 2 { w - 2 } else { 1 }, v.height().to_u64())
+}
+
+/// `lines` for the scrollback, after a screen has closed.
+priv fn printed(lines: Vec<Vec<Bit>>, p: Paint) -> str {
+    let out = ""
+    for l in lines {
+        for b in l { out.push(if b.bold { p.bold(b.ink, b.text) } else { p.ink(b.ink, b.text) }) }
+        out.push("\n")
+    }
+    out
+}
+
+pub struct Chooser { picker: Picker, chosen: Option<u64> = .None }
+
+/// Lets the user pick one of `picker`'s rows.
+priv fn choose(move picker: Picker, d: Desk) -> Option<u64>
+    needs { Machine, Terminal }
+{
+    let s = Chooser { picker: move picker }
+    let _ = session(mut s, d, .None, 0,
+        { st, v, dark => let a = area(mut v); show(mut v, st.picker.lines(a.0, a.1), dark) },
+        { _, _ => Reply.Nothing },
+        { st, k => match st.picker.key(k) {
+            .Nothing => Reply.Nothing
+            .Redraw => Reply.Redraw
+            .Cancel => Reply.Quit
+            .Chose(i) => { st.chosen = .Some(i); Reply.Quit }
+        } })
+    s.chosen
+}
+
+priv fn run_flow(mut f: Flow, d: Desk, opening: Option<Ask>, p: Paint)
+    needs { Machine, Terminal, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let runs = kitcore.run_dir("")
+    let dark = session(mut f, d, opening, 100,
+        { st, v, dark =>
+            st.clock(v.now())
+            let a = area(mut v)
+            show(mut v, st.lines(std.path.join(runs, st.name), a.0, a.1), dark)
+        },
+        { st, n => st.hear(n) },
+        { st, k => st.key(k) })
+    print(printed(f.summary(kitcore.run_dir(f.name)), Paint { on: p.on, dark }))?
+    if f.failed() { fail kitcore.Problem { message: "bkit ${verb(f.job)} did not finish cleanly" } }
+}
+
+priv fn run_logs(name: str, only: Vec<kitcore.Service>, d: Desk)
+    needs { Machine, Terminal }
+{
+    let g = Logs.new(name, kitcore.run_dir(name))
+    if !only.is_empty() { g.on = [only.contains(s) for s in g.services] }
+    let _ = session(mut g, d, .Some(Ask.Follow { name: name.clone() }), 0,
+        { st, v, dark => let a = area(mut v); show(mut v, st.lines(a.0, a.1), dark) },
+        { st, n => st.hear(n) },
+        { st, k => st.key(k) })
+}
+
+/// Every animation in turn, for looking at them.
+priv fn run_gallery(d: Desk)
+    needs { Machine, Terminal }
+{
+    let a = Anim.new(.Soccer, std.sys.Clock.now())
+    let _ = session(mut a, d, .None, 33,
+        { st, v, dark => draw_anim(mut st, mut v, dark) },
+        { _, _ => Reply.Nothing },
+        { st, k =>
+            if k.code == 'q' || k.is_interrupt() || k.code == terminal.KEY_ESCAPE { return Reply.Quit }
+            let all = all_shows()
+            for i in 0..all.len() { if all[i] == st.show { st.show = all[(i + 1) % all.len()]; break } }
+            Reply.Redraw
+        })
+}
+
+priv fn draw_anim(mut a: Anim, mut v: tui.View<News>, dark: bool) {
+    let rows = a.lines(v.now() + 1)
+    v.col(align: .Start) { v =>
+        v.box(border: .Rounded, border_color: tui.Color.hex(Ink.Accent.rgb(dark)), padding: .xy(3, 1)) { v =>
+            v.box(width: .fixed(40), height: .fixed(16)) { v => show(mut v, rows, dark) }
+        }
+        v.text(" space next · q quit", foreground: tui.Color.hex(Ink.Muted.rgb(dark)))
+    }
+}

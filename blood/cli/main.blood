@@ -1,9 +1,17 @@
 /// Kit, written in Blood. Runs beside Go Kit and shares its state files.
 namespace bkit
 
+/// What a command that starts or stops services may touch.
+pub bundle Machine = { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
+
+/// What a screen needs on top of [[Machine]].
+pub bundle Terminal = { std.os.ExitCleanup, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys }
+
 @derive(cli.Command)
 @cli.Command(name: "bkit", about: "Run every Liftoff branch at once", version: "0.1.0")
 pub enum Command {
+    @cli.Command(help: "Choose from a menu; the same as no command at all")
+    Menu,
     @cli.Command(help: "Show port-slot allocations")
     Slots,
     @cli.Command(help: "Show the URLs for a worktree", alias: "ports urls")
@@ -40,7 +48,7 @@ pub enum Command {
         @cli.Command(long: "keep-cache", help: "Keep the frontend's Vite cache")
         keep_cache: bool,
     },
-    @cli.Command(help: "Print a worktree's service logs", alias: "logs")
+    @cli.Command(help: "Read a worktree's service logs", alias: "logs")
     Log {
         @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
         name: Option<str>,
@@ -48,8 +56,10 @@ pub enum Command {
         only: Option<str>,
         @cli.Command(short: "n", default: "50", help: "Past lines to show per service")
         lines: u64,
-        @cli.Command(short: "f", help: "Keep printing new lines")
+        @cli.Command(short: "f", help: "Keep printing new lines instead of opening the viewer")
         follow: bool,
+        @cli.Command(help: "Print the lines instead of opening the viewer")
+        plain: bool,
         @cli.Command(long: "delete-all", help: "Empty every log instead; needs --yes")
         delete_all: bool,
         @cli.Command(help: "Confirm --delete-all")
@@ -57,6 +67,8 @@ pub enum Command {
     },
     @cli.Command(help: "List worktree names, one per line", hidden: true)
     Names,
+    @cli.Command(help: "Show the animations", hidden: true)
+    Gallery,
 }
 
 /// `name` checked and normalized, else the worktree around the current directory.
@@ -84,25 +96,90 @@ priv fn feature_target(name: Option<str>, l: kitcore.Layout) -> str
     who
 }
 
-priv fn dispatch(cmd: Command, p: Paint)
-    needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.os.Libc }
+/// The worktree to work on: the one named, else the one around the current directory, else one
+/// that the user picks from `places`. Nothing means the user backed out.
+priv fn ask_target(name: Option<str>, d: Desk, title: str) -> Option<str>
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    if name.is_some() || !interactive() { return .Some(feature_target(name, d.layout)?) }
+    if d.layout.containing(std.sys.cwd()?) is .Some(here) && here != "master" { return .Some(here) }
+    let all = kitcore.places(d.config, d.layout)
+    let i = choose(place_picker(title, all), d)
+    if i is .Some(n) { .Some(all[n].name.clone()) } else { .None }
+}
+
+/// The `play` and `pause` screens.
+priv fn flow(job: Job, name: Option<str>, only: str, no_celery: bool, d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let asked = kitcore.parse_services(only)?
+    if job == .Play && !d.layout.master_is_repo() { fail kitcore.Problem { message: "master repo not found at ${d.layout.master}" } }
+    let here = if name is .Some(_) { target(name, d.layout)? } else { d.layout.containing(std.sys.cwd()?) ?? "" }
+    let who = if here == "master" && name.is_none() { "" } else { here }
+    if !who.is_empty() { let _ = d.layout.path_of(d.config, who)? }
+    let all = kitcore.places(d.config, d.layout)
+    if job == .Pause { all = [q.clone() for q in all if q.running > 0 || q.name == who] }
+    if all.is_empty() { return say("nothing is running")? }
+    let ticks = if !asked.is_empty() || job == .Pause { asked } else { default_services(no_celery) }
+    let f = Flow.new(job, all, who, ticks)
+    let opening = f.opening()
+    if job == .Play && !asked.is_empty() && opening.is_some() { opening = .Some(f.go()) }
+    run_flow(mut f, d, opening, p)?
+}
+
+/// `bkit` alone: a menu of what it can do.
+priv fn menu(d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let items = [("play", "start a worktree"), ("pause", "stop a worktree"), ("restart", "stop and start a worktree"), ("log", "read a worktree's logs"), ("links", "show a worktree's URLs"), ("slots", "show port-slot allocations")]
+    let i = choose(Picker.new("bkit · what do you want to do?", [Choice { name: x.0.clone(), row: [inked(fit(x.0, 9), .Text), inked(x.1, .Dim)] } for x in items]), d)
+    let .Some(n) = i else { return }
+    let pick = items[n].0
+    if pick == "play" { return flow(.Play, .None, "", false, d, p)? }
+    if pick == "pause" { return flow(.Pause, .None, "", false, d, p)? }
+    if pick == "slots" { return print(slots_text(d.config, p))? }
+    let .Some(who) = ask_target(.None, d, "bkit ${pick} · pick a worktree")? else { return }
+    if pick == "restart" { restart(d.config, d.layout, who, "", false, p)? }
+    else if pick == "log" { run_logs(who, [], d) }
+    else { print(links(d.config, who, p))? }
+}
+
+priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
     let c = kitcore.load_config()?
     let l = kitcore.Layout.resolve(c.settings)
+    let d = Desk { config: c.clone(), layout: l.clone(), dark }
     match cmd {
+        .Menu => menu(d, p)?
         .Slots => print(slots_text(c, p))?
         .Links { name } => print(links(c, target(name, l)?, p))?
         .Names => say(std.text.join(kitcore.known_names(c, l), "\n"))?
-        .Play { name, only, no_celery } => play(c, l, feature_target(name, l)?, only ?? "", no_celery, p)?
+        .Gallery => run_gallery(d)
+        .Play { name, only, no_celery } => {
+            if interactive() { return flow(.Play, name, only ?? "", no_celery, d, p)? }
+            play(c, l, feature_target(name, l)?, only ?? "", no_celery, p)?
+        }
         .Pause { name, only, all, yes } => {
-            if !all { return pause(c, feature_target(name, l)?, only ?? "", p)? }
+            if !all {
+                if interactive() { return flow(.Pause, name, only ?? "", false, d, p)? }
+                return pause(c, feature_target(name, l)?, only ?? "", p)?
+            }
             if !yes { fail kitcore.Problem { message: "this stops every worktree's services; add --yes to go ahead" } }
             if name.is_some() || only.is_some() { fail kitcore.Problem { message: "--all takes no name and no --only" } }
             pause_all(c, p)?
         }
         .Restart { name, only, keep_cache } => restart(c, l, target(name, l)?, only ?? "", keep_cache, p)?
-        .Log { name, only, lines, follow, delete_all, yes } => {
+        .Log { name, only, lines, follow, plain, delete_all, yes } => {
+            if !delete_all && !follow && !plain && interactive() {
+                let asked = kitcore.parse_services(only ?? "")?
+                if ask_target(name, d, "bkit log · pick a worktree")? is .Some(who) { run_logs(who, asked, d) }
+                return
+            }
             let who = target(name, l)?
             if !delete_all { return log(who, only ?? "", lines, follow, p)? }
             if !yes { fail kitcore.Problem { message: "this empties every log of ${who}; add --yes to go ahead" } }
@@ -116,11 +193,12 @@ priv fn print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 
 priv fn run(cmd: Command) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.os.Libc }
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
 {
     let auto = std.sys.ColorMode.Auto
     try {
-        dispatch(cmd, Paint { on: auto.is_enabled(1), dark: true })?
+        let dark = rex_is_dark()
+        dispatch(cmd, Paint { on: auto.is_enabled(1), dark: dark ?? true }, dark)?
         0
     } catch {
         kitcore.Problem { message } => complain(message)
@@ -139,8 +217,14 @@ priv fn complain(message: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.os.
     1
 }
 
-pub fn main() -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.os.Libc }
-{
-    cli.run<Command>() { cmd => run(cmd) }
+/// The environment is a snapshot, because Blood does not let the worker thread read the live one.
+pub fn main() -> u8 {
+    provide {
+        std.sys.Env.Snapshot, std.sys.SystemFs, std.sys.FsSys, std.sys.SystemProcess, std.sys.ProcSys, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Clock.Live
+        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys
+    } {
+        clear_inherited_signal_flags()
+        if std.os.args().is_empty() && interactive() { return run(Command.Menu) }
+        cli.run<Command>() { cmd => run(cmd) }
+    }
 }

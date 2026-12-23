@@ -1,0 +1,109 @@
+/// A penalty kick: the ball springs to a corner, the keeper dives, the net ripples on a goal.
+namespace bkit
+
+pub struct Soccer {
+    phase: Phase = .Ready
+    t: u64 = 0
+    frame: u64 = 0
+    x: motion.Value
+    y: motion.Value
+    keeper: motion.Value
+    aim_x: f32 = 19.0
+    aim_y: f32 = 13.0
+    dive: f32 = 19.0
+    trail: Vec<(f32, f32)>
+    saved: bool = false
+    shots: u64 = 0
+    saves: u64 = 0
+}
+
+priv const GOAL_TOP: i64 = 2
+priv const GOAL_BOTTOM: i64 = 6
+priv const POST_LEFT: i64 = 3
+priv const POST_RIGHT: i64 = 34
+
+pub fn Soccer.new() -> Soccer {
+    Soccer { x: motion.rest(19.0), y: motion.rest(13.0), keeper: motion.rest(19.0), trail: [] }
+}
+
+pub fn Soccer.step(mut s: Soccer, mut rng: std.rand.Rng) {
+    s.t = s.t + 1
+    s.frame = s.frame + 1
+    match s.phase {
+        .Ready => {
+            if s.t <= 18 { return }
+            let left = rng.below(2) == 0
+            s.aim_x = if left { 4.5 } else { 32.5 }
+            s.aim_y = if rng.below(2) == 0 { 3.0 } else { 5.0 }
+            // The keeper guesses right 45% of the time.
+            let right_side = rng.unit_f32() < 0.45
+            s.dive = if left == right_side { 4.5 } else { 32.5 }
+            s.trail.clear()
+            s.phase = .Moving
+            s.t = 0
+        }
+        .Moving => {
+            spring(mut s.x, s.aim_x, 6.0, 0.55)
+            spring(mut s.y, s.aim_y, 6.0, 0.55)
+            spring(mut s.keeper, s.dive, 5.0, 0.45)
+            s.trail.push((s.x.x, s.y.x))
+            if s.trail.len() > 4 { s.trail = s.trail[1..s.trail.len()].to_vec() }
+            if s.t <= 30 { return }
+            s.saved = (s.keeper.x - s.x.x).abs() < 2.5
+            s.shots = s.shots + 1
+            if s.saved { s.saves = s.saves + 1 }
+            s.phase = .Over
+            s.t = 0
+        }
+        .Over => {
+            if s.t <= 24 { return }
+            s.x = motion.rest(19.0)
+            s.y = motion.rest(13.0)
+            s.keeper = motion.rest(19.0)
+            s.phase = .Ready
+            s.t = 0
+        }
+    }
+}
+
+pub fn Soccer.paint(s: Soccer, mut c: Canvas) {
+    // The crowd hops in a wave, arms up at the peak.
+    for i in 0..9 {
+        let x: i64 = 3 + i.to_i64() * 4
+        if (s.frame.to_f64().to_f32() * 0.25 + x.to_f64().to_f32()).sin() > 0.0 { c.text(x - 1, 0, "\\o/", .Accent) } else { c.text(x, 1, "o", .Dim) }
+    }
+    c.across(POST_LEFT, POST_RIGHT, GOAL_TOP, "─", .Muted)
+    c.text(POST_LEFT, GOAL_TOP, "┌", .Muted)
+    c.text(POST_RIGHT, GOAL_TOP, "┐", .Muted)
+    c.down(POST_LEFT, GOAL_TOP + 1, GOAL_BOTTOM, "│", .Muted)
+    c.down(POST_RIGHT, GOAL_TOP + 1, GOAL_BOTTOM, "│", .Muted)
+    for y in GOAL_TOP + 1..GOAL_BOTTOM {
+        for x in POST_LEFT + 1..POST_RIGHT { if (x + y) % 3 == 0 { c.text(x, y, "·", .Dim) } }
+    }
+    c.text(MID, HIGH - 2, "×", .Dim)
+
+    let k = std.num.clamp(cell(s.keeper.x), POST_LEFT + 1, POST_RIGHT - 1)
+    if s.phase == .Moving {
+        let arm = if (s.keeper.x - 19.0).abs() > 1.5 { "═" } else { "─" }
+        if k - 1 > POST_LEFT { c.text(k - 1, GOAL_BOTTOM - 1, arm, .Accent) }
+        if k + 1 < POST_RIGHT { c.text(k + 1, GOAL_BOTTOM - 1, arm, .Accent) }
+        for i in 0..s.trail.len() { c.put(cell(s.trail[i].0), cell(s.trail[i].1), glyph("∙•◦", i * 3 / s.trail.len()), .Dim) }
+    }
+    c.text(k, GOAL_BOTTOM - 1, "◇", .Accent)
+
+    let bx = cell(s.x.x)
+    let by = cell(s.y.x)
+    if s.phase == .Moving { c.put(bx, by, glyph("◐◓◑◒", s.frame), .Ok) } else { c.text(bx, by, "●", .Ok) }
+    if s.phase == .Over {
+        if s.saved { c.center(8, "SAVE!", .Accent) } else {
+            c.center(8, "GOOAL!", .Ok)
+            for dy in 0..3 {
+                for dx in 0..3 {
+                    let n = s.t + dx + dy
+                    if n % 2 == 0 { c.put(bx + dx.to_i64() - 1, by + dy.to_i64() - 1, glyph("✦✧*", n), .Ok) }
+                }
+            }
+        }
+    }
+    if s.shots > 0 { c.center(HIGH - 1, "saves ${s.saves} · goals ${s.shots - s.saves}", .Dim) }
+}

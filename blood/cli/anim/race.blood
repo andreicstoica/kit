@@ -1,0 +1,60 @@
+/// A two-lane sprint. A near tie is a photo finish.
+namespace bkit
+
+@derive(Copy)
+pub struct Runner { x: motion.Value, to: f32, pace: f32, wins: u64 }
+
+pub struct Race { phase: Phase = .Ready, t: u64 = 0, frame: u64 = 0, you: Runner, cpu: Runner, photo: bool = false }
+
+priv const START: f32 = 2.0
+priv const LINE: f32 = 33.0
+
+/// The target lies past the line, so a runner crosses it at speed.
+priv fn runner(mut rng: std.rand.Rng, wins: u64) -> Runner {
+    Runner { x: motion.rest(START), to: LINE + 6.0 + rng.unit_f32() * 6.0, pace: 2.4 + rng.unit_f32() * 0.9, wins }
+}
+
+pub fn Race.new(mut rng: std.rand.Rng) -> Race { Race { you: runner(mut rng, 0), cpu: runner(mut rng, 0) } }
+
+pub fn Race.step(mut r: Race, mut rng: std.rand.Rng) {
+    r.t = r.t + 1
+    r.frame = r.frame + 1
+    match r.phase {
+        .Ready => { if r.t > 16 { r.phase = .Moving; r.t = 0 } }
+        .Moving => {
+            spring(mut r.you.x, r.you.to, r.you.pace, 1.0)
+            spring(mut r.cpu.x, r.cpu.to, r.cpu.pace, 1.0)
+            if r.you.x.x < LINE && r.cpu.x.x < LINE { return }
+            r.photo = (r.you.x.x - r.cpu.x.x).abs() < 1.5
+            if r.you.x.x >= r.cpu.x.x { r.you.wins = r.you.wins + 1 } else { r.cpu.wins = r.cpu.wins + 1 }
+            r.phase = .Over
+            r.t = 0
+        }
+        .Over => {
+            if r.t <= 22 { return }
+            r.you = runner(mut rng, r.you.wins)
+            r.cpu = runner(mut rng, r.cpu.wins)
+            r.phase = .Ready
+            r.t = 0
+        }
+    }
+}
+
+pub fn Race.paint(r: Race, mut c: Canvas) {
+    c.across(2, 33, 7, "┄", .Muted)
+    c.across(2, 33, 9, "┄", .Muted)
+    let rows: [i64; 4] = [6, 7, 9, 10]
+    for y in rows { c.text(34, y, if y % 2 == 0 { "▓" } else { "░" }, .Muted) }
+    r.sprinter(mut c, r.you, 7, .Accent)
+    r.sprinter(mut c, r.cpu, 9, .Ok)
+    if r.phase == .Over { if r.photo { c.center(2, "PHOTO!", .Warn) } else { c.center(2, "WIN!", .Ok) } }
+    if r.you.wins + r.cpu.wins > 0 { c.center(HIGH - 1, "you ${r.you.wins} · cpu ${r.cpu.wins}", .Dim) }
+}
+
+pub fn Race.sprinter(r: Race, mut c: Canvas, who: Runner, y: i64, ink: Ink) {
+    let x = cell(who.x.x)
+    if r.phase == .Moving {
+        for d in 1..4 { if (r.frame + d) % 2 == 0 { c.text(x - d.to_i64(), y, "·", .Dim) } }
+    }
+    c.put(x, y, if r.phase == .Moving { glyph("ƙʀ", r.frame / 3) } else { glyph("ʀ", 0) }, ink)
+}

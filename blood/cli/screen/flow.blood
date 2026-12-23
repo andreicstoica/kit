@@ -1,0 +1,328 @@
+/// The `play` and `pause` screens: pick a worktree, choose services, watch them start or stop.
+namespace bkit
+
+@derive(Copy, Eq)
+pub enum Job { Play, Pause }
+
+@derive(Copy, Eq)
+priv enum Stage { Pick, Choose, Work, Takeover, Over }
+
+/// A service and what the run has said about it.
+priv struct Task { service: kitcore.Service, step: Option<kitcore.Step>, url: str, reason: str }
+
+pub struct Flow {
+    job: Job
+    stage: Stage
+    picker: Picker
+    places: Vec<kitcore.Place>
+    /// The chosen worktree.
+    name: str
+    slot: u64
+    /// The choose screen's services, which of them are ticked, and which already run.
+    services: Vec<kitcore.Service>
+    ticked: Vec<bool>
+    live: Option<Vec<kitcore.Service>>
+    at: u64 = 0
+    tasks: Vec<Task>
+    notes: Vec<kitcore.Update>
+    owner: Option<(str, i32)>
+    problem: str = ""
+    cancelled: bool = false
+    /// Clock readings that the timer and the spinner use.
+    now: u64 = 0
+    began: u64 = 0
+}
+
+priv fn verb(j: Job) -> str { if j == .Play { "play" } else { "pause" } }
+
+/// Everything a person can tick. Beat always follows the worker, so it has no row.
+priv fn choosable() -> Vec<kitcore.Service> { [s for s in kitcore.all_services() if s != .Beat] }
+
+priv fn place_row(p: kitcore.Place, wide: u64) -> Vec<Bit> {
+    let row: Vec<Bit> = [inked(fit(if p.emoji.is_empty() { p.name.clone() } else { "${p.emoji} ${p.name}" }, wide), .Text)]
+    row.push(inked(fit(if p.slot is .Some(n) { "  slot ${n}" } else { "  no slot" }, 11), .Dim))
+    if p.running > 0 { row.push(inked("${p.running} running", .Ok)) }
+    row
+}
+
+/// A picker over `places`, with the columns lined up.
+priv fn place_picker(title: str, places: Vec<kitcore.Place>) -> Picker {
+    let wide: u64 = 0
+    for p in places { wide = std.num.max(wide, cells(p.name) + if p.emoji.is_empty() { 0 } else { cells(p.emoji) + 1 }) }
+    Picker.new(title, [Choice { name: p.name.clone(), row: place_row(p, wide) } for p in places])
+}
+
+/// Starts at the picker, or at the services when `name` is not empty. `ticks` is what is ticked
+/// at first.
+pub fn Flow.new(job: Job, places: Vec<kitcore.Place>, name: str, ticks: Vec<kitcore.Service>) -> Flow {
+    let title = if job == .Play { "bkit play · pick a worktree to start" } else { "bkit pause · pick a worktree to stop" }
+    let f = Flow {
+        job, stage: .Pick, picker: place_picker(title, places), places: places.clone(), name: "", slot: 0
+        services: choosable(), ticked: [ticks.contains(s) for s in choosable()], live: .None, tasks: [], notes: [], owner: .None
+    }
+    for p in places { if p.name == name { f.choose(p) } }
+    f
+}
+
+priv fn Flow.choose(mut f: Flow, p: kitcore.Place) {
+    f.name = p.name.clone()
+    f.live = .None
+    f.at = 0
+    if p.slot is .Some(n) { f.slot = n; f.stage = .Choose } else {
+        f.problem = "${p.name} has no kit slot yet; run `kit adopt ${p.name}` first"
+        f.stage = .Over
+    }
+}
+
+/// The work to do as soon as the screen opens.
+pub fn Flow.opening(f: Flow) -> Option<Ask> { if f.stage == .Choose { .Some(f.look()) } else { .None } }
+
+priv fn Flow.look(f: Flow) -> Ask { Ask.Look { name: f.name.clone(), slot: f.slot } }
+
+/// Skips the choose screen, for `--only`.
+pub fn Flow.go(mut f: Flow) -> Ask {
+    let picked: Vec<kitcore.Service> = []
+    for i in 0..f.services.len() { if f.ticked[i] { picked.push(f.services[i]) } }
+    let all = kitcore.ordered(picked)
+    if f.job == .Pause && f.live is .Some(live) { all = [s for s in all if live.contains(s)] }
+    f.tasks = [Task { service: s, step: .None, url: "", reason: "" } for s in all]
+    f.stage = .Work
+    f.began = 0
+    if f.job == .Play { Ask.Play { name: f.name.clone(), services: all } } else { Ask.Pause { name: f.name.clone(), slot: f.slot, services: all } }
+}
+
+/// Takes the time of the frame about to be drawn.
+pub fn Flow.clock(mut f: Flow, now: u64) {
+    f.now = now
+    if f.stage == .Work && f.began == 0 { f.began = now }
+}
+
+pub fn Flow.key(mut f: Flow, k: Key) -> Reply {
+    if k.is_interrupt() { f.cancelled = f.stage != .Over; return .Quit }
+    match f.stage {
+        .Pick => match f.picker.key(k) {
+            .Nothing => .Nothing
+            .Redraw => .Redraw
+            .Cancel => { f.cancelled = true; .Quit }
+            .Chose(i) => {
+                f.choose(f.places[i].clone())
+                if f.stage == .Choose { .Do(f.look()) } else { .Redraw }
+            }
+        }
+        .Choose => f.choose_key(k)
+        .Work => .Nothing
+        .Takeover => {
+            let .Some(o) = f.owner.clone() else { return .Nothing }
+            if k.code == terminal.KEY_ENTER || k.code == 'y' {
+                f.owner = .None
+                f.stage = .Work
+                for i in 0..f.tasks.len() { if !f.tasks[i].service.port(kitcore.Ports.for_slot(0)).is_some() { f.tasks[i].step = .None } }
+                return .Do(Ask.Move { owner: o.0.clone(), name: f.name.clone() })
+            }
+            if k.code == 'n' || k.code == terminal.KEY_ESCAPE { f.owner = .None; f.stage = .Over; return .Redraw }
+            .Nothing
+        }
+        .Over => if k.code == terminal.KEY_ENTER || k.code == terminal.KEY_ESCAPE || k.code == 'q' { .Quit } else { .Nothing }
+    }
+}
+
+priv fn Flow.choose_key(mut f: Flow, k: Key) -> Reply {
+    if k.is_up() { if f.at > 0 { f.at = f.at - 1 } }
+    else if k.is_down() { if f.at + 1 < f.services.len() { f.at = f.at + 1 } }
+    else if k.code == ' ' || k.code == terminal.KEY_TAB { f.ticked[f.at] = !f.ticked[f.at] }
+    else if k.code == 'a' { for x in mut f.ticked { x = true } }
+    else if k.code == 'n' { for x in mut f.ticked { x = false } }
+    else if k.code == terminal.KEY_ESCAPE { f.cancelled = true; return .Quit }
+    else if k.code == terminal.KEY_BACKSPACE { f.stage = .Pick }
+    else if k.code == terminal.KEY_ENTER {
+        // Before the first look there is nothing to compare the ticks with.
+        if f.live.is_none() || f.chosen() == 0 { return .Nothing }
+        return .Do(f.go())
+    }
+    else { return .Nothing }
+    .Redraw
+}
+
+/// How many services `enter` would act on.
+priv fn Flow.chosen(f: Flow) -> u64 {
+    let n: u64 = 0
+    for i in 0..f.services.len() {
+        let counts = f.job == .Play || (if f.live is .Some(live) { live.contains(f.services[i]) } else { false })
+        if f.ticked[i] && counts { n = n + 1 }
+    }
+    n
+}
+
+pub fn Flow.hear(mut f: Flow, news: News) -> Reply {
+    match news {
+        .Live(live) => {
+            f.live = .Some(live.clone())
+            // Pausing starts from everything that runs.
+            if f.job == .Pause && f.ticked.contains(true) == false { f.ticked = [live.contains(s) for s in f.services] }
+        }
+        .Steps(all) => {
+            for u in all {
+                let .Some(s) = u.service else { f.notes.push(u.clone()); continue }
+                for i in 0..f.tasks.len() {
+                    if f.tasks[i].service == s {
+                        f.tasks[i].step = .Some(u.step)
+                        f.tasks[i].url = u.url.clone()
+                        f.tasks[i].reason = u.reason.clone()
+                    }
+                }
+            }
+        }
+        .Blocked { owner, pid } => f.owner = .Some((owner.clone(), pid))
+        .Finished => { f.stage = if f.owner.is_some() { .Takeover } else { .Over } }
+        .Lines(_) => return .Nothing
+        .Trouble(why) => { f.problem = why.clone(); f.stage = .Over }
+    }
+    .Redraw
+}
+
+pub fn Flow.failed(f: Flow) -> bool {
+    if !f.problem.is_empty() { return true }
+    for t in f.tasks { if t.step is .Some(s) && s == .Failed { return true } }
+    false
+}
+
+priv const SPIN: [str; 8] = ["⠮⠇", "⠧⠇", "⠯⠆", "⠯⠅", "⠯⠃", "⠏⠇", "⠫⠇", "⠭⠇"]
+
+priv fn Flow.mark(f: Flow, step: Option<kitcore.Step>) -> Bit {
+    let .Some(s) = step else { return inked("○ ", .Dim) }
+    match s {
+        .Running => inked(SPIN[(f.now / 100_000_000) % 8], .Accent)
+        .Done => inked("✓ ", .Ok)
+        .Skipped => inked("· ", .Dim)
+        .Failed => inked("✗ ", .Err)
+    }
+}
+
+priv fn Flow.task_lines(f: Flow) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = []
+    for t in f.tasks {
+        let row: Vec<Bit> = [inked("  ", .Text), f.mark(t.step), inked(" ${fit(t.service.label(), 15)}", .Text)]
+        if !t.url.is_empty() { row.push(inked(t.url, .Muted)) }
+        out.push(row)
+        if !t.reason.is_empty() { out.push([inked("      ${t.reason}", .Err)]) }
+    }
+    if !f.notes.is_empty() { out.push([]) }
+    for n in f.notes { out.push([inked("  ${n.title}", if n.step == .Skipped { .Warn } else { .Dim })]) }
+    out
+}
+
+priv fn Flow.heading(f: Flow) -> Bit { strong("bkit ${verb(f.job)} · ${f.name}", .Accent) }
+
+/// The outcome. It is also printed after the screen closes, so the URLs stay in the scrollback.
+pub fn Flow.summary(f: Flow, logs: str) -> Vec<Vec<Bit>> {
+    if f.cancelled { return [[inked("cancelled", .Warn)]] }
+    let out: Vec<Vec<Bit>> = []
+    if f.failed() { out.push([strong("✗ bkit ${verb(f.job)} ${f.name} failed", .Err)]) }
+    else if f.job == .Play { out.push([strong("✓ ${f.name} is playing", .Ok), inked("  slot ${f.slot}", .Dim)]) }
+    else { out.push([strong("✓ ${f.name} is paused", .Ok)]) }
+    if !f.problem.is_empty() { out.push([inked("  ${f.problem}", .Text)]) }
+    for l in f.task_lines() { out.push(l.clone()) }
+    if f.job == .Play && !f.tasks.is_empty() { out.push([inked("  logs: ${logs}", .Dim)]) }
+    out
+}
+
+pub fn Flow.lines(f: Flow, logs: str, width: u64, height: u64) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = []
+    let hints: Vec<Hint> = []
+    match f.stage {
+        .Pick => return f.picker.lines(width, height)
+        .Choose => {
+            out.push([f.heading()])
+            let p = kitcore.Ports.for_slot(f.slot)
+            out.push([inked("slot ${f.slot} · app ${p.app} · admin ${p.admin} · api ${p.api} · admin api ${p.admin_be}", .Dim)])
+            out.push([])
+            for i in 0..f.services.len() {
+                let s = f.services[i]
+                let state = match f.live { .None => inked("…", .Dim), .Some(live) => if live.contains(s) { inked("● running", .Ok) } else { inked("○ stopped", .Dim) } }
+                out.push([strong(if i == f.at { "> " } else { "  " }, .Accent), inked(if f.ticked[i] { "[x] " } else { "[ ] " }, if f.ticked[i] { .Ok } else { .Text }), Bit { text: fit(s.label(), 17), ink: .Text, bold: i == f.at }, state])
+            }
+            hints = [hint("↑/↓", "move"), hint("space", "tick"), hint("a/n", "all/none"), hint("enter", if f.job == .Play { "start" } else { "stop" }), hint("backspace", "back"), hint("esc", "cancel")]
+        }
+        .Work => {
+            out.push([f.heading(), inked("  ${(f.now - f.began) / 1_000_000_000}s", .Dim)])
+            out.push([])
+            for l in f.task_lines() { out.push(l.clone()) }
+            hints = [hint("ctrl+c", if f.job == .Play { "leave it starting" } else { "leave it stopping" })]
+        }
+        .Takeover => {
+            let o = f.owner.clone() ?? ("", 0)
+            out.push([strong("bkit play · ${o.0} runs the background worker", .Accent)])
+            out.push([])
+            out.push([inked("Its worker (pid ${o.1}) shares a broker with ${f.name}, so a second one would take its tasks.", .Text)])
+            out.push([inked("Everything else you picked has started.", .Dim)])
+            hints = [hint("enter/y", "move the worker here"), hint("n", "leave it there")]
+        }
+        .Over => {
+            for l in f.summary(logs) { out.push(l.clone()) }
+            hints = [hint("enter", "exit")]
+        }
+    }
+    out.push([])
+    for h in footer(hints, width) { out.push(h.clone()) }
+    out
+}
+
+priv fn spots() -> Vec<kitcore.Place> {
+    [
+        kitcore.Place { name: "master", emoji: "", slot: .Some(0), running: 0 },
+        kitcore.Place { name: "otter", emoji: "", slot: .Some(3), running: 2 },
+        kitcore.Place { name: "stray", emoji: "", slot: .None, running: 0 },
+    ]
+}
+
+priv fn text_of_lines(ls: Vec<Vec<Bit>>) -> str { std.text.join([plain(l) for l in ls], "\n") }
+
+test "play from the picker to the summary" {
+    let f = Flow.new(.Play, spots(), "", [.App, .Api, .Celery])
+    assert text_of_lines(f.lines("/l", 80, 24)).contains("2  otter   slot 3   2 running")
+    assert f.key(Key { code: '2' }) is .Do(.Look { .. })
+    // Enter waits until the running services are known.
+    assert f.key(Key { code: terminal.KEY_ENTER }) is .Nothing
+    let _ = f.hear(News.Live([.App]))
+    assert text_of_lines(f.lines("/l", 80, 24)).contains("> [x] app frontend     ● running")
+    let went = f.key(Key { code: terminal.KEY_ENTER })
+    assert went is .Do(.Play { name, services }) && name == "otter" && services == [.App, .Api, .Celery, .Beat]
+    let _ = f.hear(News.Steps([kitcore.Update { service: .Some(.App), step: .Done, title: "x", url: "http://localhost:3030" }]))
+    let _ = f.hear(News.Finished)
+    let end = text_of_lines(f.lines("/l", 80, 24))
+    assert end.contains("✓ otter is playing") && end.contains("http://localhost:3030") && end.contains("logs: /l")
+}
+
+test "a worktree without a slot explains itself" {
+    let f = Flow.new(.Play, spots(), "stray", [.App])
+    assert f.failed() && f.problem.contains("kit adopt stray")
+}
+
+test "pause ticks what runs, and stops only that" {
+    let f = Flow.new(.Pause, spots(), "otter", [])
+    let _ = f.hear(News.Live([.Api, .Celery]))
+    // Ticking a stopped service asks for nothing more.
+    let _ = f.key(Key { code: ' ' })
+    let went = f.key(Key { code: terminal.KEY_ENTER })
+    assert went is .Do(.Pause { services, .. }) && services == [.Api, .Celery]
+}
+
+test "a worker elsewhere is moved only after a yes" {
+    let f = Flow.new(.Play, spots(), "otter", [.Celery])
+    let _ = f.hear(News.Live([]))
+    let _ = f.key(Key { code: terminal.KEY_ENTER })
+    let _ = f.hear(News.Blocked { owner: "master", pid: 7 })
+    let _ = f.hear(News.Finished)
+    assert text_of_lines(f.lines("", 80, 24)).contains("master runs the background worker")
+    assert f.key(Key { code: 'x' }) is .Nothing
+    assert f.key(Key { code: 'y' }) is .Do(.Move { owner, .. }) && owner == "master"
+}
+
+test "a failure names its reason" {
+    let f = Flow.new(.Play, spots(), "otter", [.App])
+    let _ = f.hear(News.Live([]))
+    let _ = f.key(Key { code: terminal.KEY_ENTER })
+    let _ = f.hear(News.Steps([kitcore.Update { service: .Some(.App), step: .Failed, title: "x", reason: "process died during startup" }]))
+    let _ = f.hear(News.Finished)
+    assert f.failed() && text_of_lines(f.summary("")).contains("process died during startup")
+}

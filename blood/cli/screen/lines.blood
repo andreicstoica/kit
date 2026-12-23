@@ -1,0 +1,67 @@
+/// Styled text. Every screen builds lines from its state, and one function draws them.
+namespace bkit
+
+pub struct Bit { text: str, ink: Ink, bold: bool }
+
+priv fn inked(text: str, ink: Ink) -> Bit { Bit { text: text.clone(), ink, bold: false } }
+
+priv fn strong(text: str, ink: Ink) -> Bit { Bit { text: text.clone(), ink, bold: true } }
+
+priv fn plain(l: Vec<Bit>) -> str { std.text.join([b.text.clone() for b in l], "") }
+
+/// How many terminal cells `s` takes.
+priv fn cells(s: str) -> u64 { ui.tokens.str_width_with(s, .Unicode) }
+
+/// `s` padded with spaces to `width` cells.
+priv fn fit(s: str, width: u64) -> str {
+    let out = s.clone()
+    for _ in cells(s)..std.num.max(width, cells(s)) { out.push(" ") }
+    out
+}
+
+/// A keyboard hint such as `enter start`.
+priv struct Hint { key: str, does: str }
+
+priv fn hint(key: str, does: str) -> Hint { Hint { key: key.clone(), does: does.clone() } }
+
+/// The hints separated by dots, broken between hints so that no line is wider than `width`.
+priv fn footer(hints: Vec<Hint>, width: u64) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = []
+    let row: Vec<Bit> = []
+    let used: u64 = 0
+    for h in hints {
+        let n = cells(h.key) + cells(h.does) + 1
+        if !row.is_empty() && used + 3 + n > width { out.push(std.mem.take(mut row)); used = 0 }
+        if !row.is_empty() { row.push(inked(" · ", .Dim)); used = used + 3 }
+        row.push(strong(h.key, .Accent))
+        row.push(inked(" ${h.does}", .Muted))
+        used = used + n
+    }
+    if !row.is_empty() { out.push(row) }
+    out
+}
+
+/// Draws `lines` from the top left, cutting what does not fit.
+priv fn show(mut v: tui.View<News>, lines: Vec<Vec<Bit>>, dark: bool) {
+    v.col(width: .Fill, height: .Fill, padding: .x(1)) { v =>
+        for l in lines {
+            v.rich(width: .Fill, height: .fixed(1)) { v =>
+                if l.is_empty() { v.span(" ") }
+                for b in l {
+                    v.span(b.text, tui.Style { foreground: if b.ink == .Text { tui.Color.default() } else { tui.Color.hex(b.ink.rgb(dark)) }, bold: b.bold })
+                }
+            }
+        }
+    }
+}
+
+test "hints wrap between items" {
+    let all: Vec<Hint> = [hint("enter", "start"), hint("esc", "cancel")]
+    assert [plain(l) for l in footer(all, 80)] == ["enter start · esc cancel"]
+    assert [plain(l) for l in footer(all, 14)] == ["enter start", "esc cancel"]
+}
+
+test "padding counts cells, not bytes" {
+    assert fit("🦦", 4) == "🦦  "
+    assert fit("abc", 2) == "abc"
+}

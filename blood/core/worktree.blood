@@ -112,6 +112,27 @@ pub fn known_names(c: Config, l: Layout) -> Vec<str> needs { std.sys.Process, st
     names
 }
 
+/// A worktree as a list shows it.
+pub struct Place { name: str, emoji: str, slot: Option<u64>, running: u64 }
+
+/// Every worktree with its running services, by slot. Those without a slot come last.
+pub fn places(c: Config, l: Layout) -> Vec<Place>
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.ProcSys, std.sys.Net }
+{
+    let out: Vec<Place> = []
+    for n in known_names(c, l) {
+        let slot = c.slot_for(n)
+        let running = if slot is .Some(k) { [s for s in live_services(n, Ports.for_slot(k), []) if s != .Beat].len() } else { 0 }
+        out.push(Place { name: n.clone(), emoji: emoji_for(n), slot, running })
+    }
+    out.sort_by { a, b =>
+        let x = a.slot ?? 18446744073709551615
+        let y = b.slot ?? 18446744073709551615
+        if x == y { a.name.cmp(b.name) } else { x.cmp(y) }
+    }
+    out
+}
+
 /// The worktree that contains `dir`, preferring the deepest match.
 pub fn Layout.containing(l: Layout, dir: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
     let here = real_path(dir)

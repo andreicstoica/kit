@@ -1,0 +1,81 @@
+/// A jump shot that swishes, or clanks off the rim.
+namespace bkit
+
+@derive(Copy)
+pub struct Basketball {
+    phase: Phase = .Ready
+    t: u64 = 0
+    frame: u64 = 0
+    from: f32 = 5.0
+    good: bool = true
+    /// Which way a miss bounces.
+    side: f32 = 1.0
+    flight: motion.Value
+    made: u64 = 0
+    shots: u64 = 0
+}
+
+priv const FLOOR: i64 = 14
+priv const RIM_ROW: i64 = 3
+priv const RIM_X: f32 = 31.0
+
+pub fn Basketball.new(mut rng: std.rand.Rng) -> Basketball {
+    Basketball { from: 5.0 + rng.unit_f32() * 4.0, good: rng.unit_f32() < 0.6, side: if rng.below(2) == 0 { -1.0 } else { 1.0 }, flight: motion.rest(0.0) }
+}
+
+pub fn Basketball.step(mut b: Basketball, mut rng: std.rand.Rng) {
+    b.t = b.t + 1
+    b.frame = b.frame + 1
+    match b.phase {
+        .Ready => { if b.t > 14 { b.phase = .Moving; b.t = 0 } }
+        .Moving => {
+            spring(mut b.flight, 1.0, 7.0, 0.7)
+            if b.t > 26 {
+                b.shots = b.shots + 1
+                if b.good { b.made = b.made + 1 }
+                b.phase = .Over
+                b.t = 0
+            }
+        }
+        .Over => { if b.t > 22 { b = Basketball { frame: b.frame, made: b.made, shots: b.shots, ..Basketball.new(mut rng) } } }
+    }
+}
+
+pub fn Basketball.ball(b: Basketball) -> (f32, f32) {
+    let t = b.t.to_f64().to_f32()
+    match b.phase {
+        .Ready => (b.from, 13.0)
+        .Moving => {
+            let p = b.flight.x
+            (b.from + (RIM_X - b.from) * p, 13.0 - 9.0 * p - 6.0 * (3.1415927 * p).sin())
+        }
+        .Over => if b.good { (RIM_X, 4.0 + t * 0.35) } else { (RIM_X + b.side * t * 0.4, 3.5 + t * 0.3) }
+    }
+}
+
+pub fn Basketball.paint(b: Basketball, mut c: Canvas) {
+    c.across(1, WIDE - 2, FLOOR, "─", .Muted)
+    for x in 4..WIDE - 4 { if (x + (b.frame / 4).to_i64()) % 6 == 0 { c.text(x, FLOOR, "┄", .Dim) } }
+
+    let x = b.from.to_i64()
+    let head = FLOOR - 2
+    if b.phase == .Moving && b.t < 26 {
+        c.text(x - 1, head - 1, "\\O/", .Accent)
+        c.text(x, head, "│", .Accent)
+        c.text(x - 1, head + 1, "/", .Accent)
+        c.text(x + 1, head + 1, "\\", .Accent)
+    } else {
+        c.text(x, head, "O", .Accent)
+        c.text(x - 1, head + 1, "/│\\", .Accent)
+        c.text(x, head + 2, "Λ", .Accent)
+    }
+
+    c.down(WIDE - 4, RIM_ROW - 2, RIM_ROW + 1, "│", .Muted)
+    c.across(WIDE - 9, WIDE - 5, RIM_ROW, "━", .Warn)
+    for y in RIM_ROW + 1..RIM_ROW + 3 { c.across(WIDE - 8, WIDE - 6, y, "╫", .Dim) }
+
+    let at = b.ball()
+    c.text(cell(at.0), cell(at.1), if b.phase == .Moving && b.frame % 2 == 0 { "◍" } else { "●" }, .Ok)
+    if b.phase == .Over { if b.good { c.center(8, "SWISH!", .Ok) } else { c.center(8, "RIM!", .Err) } }
+    if b.shots > 0 { c.center(HIGH - 1, "made ${b.made} / ${b.shots}", .Dim) }
+}

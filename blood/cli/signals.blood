@@ -1,0 +1,24 @@
+namespace bkit;
+
+/// Clears signal flags left over from the program that started `bkit`.
+///
+/// macOS resets a parent's handlers on exec but keeps their flags, and Go sets `SA_SIGINFO` on
+/// every signal. Blood's terminal host takes that flag for a handler that it must not replace, so
+/// a killed `bkit` would leave the terminal in raw mode. Remove once `std.rt.te_scope` ignores the
+/// flags of a default handler.
+pub fn clear_inherited_signal_flags() needs { std.sys.ProcSys } {
+    if !(std.os.target() is .MacOs) { return }
+    for sig in [std.os.SIGHUP, std.os.SIGINT, std.os.SIGQUIT, std.os.SIGTERM, std.os.SIGTSTP] {
+        let old = std.os.DarwinSigaction { handler: 0, mask: 0, flags: 0 }
+        try {
+            let _ = std.sys.ProcSys.darwin_sigaction(sig, .None, mut old)?
+            if old.handler == std.os.SIG_DFL && old.flags != 0 {
+                let plain = std.os.DarwinSigaction { handler: std.os.SIG_DFL, mask: 0, flags: 0 }
+                let _ = std.sys.ProcSys.darwin_sigaction(sig, .Some(plain), mut old)?
+            }
+        } catch {
+            // Only the cleanup after a kill depends on this, so bkit still runs.
+            std.os.Errno { code: _ } => return,
+        }
+    }
+}

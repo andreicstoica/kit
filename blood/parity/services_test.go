@@ -371,7 +371,12 @@ func TestPlayWaitsForGoLocks(t *testing.T) {
 			if err := syscall.Flock(int(held.Fd()), syscall.LOCK_UN); err != nil {
 				t.Fatal(err)
 			}
-			if r := <-done; r.code != 0 || len(f.pids(name)) != 2 {
+			r := <-done
+			// The fake service starts its child a moment after it opens its port.
+			for end := time.Now().Add(3 * time.Second); len(f.pids(name)) != 2 && time.Now().Before(end); {
+				time.Sleep(20 * time.Millisecond)
+			}
+			if r.code != 0 || len(f.pids(name)) != 2 {
 				t.Errorf("exit %d, %d processes\n%s", r.code, len(f.pids(name)), r.out)
 			}
 		})
