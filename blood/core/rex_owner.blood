@@ -1,0 +1,137 @@
+/// Which worktree a Rex session belongs to, and the tab that Kit itself runs in.
+namespace kitcore
+
+/// Does nothing when the pane shares its tab, or when the tab is its session's last. It closes the
+/// pane and not the tab, so that a pane that was just added beside it stays.
+priv const CLOSE_TAB_LUA: str = """
+    local session, own = rex.session_id, rex.block_id
+    if not session or not own then return false end
+    local _, attach_err = rex.session.attach{session_id=session}
+    if attach_err then error(attach_err, 0) end
+    local view, view_err = rex.session.view{session_id=session}
+    if view_err then error(view_err, 0) end
+    local blocks, blocks_err = rex.session.list_blocks{session_id=session}
+    if blocks_err then error(blocks_err, 0) end
+    local window_id
+    for _, block in ipairs(blocks.blocks or {}) do
+      if block.block_id == own then window_id = block.window_id end
+    end
+    if not window_id or #(view.windows or {}) < 2 then return false end
+    for _, block in ipairs(blocks.blocks or {}) do
+      if block.window_id == window_id and block.block_id ~= own then return false end
+    end
+    local _, close_err = rex.call("block.close", {session_id=session, block_id=own})
+    if close_err then error(close_err, 0) end
+    return true
+    """
+
+/// The worktree that owns `session`: by its record, else by the checkout that an import noted.
+/// Neither a label nor a folder that a pane is in proves anything.
+pub fn rex_owner(session: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    if session.is_empty() { fail Problem { message: "select a Kit workspace in Rex first" } }
+    let c = load_config()?
+    let owners = [w.name.clone() for w in c.worktrees if w.rex_session == session && w.name != "master"]
+    if c.settings.rex_master_session == session { owners.push("master") }
+    if owners.len() > 1 { fail Problem { message: "Rex session ${session} is recorded for ${std.text.join(owners, " and ")}; remove the wrong rex_session_id from the config first" } }
+    if owners.is_empty() {
+        let m = load_import_map()?
+        let places: Vec<str> = []
+        for x in m.workspaces {
+            let at = entry(m.checkouts, x.0)
+            if x.1 == session && !at.is_empty() && !places.contains(real_path(at)) { places.push(real_path(at)) }
+        }
+        if places.len() == 1 {
+            let l = Layout.resolve(c.settings)
+            if real_path(l.master) == places[0] { return "master" }
+            owners = [w.name.clone() for w in c.worktrees if real_path(if w.path.is_empty() { std.path.join(l.root, w.name) } else { w.path }) == places[0]]
+        }
+    }
+    if owners.len() == 1 { return owners[0].clone() }
+    fail Problem { message: "Rex session ${session} is not mapped to one Kit workspace; use Rex's sidebar or Cmd+K to select one" }
+}
+
+/// Whose Rex session the pane of this process is in.
+priv enum Whose { Elsewhere, Of(str), Unknown }
+
+/// Whether this process runs in a pane of a Rex session that belongs to `w`. Closing that session
+/// would end the process.
+priv fn this_pane(w: Worktree, path: str) -> Whose needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var_non_empty("REX_BLOCK").is_none() { return .Elsewhere }
+    let mine: Vec<str> = []
+    if !w.rex_session.is_empty() { mine.push(w.rex_session.clone()) }
+    let imported = try live_imports(w.name, path)
+    if imported is .Ok(ids) { for id in ids { mine.push(id.clone()) } }
+    if mine.is_empty() { return if imported is .Err(_) { .Unknown } else { .Elsewhere } }
+    let said = try { text_at(parse_json(run_rex(["do", "-e", "return {session_id=rex.session_id}"], false)?, "Rex session")?, "session_id") }
+    match said {
+        .Ok(id) => if id.is_empty() { .Unknown } else if mine.contains(id) { .Of(id.clone()) } else { .Elsewhere }
+        .Err(_) => .Unknown
+    }
+}
+
+/// Without a pane of its own it does nothing, or it would close every pane there is.
+priv const CLOSE_OTHERS_LUA: str = """
+    local session, own = rex.session_id, rex.block_id
+    if not session or not own then error("Rex does not know which pane this is", 0) end
+    local _, attach_err = rex.session.attach{session_id=session}
+    if attach_err then error(attach_err, 0) end
+    local blocks, blocks_err = rex.session.list_blocks{session_id=session}
+    if blocks_err then error(blocks_err, 0) end
+    local found = false
+    for _, block in ipairs(blocks.blocks or {}) do found = found or block.block_id == own end
+    if not found then error("Rex does not list this pane", 0) end
+    for _, block in ipairs(blocks.blocks or {}) do
+      if block.block_id ~= own then
+        local _, err = rex.call("block.close", {session_id=session, block_id=block.block_id})
+        if err and not tostring(err):find("not_found", 1, true) then error(err, 0) end
+      end
+    end
+    return true
+    """
+
+/// Closes every other pane of the Rex session that this process runs in.
+priv fn close_other_panes() needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let _ = run_rex(["do", "-e", CLOSE_OTHERS_LUA], false)?
+}
+
+/// Closes the Rex session that this process runs in, after its worktree `name` was washed. That
+/// ends the process, so nothing may come after it.
+pub fn leave_rex(session: str, name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    notify("washed ${name}")
+    let gone = try kill_rex(session)
+    if gone is .Err(e) { fail Problem { message: "${name} is washed, but its Rex session is still open, so close it yourself: ${e.message}" } }
+}
+
+/// Closes the Rex tab that this process runs in, if nothing else is in it. That ends the process,
+/// so it must be the last thing done. Outside Rex it does nothing.
+pub fn close_own_rex_tab() needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    // Rex sets only this in a pane, and works out the session from it.
+    if std.sys.Env.var_non_empty("REX_BLOCK").is_none() { return }
+    if (try run_rex(["do", "-e", CLOSE_TAB_LUA], false)) is .Err(_) {}
+}
+
+/// What the last action from Rex's palette printed.
+pub fn rex_log(name: str) -> str needs { std.sys.Env } { std.path.join(run_dir(name), "rex-operation.log") }
+
+/// Starts it anew and returns its path.
+pub fn start_rex_log(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    make_private_dirs(run_dir(name))?
+    write_private(rex_log(name), "")?
+    rex_log(name)
+}
+
+pub fn append_line(path: str, line: str) needs { std.sys.Fs } fails { Problem } {
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, 384)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str("${line}\n").view_of())?
+    } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "write ${path}: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+/// A macOS notification. One that does not appear is no reason to fail.
+pub fn notify(text: str) needs { std.sys.Env, std.sys.Process } {
+    let script = "on run argv\ndisplay notification (item 1 of argv) with title \"Kit\"\nend run"
+    if (try bounded(["osascript", "-e", script, text.clone()], [], 5000, "osascript")) is .Err(_) {}
+}

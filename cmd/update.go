@@ -20,7 +20,7 @@ const (
 	kitRepoURL    = "https://github.com/andreicstoica/kit"
 )
 
-var updateCheckOnly bool
+var updateCheckOnly, updateBeta bool
 
 var updateCmd = &cobra.Command{
 	Use:   "update",
@@ -28,13 +28,22 @@ var updateCmd = &cobra.Command{
 	Long: "**update** fetches the newest tagged release and rebuilds kit in " +
 		"place, overwriting the current binary (any install location). " +
 		"Requires Go + network.\n\n" +
+		"When there is no newer Go release, it moves to the version written in " +
+		"Blood, on Apple silicon with macOS 15 or newer, and keeps this one as " +
+		"`kit-go`.\n\n" +
 		"`--check` only reports whether an update is available.",
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cur := Version()
-		latest, err := latestRemoteTag()
+		tagCtx, cancelTags := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancelTags()
+		tags, err := remoteTags(tagCtx)
 		if err != nil {
 			return fmt.Errorf("check latest version: %w", err)
+		}
+		latest := highestTag(tags)
+		if latest == "" {
+			return fmt.Errorf("no tags found at %s", kitRepoURL)
 		}
 
 		fmt.Printf("current: %s\nlatest:  %s\n", cur, latest)
@@ -42,6 +51,13 @@ var updateCmd = &cobra.Command{
 		// tag so we don't "update" to the version we're already on. A build
 		// that does not parse (dev) may always update.
 		if c, ok := compareVersions(latest, baseVersion(cur)); ok && c <= 0 {
+			if blood := highestBloodTag(tags, updateBeta); blood != "" {
+				self, err := liftoff.ResolvedExecutable()
+				if err != nil {
+					return err
+				}
+				return updateToBlood(self, blood, updateCheckOnly)
+			}
 			if c == 0 {
 				fmt.Println(tui.StyleOK.Render("✓ already up to date"))
 			} else {
@@ -142,6 +158,7 @@ func isDigits(s string) bool {
 
 func init() {
 	updateCmd.Flags().BoolVar(&updateCheckOnly, "check", false, "report whether an update is available without installing")
+	updateCmd.Flags().BoolVar(&updateBeta, "beta", false, "also take betas of the Blood version")
 	rootCmd.AddCommand(updateCmd)
 }
 
@@ -180,26 +197,11 @@ func runUpdateGit(ctx context.Context, dir string, args ...string) error {
 	return cmd.Run()
 }
 
-// latestRemoteTag returns the highest semver tag on the remote (e.g. "v0.1.5"),
-// without needing a local clone.
-func latestRemoteTag() (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	return latestRemoteTagCtx(ctx)
-}
-
-// latestRemoteTagCtx is latestRemoteTag with a cancellation context, so the
-// background update nudge can cap how long it waits on the network.
-func latestRemoteTagCtx(ctx context.Context) (string, error) {
+// remoteTags lists the release tags of both the Go and the Blood version, without a local clone.
+func remoteTags(ctx context.Context) (string, error) {
 	out, err := exec.CommandContext(ctx, "git", "ls-remote", "--tags", "--refs",
-		kitRepoURL, "v*").Output()
-	if err != nil {
-		return "", err
-	}
-	if tag := highestTag(string(out)); tag != "" {
-		return tag, nil
-	}
-	return "", fmt.Errorf("no tags found at %s", kitRepoURL)
+		kitRepoURL, "v*", bloodTagPrefix+"v*").Output()
+	return string(out), err
 }
 
 // highestTag picks the highest version tag from `git ls-remote --tags` output.

@@ -1,0 +1,188 @@
+/// `rex`, `remote` and `migrate rex`.
+namespace bkit
+
+@derive(cli.Command)
+pub enum RexCommand {
+    @cli.Command(help: "Print the worktree that a Rex session belongs to")
+    Current {
+        @cli.Command(help: "Exact Rex session ID")
+        session: str,
+    },
+    @cli.Command(help: "play, pause, park or resume the worktree without asking")
+    Action {
+        @cli.Command(positional: true, help: "play, pause, park or resume")
+        action: str,
+        @cli.Command(help: "Exact Rex session ID")
+        session: str,
+        @cli.Command(help: "Show a macOS notification at the end")
+        notify: bool,
+    },
+    @cli.Command(help: "Show what the last action printed")
+    Log {
+        @cli.Command(help: "Exact Rex session ID")
+        session: str,
+    },
+}
+
+@derive(cli.Command)
+pub enum MigrateCommand {
+    @cli.Command(help: "Show, or with --apply make, a Rex session for each Herdr workspace; only shells are started")
+    Rex {
+        @cli.Command(help: "Make the sessions, tabs and panes")
+        apply: bool,
+        @cli.Command(long: "dry-run", help: "Only show the plan, which is the default")
+        dry_run: bool,
+        @cli.Command(help: "Only the Herdr workspace with this label or ID")
+        workspace: Option<str>,
+    },
+}
+
+priv fn rex(what: RexCommand)
+    needs { Machine, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    match what {
+        .Current { session } => say(kitcore.rex_owner(session)?)?
+        .Action { action, session, notify } => {
+            let all: Vec<str> = ["play", "pause", "park", "resume"]
+            if !all.contains(action) { fail kitcore.Problem { message: "unsupported direct Rex action \"${action}\"; choose play, pause, park or resume" } }
+            let name = kitcore.rex_owner(session)?
+            let held = kitcore.lock_workspace("rex-operation:${name}")?
+            let done = try rex_action(action, session, name, notify)
+            kitcore.unlock(move held)
+            done?
+        }
+        .Log { session } => print(kitcore.read_file(kitcore.rex_log(kitcore.rex_owner(session)?))?)?
+    }
+}
+
+/// Tells Rex what the panel does, which it shows in its sidebar.
+priv fn rex_status(state: str, message: str) needs { std.sys.Stdio } {
+    if (try print("\u{1b}]7501;state=${state}:app=kit:msg=${std.enc.base64_str(std.bytes.of_str(message).view_of(), .Standard)}\u{1b}\\")) is .Err(_) {}
+}
+
+/// The panel closes with the command, so everything it prints also goes to a log.
+priv fn rex_action(action: str, session: str, name: str, notify: bool)
+    needs { Machine, std.sys.Stdio }
+    fails { kitcore.Problem }
+{
+    // Whatever held the lock may have changed any of this.
+    if kitcore.rex_owner(session)? != name { fail kitcore.Problem { message: "Rex session ${session} no longer belongs to ${name}; try again" } }
+    let c = kitcore.load_config()?
+    let l = kitcore.Layout.resolve(c.settings)
+    let log = kitcore.start_rex_log(name)?
+    tell(log, "Kit ${action}: ${name}")?
+    rex_status("working", "${action} ${name}")
+    let done = try rex_work(action, name, log, c, l)
+    let end = if done is .Ok(_) { "${action} finished for ${name}" } else { "${action} failed for ${name}" }
+    if done is .Err(e) { tell(log, e.message)? }
+    tell(log, end)?
+    rex_status(if done is .Ok(_) { "done" } else { "error" }, end)
+    if notify { kitcore.notify(end) }
+    done?
+}
+
+/// A panel that was closed early is no reason to stop halfway.
+priv fn tell(log: str, line: str) needs { std.sys.Fs, std.sys.Stdio } fails { kitcore.Problem } {
+    kitcore.append_line(log, line)?
+    if (try say(line)) is .Err(_) {}
+}
+
+/// [[report]] for a panel: the lines go to the log as well. Returns whether any step failed.
+priv fn tell_steps(log: str, news: Vec<kitcore.Update>, p: Paint) -> bool
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { kitcore.Problem }
+{
+    let failed = false
+    for u in news {
+        let line = step_line(u, p)
+        if !line.is_empty() { tell(log, line)? }
+        if u.step is .Failed { failed = true }
+    }
+    failed
+}
+
+priv fn rex_work(action: str, name: str, log: str, c: kitcore.Config, l: kitcore.Layout)
+    needs { Machine, std.sys.Stdio }
+    fails { kitcore.Problem }
+{
+    if action == "park" { return kitcore.park(l, name)? }
+    if action == "resume" { return kitcore.resume_parked(l, name)? }
+    let plain = Paint { on: false, dark: true }
+    let ports = kitcore.Ports.for_slot(slot_of(c, name)?)
+    let failed = false
+    if action == "play" {
+        if c.find(name) is .Some(w) && w.parked { fail kitcore.Problem { message: "${name} is parked; resume it before starting services" } }
+        if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
+        let path = l.path_of(c, name)?
+        kitcore.touch_last_used(name)?
+        let run = kitcore.PlayRun.start(kitcore.PlayPlan { name: name.clone(), path, ports, services: kitcore.ordered(default_services(false)) }, c)?
+        loop {
+            if tell_steps(log, run.poll()?, plain)? { failed = true }
+            if run.done() { break }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        if failed { fail kitcore.Problem { message: "a service of ${name} failed to start; see `kit log ${name}`" } }
+        return
+    }
+    let live = kitcore.live_services(name, ports, [])
+    if live.is_empty() { return tell(log, "no services running for ${name}")? }
+    let run = kitcore.PauseRun.start(name, live, ports)?
+    loop {
+        if tell_steps(log, run.poll()?, plain)? { failed = true }
+        if run.done() { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    if failed { fail kitcore.Problem { message: "a service of ${name} did not stop" } }
+}
+
+/// Without a name it always asks: this is the command for a terminal that just connected.
+priv fn remote(name: Option<str>, backend: str, d: Desk)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let herdr = (if backend.is_empty() { kitcore.workspace_backend()? } else { kitcore.parse_backend(backend)? }) == .Herdr
+    let who = ""
+    if name is .Some(_) { who = wash_target(name, d.config, d.layout)? }
+    else {
+        if !interactive() { fail kitcore.Problem { message: "which worktree? Use `kit remote <name>`" } }
+        let all = kitcore.places(d.config, d.layout)
+        if all.is_empty() { fail kitcore.Problem { message: "there are no worktrees yet; run `kit design` first" } }
+        let open: Vec<str> = if herdr { kitcore.herdr_summaries(d.layout, d.config, [q.name.clone() for q in all])? } else { [] }
+        let wide: u64 = 0
+        for q in all { wide = std.num.max(wide, cells(q.name) + 3) }
+        let rows: Vec<Choice> = []
+        for i in 0..all.len() {
+            let row = place_row(all[i], wide)
+            if herdr && !open[i].is_empty() { row.push(inked("  ${open[i]}", .Dim)) }
+            rows.push(Choice { name: all[i].name.clone(), row: move row })
+        }
+        let .Some(i) = pick_one("kit remote · pick a ${if herdr { "Herdr" } else { "Rex" }} workspace", move rows, d)? else { return }
+        who = all[i].name.clone()
+    }
+    let t = kitcore.OpenTarget { name: if herdr { "Herdr" } else { "Rex" }, desc: "", kind: if herdr { .Herdr } else { .Rex } }
+    open_in(who, t, OpenWith { command: "remote" }, d)?
+}
+
+priv fn migrate_rex(apply: bool, dry_run: bool, workspace: str)
+    needs { Machine, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    if apply && dry_run { fail kitcore.Problem { message: "choose either --apply or --dry-run" } }
+    let plan = kitcore.read_import_plan(workspace)?
+    say("Herdr to Rex (${if apply { "APPLY: only shells are started" } else { "DRY RUN: nothing is changed" }})")?
+    say("Agents and services stay in Herdr; stop them there before you start them in Rex.\nHerdr does not say how panes are arranged, so they are placed side by side.")?
+    if plan.items.is_empty() { say("No Herdr workspaces found.")? }
+    for i in plan.items {
+        say("- ${i.label} [${i.id}] cwd=${i.cwd}${if i.note.is_empty() { "" } else if i.blocked { ": refused, ${i.note}" } else { ": ${i.note}" }}")?
+        for t in i.tabs {
+            say("  tab \"${t.label}\" (${kitcore.count(t.panes.len(), "pane")})")?
+            for q in t.panes { say("    pane ${q.id} cwd=${q.cwd}${if q.agent.is_empty() { "" } else { ": ${q.agent} is not started" }}")? }
+        }
+        for w in i.warnings { say("  warning: ${w}")? }
+    }
+    if !plan.checked { say("warning: Rex is unavailable, so sessions that are in the way cannot be seen")? }
+    if !apply { return }
+    kitcore.apply_import(workspace)?
+    say("imported ${kitcore.count(plan.items.len(), "workspace")} into Rex")?
+}

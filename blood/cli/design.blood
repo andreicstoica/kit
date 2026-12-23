@@ -1,0 +1,53 @@
+/// `design` without a screen, for scripts and agents.
+namespace bkit
+
+/// The result as Go Kit prints it, so that callers can use either.
+@derive(std.Json)
+priv struct DesignResult {
+    name: str
+    path: str
+    branch: str
+    database_mode: str
+    backend_deps: bool
+    symlink_frontend: bool
+    graphite: bool
+    allow_pg_dump: bool
+    dry_run: bool
+    postgres_available: Option<bool>
+    slot: u64
+    ports: Option<PortList>
+}
+
+@derive(std.Json, Copy)
+priv struct PortList { slot: u64, app: u64, admin: u64, api: u64, admin_be: u64, mcp: u64 }
+
+priv fn design(c: kitcore.Config, l: kitcore.Layout, plan: kitcore.DesignPlan, mode: str, dry_run: bool, json: bool)
+    needs { Machine, std.sys.Signals, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let r = DesignResult {
+        name: plan.name.clone(), path: l.new_path(plan.name), branch: plan.name.clone(), database_mode: mode.clone()
+        backend_deps: plan.backend_deps, symlink_frontend: plan.share_frontend, graphite: plan.graphite, allow_pg_dump: plan.allow_dump, dry_run, postgres_available: if dry_run { .Some(kitcore.has_program("psql")) } else { .None }, slot: 0, ports: .None
+    }
+    if dry_run { kitcore.check_design(c, l, plan)? } else {
+        let shown: u64 = 0
+        let stop = Interrupts.watch()
+        let went = try kitcore.design(c, l, plan, stop.seen, { move n =>
+            let _ = stop.came()
+            match n.state {
+                .Running => if n.step == .Copy { shown = slowly(n.line, shown) }
+                .Done => std.sys.Stdio.eprintln("  ✓ ${n.step.title()}")
+                .Skipped => {}
+                .Failed => std.sys.Stdio.eprintln("  ✗ ${n.step.title()}")
+            }
+        })
+        Interrupts.close(move stop)
+        r.slot = went?
+        let p = kitcore.Ports.for_slot(r.slot)
+        r.ports = .Some(PortList { slot: p.slot, app: p.app.to_u64(), admin: p.admin.to_u64(), api: p.api.to_u64(), admin_be: p.admin_be.to_u64(), mcp: p.mcp.to_u64() })
+    }
+    // Go Kit leaves out what does not apply, which `std.json` cannot.
+    if json { return say(std.text.replace(std.json.encode(r), if dry_run { ",\"slot\":0,\"ports\":null" } else { ",\"postgres_available\":null" }, ""))? }
+    if dry_run { say("plan: ${r.name} at ${r.path} (db=${mode}, backend-deps=${r.backend_deps}, frontend-reuse=${r.symlink_frontend}, graphite=${r.graphite})")? }
+    else { say("ready: ${r.name} at ${r.path} (slot ${r.slot}, db=${mode})")? }
+}

@@ -1,0 +1,91 @@
+/// The animation shown beside slow work.
+namespace bkit
+
+@derive(Copy, Eq)
+pub enum Show { Soccer, Basketball, Race, Rocket, Factory, Loom, Drizzle, Sweep }
+
+priv fn all_shows() -> Vec<Show> { [.Soccer, .Basketball, .Race, .Rocket, .Factory, .Loom, .Drizzle, .Sweep] }
+
+/// One animation, advanced by the clock so that it runs at the same speed at any frame rate.
+pub struct Anim {
+    show: Show
+    rng: std.rand.Rng
+    canvas: Canvas
+    began: u64 = 0
+    frame: u64 = 0
+    soccer: Soccer
+    basketball: Basketball
+    race: Race
+    rocket: Rocket
+    factory: Factory
+}
+
+pub fn Anim.new(show: Show, seed: u64) -> Anim {
+    let rng = std.rand.seeded(seed)
+    let basketball = Basketball.new(mut rng)
+    let race = Race.new(mut rng)
+    let rocket = Rocket.new(mut rng)
+    Anim { show, rng, canvas: Canvas.new(), soccer: Soccer.new(), basketball, race, rocket, factory: Factory {} }
+}
+
+pub fn Anim.any(seed: u64) -> Anim {
+    let all = all_shows()
+    let rng = std.rand.seeded(seed)
+    Anim.new(all[rng.below(all.len())], seed)
+}
+
+priv fn Anim.step(mut a: Anim) {
+    a.frame = a.frame + 1
+    match a.show {
+        .Soccer => a.soccer.step(mut a.rng)
+        .Basketball => a.basketball.step(mut a.rng)
+        .Race => a.race.step(mut a.rng)
+        .Rocket => a.rocket.step(mut a.rng)
+        .Factory => a.factory.step()
+        .Loom | .Drizzle | .Sweep => {}
+    }
+}
+
+/// The frame for the monotonic time `now`, in nanoseconds.
+pub fn Anim.lines(mut a: Anim, now: u64) -> Vec<Vec<Bit>> {
+    if a.began == 0 { a.began = now }
+    let due = (now - a.began) / FRAME_NS
+    // After a suspend, skip ahead instead of replaying the gap.
+    if due > a.frame + 60 { a.began = now - a.frame * FRAME_NS }
+    while a.frame < (now - a.began) / FRAME_NS { a.step() }
+    a.canvas.clear()
+    match a.show {
+        .Soccer => a.soccer.paint(mut a.canvas)
+        .Basketball => a.basketball.paint(mut a.canvas)
+        .Race => a.race.paint(mut a.canvas)
+        .Rocket => a.rocket.paint(mut a.canvas)
+        .Factory => a.factory.paint(mut a.canvas)
+        .Loom => Light.Loom.paint(a.frame, mut a.canvas)
+        .Drizzle => Light.Drizzle.paint(a.frame, mut a.canvas)
+        .Sweep => Light.Sweep.paint(a.frame, mut a.canvas)
+    }
+    a.canvas.lines()
+}
+
+priv fn seen(show: Show, seconds: u64, word: str) -> bool {
+    let a = Anim.new(show, 7)
+    for f in 1..seconds * 30 {
+        for l in a.lines(1 + f * 33_400_000) { if plain(l).contains(word) { return true } }
+    }
+    false
+}
+
+test "every animation plays through and keeps score" {
+    assert seen(.Soccer, 20, "GOOAL!") && seen(.Soccer, 20, "SAVE!") && seen(.Soccer, 20, "saves 1")
+    assert seen(.Basketball, 20, "SWISH!") && seen(.Basketball, 20, "RIM!")
+    assert seen(.Race, 20, "WIN!") && seen(.Race, 20, "you 1")
+    assert seen(.Rocket, 6, "LIFTOFF!") && seen(.Rocket, 6, "launches 1")
+    assert seen(.Factory, 6, "SHIPPED!") && seen(.Factory, 6, "shipped 1")
+}
+
+test "a long pause does not replay the gap" {
+    let a = Anim.new(.Factory, 1)
+    let _ = a.lines(1)
+    let _ = a.lines(3_600_000_000_000)
+    assert a.frame < 5
+}

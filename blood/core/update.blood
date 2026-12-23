@@ -1,0 +1,266 @@
+/// Replacing the running `kit`, which betas installed as `bkit`, with a newer release. A release is a tag `bkit-vX.Y.Z` of Kit's
+/// repository, or `bkit-vX.Y.Z-beta.N` for a beta, with the built program and its checksum attached.
+/// The new program is downloaded beside the old one and has to start before it takes its place, and
+/// a beta keeps the one before it for a rollback.
+namespace kitcore
+
+priv const RELEASES: str = "https://github.com/andreicstoica/kit"
+/// What a release calls its program. `blood/release.sh` and `blood/install.sh` use the same name.
+priv const PROGRAM: str = "bkit-macos-arm64"
+/// Above every beta number, because a release comes after its betas.
+priv const FINAL: u64 = 4294967295
+
+/// `X.Y.Z` or `X.Y.Z-beta.N` as numbers, or nothing for any other shape.
+priv fn version_numbers(v: str) -> Option<Vec<u64>> {
+    let halves = v.split("-beta.")
+    let parts = halves[0].split(".")
+    if parts.len() != 3 || halves.len() > 2 { return .None }
+    let n: Vec<u64> = []
+    for p in parts {
+        let got: Option<u64> = try std.num.parse_u64(p)
+        let .Some(x) = got else { return .None }
+        n.push(x)
+    }
+    if halves.len() == 1 { n.push(FINAL); return .Some(n) }
+    let got: Option<u64> = try std.num.parse_u64(halves[1])
+    let .Some(beta) = got else { return .None }
+    n.push(beta)
+    .Some(n)
+}
+
+/// Whether version `a` is above `b`. False when either is not a version.
+pub fn newer_version(a: str, b: str) -> bool {
+    let .Some(x) = version_numbers(a) else { return false }
+    let .Some(y) = version_numbers(b) else { return false }
+    for i in 0..x.len() { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+
+pub fn is_beta(v: str) -> bool { v.contains("-beta.") }
+
+/// The highest version among the release tags that `git ls-remote` listed, and below `under` when
+/// that is a version.
+priv fn highest_release(listed: str, betas: bool, under: str) -> Option<str> {
+    let best: Option<str> = .None
+    for line in listed.lines() {
+        let parts = line.split("refs/tags/bkit-v")
+        if parts.len() != 2 { continue }
+        let v = parts[1].trim().clone()
+        if version_numbers(v).is_none() || (is_beta(v) && !betas) { continue }
+        if !under.is_empty() && !newer_version(under, v) { continue }
+        let higher = if best is .Some(b) { newer_version(v, b) } else { true }
+        if higher { best = .Some(v.clone()) }
+    }
+    best
+}
+
+/// The newest released version, or nothing when there is no release.
+pub fn latest_release(betas: bool) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { Problem } { ask_for_releases(betas, 30_000)? }
+
+priv fn ask_for_releases(betas: bool, limit_ms: u64) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    highest_release(release_tags(limit_ms)?, betas, "")
+}
+
+priv fn release_tags(limit_ms: u64) -> str needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    let out = bounded(["git", "ls-remote", "--tags", "--refs", RELEASES, "bkit-v*"], ["GIT_TERMINAL_PROMPT=0"], limit_ms, "look for releases")?
+    if !succeeded(out) { fail Problem { message: "look for releases: ${said(out)}" } }
+    out.stdout.clone()
+}
+
+/// The command that puts the release before `current` at `binary`, or nothing when there is none. A
+/// beta only counts when no finished release came before.
+pub fn way_back(binary: str, current: str) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    let listed = release_tags(30_000)?
+    let version = highest_release(listed, false, current) ?? (highest_release(listed, true, current) ?? "")
+    if version.is_empty() { return .None }
+    .Some("curl -fsSL https://raw.githubusercontent.com/andreicstoica/kit/bkit-v${version}/blood/install.sh | KIT_VERSION=${version} KIT_INSTALL_DIR=${shell_quote(parent_of(binary))} bash")
+}
+
+/// A release above `current`, for a hint. Asks GitHub at most once a day and only briefly, and counts
+/// a day without an answer too, so that nobody waits for it again and again.
+pub fn update_waiting(current: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } {
+    if std.sys.Env.var_non_empty("KIT_NO_UPDATE_CHECK").is_some() { return .None }
+    // Go Kit keeps its own answer in update-check.json.
+    let path = std.path.join(state_dir(), "bkit-update-check")
+    let known = if (try read_file(path)) is .Ok(text) { text.trim().clone() } else { "" }
+    let asked = try std.sys.Fs.stat(path)
+    let fresh = asked is .Ok(st) && std.sys.Clock.wall().ns - st.modified.ns < DAY_NS
+    if !fresh {
+        if (try ask_for_releases(is_beta(current), 1500)) is .Ok(found) { known = found ?? "" }
+        // Without the note the next command asks again.
+        if (try write_private(path, known)) is .Err(_) {}
+    }
+    if newer_version(known, current) && (is_beta(current) || !is_beta(known)) { .Some(known) } else { .None }
+}
+
+/// The file that runs, with links followed.
+pub fn running_binary() -> str needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let path = try { std.sys.Process.self_path()? } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "find the running binary: ${std.sys.IoKind.message(kind)}" }
+    }
+    real_path(path)
+}
+
+/// The running file, which has to be called `kit` or `bkit` to be replaced. It is always a Blood
+/// version, because it is the one that runs.
+pub fn replaceable_binary() -> str needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let path = running_binary()?
+    if base_name(path) != "kit" && base_name(path) != "bkit" { fail Problem { message: "${path} is not named kit, so update leaves it alone" } }
+    path
+}
+
+/// What the program at `path` says its version is. Fails when it does not run.
+pub fn version_of(path: str) -> str needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    let out = bounded([path.clone(), "--version"], [], 20_000, "${path} --version")?
+    let version = out.stdout.trim()
+    if !succeeded(out) || version_numbers(version).is_none() { fail Problem { message: "${path} does not run as kit: ${said(out)}" } }
+    version.clone()
+}
+
+pub fn previous_binary(path: str) -> str { "${path}.previous" }
+
+/// A folder of this process's own beside `binary`, so that a rename from it is atomic.
+priv fn make_stage(binary: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let dir = "${parent_of(binary)}/.bkit-update-${std.sys.Process.pid()}"
+    try { std.sys.Fs.create_dir_mode(dir, 448)? } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "create ${dir}: ${std.sys.IoKind.message(kind)}" }
+    }
+    dir
+}
+
+priv fn drop_stage(dir: str) needs { std.sys.Fs } {
+    // What stays behind takes space and nothing else.
+    if (try std.sys.Fs.remove_tree(dir)) is .Err(_) {}
+}
+
+/// Puts `new` where `path` is, keeping what was there as `keep`. Each step is atomic, and `path`
+/// changes only in the last one.
+priv fn put_in_place(new: str, path: str, keep: str) needs { std.sys.Fs } fails { Problem } {
+    try {
+        let _ = std.sys.Fs.copy_file_with(path, keep, std.sys.CopyOptions {})?
+        std.sys.Fs.rename(new, path)?
+    } catch {
+        std.sys.IoError { kind, path: at } => fail Problem { message: "replace ${path}: ${at}: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+/// Downloads release `version` and replaces `binary` with it. `hear` gets the bytes that arrived and
+/// how many there will be, or 0 while that is unknown.
+pub fn install_release(binary: str, version: str, hear: |u64, u64| -> ())
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { Problem }
+{
+    let stage = make_stage(binary)?
+    let done = try install_from(stage, binary, version, hear)
+    drop_stage(stage)
+    done?
+}
+
+/// Uses curl, because Blood's own TLS is new and has not been audited.
+priv fn download(version: str, file: str, to: str, hear: |u64, u64| -> ()) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let url = "${RELEASES}/releases/download/bkit-v${version}/${file}"
+    let headers = "${to}.headers"
+    let cmd = std.sys.command("curl")
+    for a in ["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--retry", "2", "--connect-timeout", "15", "--max-time", "300", "-D", headers.clone(), "-o", to.clone(), url.clone()] { std.sys.arg(mut cmd, a) }
+    cmd.env = .Some(environment([]))
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = std.sys.StdinMode.Null
+    let out = try {
+        let child = std.sys.spawn_io(cmd, opts)?
+        loop {
+            let over = try child.wait_within(33_000_000)
+            let here = try std.sys.Fs.stat(to)
+            if here is .Ok(st) { hear(st.len, announced_size(read_file(headers) ?? "")) }
+            if over is .Ok(.Some(_)) { break }
+            if over is .Err(_) { child.abort(); fail Problem { message: "download ${url}: lost sight of curl" } }
+        }
+        child.close()?
+    } catch {
+        Problem { message } => fail Problem { message }
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "download ${url}: curl: ${std.sys.IoKind.message(kind)}" }
+    }
+    if !succeeded(out) { fail Problem { message: "download ${url}: ${said(out)}" } }
+}
+
+/// The size in the last answer among `headers`, because the first ones only lead elsewhere.
+priv fn announced_size(headers: str) -> u64 {
+    let size: u64 = 0
+    for line in headers.lines() {
+        let l = std.text.ascii_lower_str(line.trim())
+        if l.starts_with("http/") { size = 0 }
+        if l.starts_with("content-length:") { size = std.num.parse_u64(l["content-length:".len()..l.len()].trim()) ?? 0 }
+    }
+    size
+}
+
+priv fn install_from(stage: str, binary: str, version: str, hear: |u64, u64| -> ())
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { Problem }
+{
+    let new = "${stage}/kit"
+    download(version, "${PROGRAM}.sha256", "${new}.sha256", { _, _ => })?
+    download(version, PROGRAM, new, hear)?
+    try {
+        let want = words(std.text.from_utf8_lossy(std.sys.Fs.read("${new}.sha256")?))
+        if want.is_empty() || want[0].trim() != sha256_hex(std.sys.Fs.read(new)?) {
+            fail Problem { message: "the download of ${version} is damaged: its checksum does not match" }
+        }
+    } catch {
+        Problem { message } => fail Problem { message }
+        std.sys.IoError { kind, path } => fail Problem { message: "check the download: ${path}: ${std.sys.IoKind.message(kind)}" }
+    }
+    let runs = bounded(["/bin/chmod", "755", new.clone()], [], 10_000, "chmod")?
+    if !succeeded(runs) { fail Problem { message: "check the download: ${said(runs)}" } }
+    let got = version_of(new)?
+    if got != version { fail Problem { message: "release ${version} holds a kit that calls itself ${got}" } }
+    // Only betas keep the one before at hand. A finished release clears it away, and can be
+    // downloaded again.
+    let kept = previous_binary(binary)
+    if is_beta(version) { return put_in_place(new, binary, kept)? }
+    try { std.sys.Fs.rename(new, binary)? } catch {
+        std.sys.IoError { kind, path: at } => fail Problem { message: "replace ${binary}: ${at}: ${std.sys.IoKind.message(kind)}" }
+    }
+    if exists(kept) && (try std.sys.Fs.remove(kept)) is .Err(_) {}
+}
+
+/// Whether a beta kept the version before it.
+pub fn keeps_previous(binary: str) -> bool needs { std.sys.Fs } { exists(previous_binary(binary)) }
+
+/// Swaps `binary` with the one kept by the last update, and returns that one's version.
+pub fn roll_back(binary: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let previous = previous_binary(binary)
+    if !exists(previous) { fail Problem { message: "there is no previous kit at ${previous}" } }
+    let version = version_of(previous)?
+    let stage = make_stage(binary)?
+    let done = try swap_back(stage, binary, previous)
+    drop_stage(stage)
+    done?
+    version
+}
+
+priv fn swap_back(stage: str, binary: str, previous: str) needs { std.sys.Fs } fails { Problem } {
+    let old = "${stage}/kit"
+    try { let _ = std.sys.Fs.copy_file_with(previous, old, std.sys.CopyOptions {})? } catch {
+        std.sys.IoError { kind, path } => fail Problem { message: "copy ${path}: ${std.sys.IoKind.message(kind)}" }
+    }
+    put_in_place(old, binary, previous)?
+}
+
+test "releases are compared as numbers, and a beta comes before its release" {
+    assert newer_version("0.10.0", "0.9.9") && newer_version("1.0.0", "0.99.0")
+    assert !newer_version("0.1.0", "0.1.0") && !newer_version("0.1.0", "0.2.0")
+    assert newer_version("0.2.0-beta.1", "0.1.0") && newer_version("0.2.0-beta.10", "0.2.0-beta.9") && newer_version("0.2.0", "0.2.0-beta.10")
+    assert !newer_version("0.2.0-rc.1", "0.1.0") && !newer_version("0.2.0-beta.x", "0.1.0") && !newer_version("0.2.0", "dev")
+}
+
+test "betas count only when asked for" {
+    let listed = "a\trefs/tags/bkit-v0.2.0\nb\trefs/tags/bkit-v0.10.0\nc\trefs/tags/bkit-v1.0.0-beta.1\nd\trefs/tags/v9.0.0\n"
+    assert highest_release(listed, false, "") == .Some("0.10.0") && highest_release(listed, true, "") == .Some("1.0.0-beta.1")
+    assert highest_release(listed, false, "0.10.0") == .Some("0.2.0") && highest_release(listed, true, "1.0.0") == .Some("1.0.0-beta.1") && highest_release(listed, true, "0.2.0").is_none()
+    assert highest_release("d\trefs/tags/v9.0.0\n", true, "") == .None
+}
+
+test "the size comes from the answer that holds the file" {
+    assert announced_size("HTTP/2 302 \r\ncontent-length: 0\r\nlocation: x\r\n\r\nHTTP/2 200 \r\nContent-Length: 4037392\r\n") == 4037392
+    assert announced_size("HTTP/2 302 \r\ncontent-length: 12\r\n\r\nHTTP/2 200 \r\n") == 0 && announced_size("") == 0
+}

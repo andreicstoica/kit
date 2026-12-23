@@ -1,0 +1,223 @@
+/// `config.toml`, shared with Go Kit.
+namespace kitcore
+
+pub struct Settings {
+    root: str = ""
+    master_dir: str = ""
+    gtab_dir: str = ""
+    main_branch: str = ""
+    py_venv: str = ""
+    editor: str = ""
+    celery_concurrency: u64 = 0
+    celery_max_tasks: u64 = 0
+    herdr_session: str = ""
+    rex_master_session: str = ""
+    liftoff_repo: str = ""
+}
+
+pub struct Worktree {
+    name: str
+    slot: u64 = 0
+    branch: str = ""
+    path: str = ""
+    /// The database that Kit created for it.
+    database_name: str = ""
+    parked: bool = false
+    /// The record says when it was created.
+    dated: bool = false
+    /// Its database is not ready: not created yet, or only partly copied.
+    database_deferred: bool = false
+    /// Kit started creating a database and never confirmed it. The next two say which and where.
+    database_uncertain: bool = false
+    intent_name: str = ""
+    intent_cluster: str = ""
+    /// Kit recorded exactly which Postgres database belongs to it: the server and its ID there.
+    database_proven: bool = false
+    database_cluster: str = ""
+    database_oid: u64 = 0
+    /// It has a Rex or Herdr session that Go Kit manages.
+    terminal: bool = false
+    cleanup_pending: bool = false
+    /// What an unfinished cleanup decided about the database.
+    cleanup_drops_database: Option<bool> = .None
+    /// What it decided about the saved Ghostty tabs.
+    cleanup_removes_tabs: Option<bool> = .None
+    /// `design` gave up on it, so nobody has worked there. Go Kit may drop this, which only makes
+    /// a wash more careful.
+    half_made: bool = false
+    /// Nanoseconds since 1970, or zero when it was never used.
+    last_used: i64 = 0
+    rex_session: str = ""
+    herdr_workspace: str = ""
+    herdr_space: str = ""
+}
+
+pub struct Config {
+    settings: Settings
+    worktrees: Vec<Worktree>
+}
+
+priv fn text_of(t: toml.Value, key: str) -> str { t.get_str(key) ?? "" }
+
+priv fn count_of(t: toml.Value, key: str) -> u64 {
+    let n = t.get_int(key) ?? 0
+    if n > 0 { n.to_u64() } else { 0 }
+}
+
+/// Go Kit writes a TOML date-time and `kit` a string.
+priv fn instant(t: toml.Value, key: str) -> i64 {
+    let text = if t.get_datetime(key) is .Some(d) { d.0.clone() } else { text_of(t, key) }
+    let at: Option<std.time.Timestamp> = try std.time.parse_rfc3339(std.text.replace(text, " ", "T"))
+    if at is .Some(a) && a.ns > 0 { a.ns } else { 0 }
+}
+
+/// Missing keys take their defaults, and unknown keys are ignored.
+pub fn Config.parse(text: str) -> Config fails { toml.Error } {
+    let doc = toml.parse(text)?
+    let c = Config { settings: Settings {}, worktrees: [] }
+    if doc.get_table("settings") is .Some(s) {
+        c.settings = Settings {
+            root: text_of(s, "root")
+            master_dir: text_of(s, "master_dir")
+            gtab_dir: text_of(s, "gtab_dir")
+            main_branch: text_of(s, "main_branch")
+            py_venv: text_of(s, "py_venv")
+            editor: text_of(s, "editor")
+            celery_concurrency: count_of(s, "celery_concurrency")
+            celery_max_tasks: count_of(s, "celery_max_tasks_per_child")
+            herdr_session: text_of(s, "herdr_session")
+            rex_master_session: text_of(s, "rex_master_session_id")
+            liftoff_repo: text_of(s, "liftoff_repo")
+        }
+    }
+    if doc.get_table("worktrees") is .Some(.Table(entries)) {
+        for e in entries {
+            c.worktrees.push(Worktree {
+                name: e.key.clone()
+                slot: count_of(e.value, "slot")
+                branch: text_of(e.value, "branch")
+                path: text_of(e.value, "path")
+                database_name: text_of(e.value, "database_name")
+                parked: e.value.get_bool("parked") ?? false
+                dated: e.value.get("created").is_some()
+                database_deferred: e.value.get_bool("database_deferred") ?? false
+                database_uncertain: e.value.get("database_create_intent").is_some()
+                intent_name: if e.value.get_table("database_create_intent") is .Some(k) { text_of(k, "name") } else { "" }
+                intent_cluster: if e.value.get_table("database_create_intent") is .Some(k) { text_of(k, "cluster_id") } else { "" }
+                database_proven: e.value.get("database_identity").is_some()
+                database_cluster: if e.value.get_table("database_identity") is .Some(k) { text_of(k, "cluster_id") } else { "" }
+                database_oid: if e.value.get_table("database_identity") is .Some(k) { count_of(k, "oid") } else { 0 }
+                terminal: !(text_of(e.value, "rex_session_id").is_empty() && text_of(e.value, "herdr_workspace_id").is_empty() && text_of(e.value, "space").is_empty())
+                cleanup_pending: e.value.get_bool("cleanup_pending") ?? false
+                cleanup_drops_database: if e.value.get_table("cleanup") is .Some(k) { k.get_bool("drop_db") } else { .None }
+                half_made: if e.value.get_table("cleanup") is .Some(k) { k.get_bool("half_made") ?? false } else { false }
+                cleanup_removes_tabs: if e.value.get_table("cleanup") is .Some(k) { k.get_bool("remove_gtab") } else { .None }
+                last_used: instant(e.value, "last_used")
+                rex_session: text_of(e.value, "rex_session_id")
+                herdr_workspace: text_of(e.value, "herdr_workspace_id")
+                herdr_space: text_of(e.value, "space")
+            })
+        }
+    }
+    c
+}
+
+pub fn Config.find(c: Config, name: str) -> Option<Worktree> {
+    for w in c.worktrees {
+        if w.name == name { return .Some(w.clone()) }
+    }
+    .None
+}
+
+/// Master rides slot 0. A feature worktree without a slot has none, because slot 0's ports
+/// belong to master.
+pub fn Config.slot_for(c: Config, name: str) -> Option<u64> {
+    if name == "master" { return .Some(0) }
+    if c.find(name) is .Some(w) && w.slot > 0 { return .Some(w.slot) }
+    .None
+}
+
+/// `KIT_STATE_DIR`, else `~/.config/kit`.
+pub fn state_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("KIT_STATE_DIR") is .Some(d) { return d }
+    std.path.join(std.sys.home_dir() ?? "/", ".config/kit")
+}
+
+pub fn config_path() -> str needs { std.sys.Env } { std.path.join(state_dir(), "config.toml") }
+
+/// A missing file is an empty config.
+pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let path = config_path()
+    try {
+        if !std.sys.Fs.exists(path)? { return Config { settings: Settings {}, worktrees: [] } }
+        Config.parse(std.sys.Fs.read_text(path)?)?
+    } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "read ${path}: ${std.sys.IoKind.message(kind)}" },
+        std.Malformed { at } => fail Problem { message: "read ${path}: invalid UTF-8 at byte ${at}" },
+        toml.Error { line, col, offset: _, msg } => fail Problem { message: "parse ${path}: line ${line}, column ${col}: ${msg}" },
+    }
+}
+
+/// One change to the config: a TOML value to set, or nothing to delete the key.
+priv struct Change { key: str, value: Option<str> }
+
+/// The config's text, or what a new one starts with.
+priv fn config_or_new() -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let path = config_path()
+    if exists(path) { read_file(path)? } else { "schema = 2\n" }
+}
+
+/// Replaces the config once with `text`, edited. Each key in `gone` has to be there; a change that
+/// deletes does not mind. Call it under the config lock.
+priv fn rewrite_config(text: str, gone: Vec<str>, changes: Vec<Change>) needs { std.sys.Env, std.os.Libc } fails { Problem } {
+    let path = config_path()
+    let next = text.clone()
+    try {
+        for key in gone { next = toml.delete_path(next, key)? }
+        for x in changes {
+            match x.value {
+                .Some(v) => next = toml.set_value(next, x.key, v)?
+                .None => next = toml.delete_path_with(next, x.key, true, .V1_1)?
+            }
+        }
+        replace_private(path, next)?
+    } catch {
+        std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
+        e => fail Problem { message: "edit ${path}: ${std.text.show(e)}" }
+    }
+}
+
+/// Records that `name` was used just now. A worktree that is not configured stays that way.
+/// Every other byte of the file, comments included, is kept.
+pub fn touch_last_used(name: str)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock }
+    fails { Problem }
+{
+    let held = lock_config()?
+    defer unlock(move held)
+    if load_config()?.find(name) is .None { return }
+    let path = config_path()
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    try {
+        let text = toml.set_value(std.sys.Fs.read_text(path)?, "${worktree_key(name)}.last_used", now)?
+        replace_private(path, text)?
+    } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "read ${path}: ${std.sys.IoKind.message(kind)}" },
+        std.Malformed { at } => fail Problem { message: "read ${path}: invalid UTF-8 at byte ${at}" },
+        std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" },
+        e => fail Problem { message: "edit ${path}: ${std.text.show(e)}" },
+    }
+}
+
+/// The TOML path of a worktree's record.
+priv fn worktree_key(name: str) -> str { if toml.is_valid_bare_key(name) { "worktrees.${name}" } else { "worktrees.${toml_text(name)}" } }
+
+test "parse reads what Go Kit writes" {
+    let c = Config.parse("schema = 2\n\n[settings]\n  root = \"/w\"\n\n[worktrees]\n  [worktrees.alpha]\n    slot = 1\n    created = 2026-01-02T03:04:05Z\n    parked = true\n    future_key = 9\n  [worktrees.\"b.c\"]\n    slot = 0\n")?
+    assert c.settings.root == "/w"
+    assert c.worktrees.len() == 2
+    assert c.slot_for("alpha") == .Some(1)
+    assert c.slot_for("b.c") == .None
+    assert c.slot_for("master") == .Some(0)
+    assert c.slot_for("ghost") == .None
+}

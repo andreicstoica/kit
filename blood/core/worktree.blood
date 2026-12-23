@@ -1,0 +1,168 @@
+namespace kitcore
+
+/// One entry of `git worktree list --porcelain`.
+pub struct Checkout {
+    path: str = ""
+    branch: str = ""
+    bare: bool = false
+    /// Someone ran `git worktree lock` on it.
+    locked: bool = false
+}
+
+priv fn base_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// The directory name without Go Kit's old `liftoff-` prefix.
+pub fn Checkout.name(c: Checkout) -> str {
+    let base = base_name(c.path)
+    if base.starts_with("liftoff-") { base["liftoff-".len()..base.len()].clone() } else { base }
+}
+
+priv fn parse_checkouts(out: str) -> Vec<Checkout> {
+    let all: Vec<Checkout> = []
+    for line in out.lines() {
+        if line.starts_with("worktree ") {
+            all.push(Checkout { path: line["worktree ".len()..line.len()].clone() })
+        } else if all.len() > 0 {
+            let last = all.len() - 1
+            if line.starts_with("branch refs/heads/") {
+                all[last].branch = line["branch refs/heads/".len()..line.len()].clone()
+            } else if line == "bare" {
+                all[last].bare = true
+            } else if line == "locked" || line.starts_with("locked ") {
+                all[last].locked = true
+            }
+        }
+    }
+    all
+}
+
+/// Where Liftoff's checkouts live.
+pub struct Layout {
+    root: str
+    master: str
+    main_branch: str
+}
+
+priv fn pick(env: str, configured: str, fallback: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty(env) is .Some(v) { return v }
+    if configured.is_empty() { fallback.clone() } else { configured.clone() }
+}
+
+/// Environment first, then `[settings]`, then Liftoff's defaults.
+pub fn Layout.resolve(s: Settings) -> Layout needs { std.sys.Env } {
+    let root = pick("KIT_ROOT", s.root, std.path.join(std.sys.home_dir() ?? "/", "liftoff"))
+    let master = std.path.join(root, pick("KIT_MASTER_DIR", s.master_dir, "liftoff-app-master"))
+    Layout { root: root, master: master, main_branch: pick("KIT_MAIN_BRANCH", s.main_branch, "master") }
+}
+
+pub fn Layout.listed(l: Layout) -> Vec<Checkout> needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command("git")
+    for a in ["-C", l.master.clone(), "worktree", "list", "--porcelain"] { std.sys.arg(mut cmd, a) }
+    try {
+        let out = std.sys.Process.run_status(cmd)?
+        if (out.status == std.sys.Exit.Code { code: 0 }) { return parse_checkouts(out.stdout) }
+        fail Problem { message: "git cannot list the worktrees of ${l.master}: ${out.stderr.trim()}" }
+    } catch {
+        Problem { message } => fail Problem { message }
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "run git: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+/// Git's checkouts, or none when git cannot answer.
+pub fn Layout.checkouts(l: Layout) -> Vec<Checkout> needs { std.sys.Process } { l.listed() ?? [] }
+
+priv fn real_path(p: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.resolve(p)? } catch { std.sys.IoError { .. } => p.clone() }
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+/// The checkout directory of `name`: the usual places first, then the recorded path, then git,
+/// which still knows a worktree that was moved or renamed.
+pub fn Layout.path_of(l: Layout, c: Config, name: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Problem } {
+    if name == "master" { return l.master.clone() }
+    let usual = std.path.join(l.root, name)
+    if exists(usual) { return usual }
+    let old = std.path.join(l.root, "liftoff-${name}")
+    if exists(old) { return old }
+    let known = c.find(name) ?? Worktree { name: name.clone() }
+    if exists(known.path) { return known.path.clone() }
+    let all = l.checkouts()
+    for k in all {
+        if !k.bare && k.name() == name && exists(k.path) { return k.path.clone() }
+    }
+    for k in all {
+        if !k.bare && !k.branch.is_empty() && (k.branch == name || k.branch == known.branch) && exists(k.path) { return k.path.clone() }
+    }
+    fail Problem { message: "worktree not found: ${usual}" }
+}
+
+pub fn Layout.master_is_repo(l: Layout) -> bool needs { std.sys.Fs } { exists(std.path.join(l.master, ".git")) }
+
+/// Every name a command accepts: master, then configured worktrees, then other checkouts.
+pub fn known_names(c: Config, l: Layout) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
+    let names: Vec<str> = ["master"]
+    for w in c.worktrees {
+        if !names.contains(w.name) { names.push(w.name.clone()) }
+    }
+    let master = real_path(l.master)
+    for k in l.checkouts() {
+        if k.bare || real_path(k.path) == master { continue }
+        let n = k.name()
+        if !names.contains(n) { names.push(n) }
+    }
+    names
+}
+
+/// A worktree as a list shows it.
+pub struct Place { name: str, emoji: str, slot: Option<u64>, running: u64, parked: bool = false }
+
+/// Every worktree with its running services, by slot. Those without a slot come last.
+pub fn places(c: Config, l: Layout) -> Vec<Place>
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.ProcSys, std.sys.Net }
+{
+    let out: Vec<Place> = []
+    for n in known_names(c, l) {
+        let slot = c.slot_for(n)
+        let running = if slot is .Some(k) { [s for s in live_services(n, Ports.for_slot(k), []) if s != .Beat].len() } else { 0 }
+        let parked = if c.find(n) is .Some(w) { w.parked } else { false }
+        out.push(Place { name: n.clone(), emoji: emoji_for(n), slot, running, parked })
+    }
+    out.sort_by { a, b =>
+        let x = a.slot ?? 18446744073709551615
+        let y = b.slot ?? 18446744073709551615
+        if x == y { a.name.cmp(b.name) } else { x.cmp(y) }
+    }
+    out
+}
+
+/// The worktree that contains `dir`, preferring the deepest match.
+pub fn Layout.containing(l: Layout, dir: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let here = real_path(dir)
+    let master = real_path(l.master)
+    let best: Option<str> = .None
+    let depth: u64 = 0
+    for k in l.checkouts() {
+        if k.bare { continue }
+        let p = real_path(k.path)
+        if (here == p || here.starts_with("$p/")) && p.len() > depth {
+            depth = p.len()
+            best = .Some(if p == master { "master" } else { k.name() })
+        }
+    }
+    best
+}
+
+test "parse porcelain output" {
+    let all = parse_checkouts("worktree /w/liftoff-app-master\nHEAD abc\nbranch refs/heads/master\n\nworktree /w/liftoff-old\nHEAD def\ndetached\n\nworktree /w/bare\nbare\n")
+    assert all.len() == 3
+    assert all[0].branch == "master"
+    assert all[1].name() == "old" && all[1].branch == ""
+    assert all[2].bare
+}

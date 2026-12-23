@@ -1,0 +1,114 @@
+/// `enter` and `agent`.
+namespace bkit
+
+@derive(cli.Command)
+pub enum AgentCommand {
+    @cli.Command(root: true, help: "Print the kit-kickoff skill")
+    Print,
+    @cli.Command(help: "Write the skill to where a coding agent finds it")
+    Install {
+        @cli.Command(help: "Folder that gets SKILL.md; defaults to ~/.fx/skills/kit-kickoff")
+        path: Option<str>,
+        @cli.Command(help: "Replace a SKILL.md with other content")
+        force: bool,
+    },
+    @cli.Command(help: "Open a new agent in a worktree's Rex session")
+    Launch {
+        @cli.Command(positional: true, help: "A worktree that is not parked")
+        name: str,
+        @cli.Command(default: "claude", help: "claude, fx, codex or opencode")
+        harness: str,
+        @cli.Command(allow_hyphen_values: true, help: "Model ID or alias; claude starts with opus, the others as configured")
+        model: Option<str>,
+        @cli.Command(allow_hyphen_values: true, help: "First message; other programs can see it, so put no secrets in it")
+        prompt: Option<str>,
+        @cli.Command(allow_hyphen_values: true, help: "File with the first message, or - for standard input; other programs can see its text, so put no secrets in it")
+        brief: Option<str>,
+        @cli.Command(help: "Print one JSON object")
+        json: bool,
+    },
+}
+
+/// Prints or installs the skill. Returns false for what needs the setup.
+priv fn skill(what: AgentCommand) -> bool
+    needs { Machine, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    match what {
+        .Print => { print(kitcore.skill_text())?; true }
+        .Install { path, force } => {
+            if path is .Some(p) && p.is_empty() { fail kitcore.Problem { message: "--path must be a folder" } }
+            let home = std.sys.home_dir() ?? ""
+            if path.is_none() && home.is_empty() { fail kitcore.Problem { message: "HOME is not set; use --path" } }
+            let dir = path ?? std.path.join(home, ".fx/skills/kit-kickoff")
+            if !dir.starts_with("/") { dir = std.path.join(std.sys.cwd()?, dir) }
+            say("Installed kit-kickoff skill: ${kitcore.install_skill(dir, force)?}")?
+            true
+        }
+        .Launch { .. } => false
+    }
+}
+
+priv fn agent(what: AgentCommand, l: kitcore.Layout)
+    needs { Machine, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let .Launch { name, harness, model, prompt, brief, json } = what else { return }
+    let with = kitcore.harness_model(harness, model)?
+    if prompt.is_some() && brief.is_some() { fail kitcore.Problem { message: "choose either --brief or --prompt" } }
+    let first = if brief is .Some(file) { read_brief(file)? }
+        else if prompt is .Some(text) { kitcore.check_brief(std.bytes.of_str(text).view_of())? }
+        else { "" };
+    // Relative PATH entries do not count, because Rex starts the program in another folder.
+    let .Some(program) = std.sys.which(harness, .AllowScripts) else { fail kitcore.Problem { message: "${harness} is not on PATH; install it or choose another --harness" } }
+    let done = kitcore.launch_agent(l, name, kitcore.agent_argv(program, harness, with, first))?
+    if json {
+        let head = "{\"focus_error\":${std.json.encode(done.unseen)},\"focused\":${done.unseen.is_empty()},\"harness\":${std.json.encode(harness)},\"launched\":true,\"model\":${std.json.encode(with)}"
+        return say("${head},\"name\":${std.json.encode(done.name)},\"path\":${std.json.encode(done.path)},\"session_id\":${std.json.encode(done.session)},\"window_id\":${std.json.encode(done.window)}}")?
+    }
+    let label = if with.is_empty() { harness.clone() } else { "${harness} (${with})" }
+    say("Launched ${label} in ${done.name}\n  path:    ${done.path}\n  session: ${done.session}\n  window:  ${done.window}")?
+    if !done.unseen.is_empty() {
+        std.sys.Stdio.eprintln("warning: the agent window is open, but Rex did not select it: ${done.unseen}")
+        std.sys.Stdio.eprintln("Select the agent window in the Rex app and check it before you launch again.")
+    }
+}
+
+priv fn read_brief(file: str) -> str
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { kitcore.Problem }
+{
+    if file.is_empty() { fail kitcore.Problem { message: "--brief needs a file, or - for standard input" } }
+    let into = std.bytes.Bytes.new()
+    try {
+        if file == "-" {
+            while into.len() <= kitcore.BRIEF_LIMIT { if std.sys.Stdio.read_in(mut into)? == 0 { break } }
+        } else {
+            // The open file is checked, because the name can lead elsewhere a moment later. One
+            // byte over the limit is enough to refuse it.
+            let fd = std.sys.Fs.open(file, .ReadNonBlock)?
+            defer std.sys.Fs.close_quiet(move fd)
+            if std.sys.Fs.stat_fd(fd)?.kind != std.sys.FileKind.File { fail kitcore.Problem { message: "the brief must be a regular file, or - for standard input" } }
+            while into.len() <= kitcore.BRIEF_LIMIT { if std.sys.Fs.read_at(fd, into.len(), kitcore.BRIEF_LIMIT + 1 - into.len(), mut into)? == 0 { break } }
+        }
+    } catch {
+        kitcore.Problem { message } => fail kitcore.Problem { message }
+        std.sys.IoError { kind, path: _ } => fail kitcore.Problem { message: "read the brief: ${std.sys.IoKind.message(kind)}" }
+    }
+    kitcore.check_brief(into.view_of())?
+}
+
+/// Resumes an fx session in a worktree. Until fx takes over, nothing is changed.
+priv fn enter(c: kitcore.Config, l: kitcore.Layout, name: Option<str>, session: str, print_only: bool)
+    needs { Machine, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    kitcore.check_session_id(session)?
+    if !print_only && !(interactive() && kitcore.in_foreground()) {
+        fail kitcore.Problem { message: "`kit enter` needs a terminal of its own; add --print, exit the old fx, then run the printed command" }
+    }
+    let path = l.enter_path(c, wash_target(name, c, l)?)?
+    if print_only { return say("cd -- ${kitcore.shell_quote(path)} && fx --resume ${kitcore.shell_quote(session)}")? }
+    if !kitcore.has_program("fx") { fail kitcore.Problem { message: "fx is not on PATH; install it first" } }
+    kitcore.hand_over(path, ["fx", "--resume", session.clone()])?
+}

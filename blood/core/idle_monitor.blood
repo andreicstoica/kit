@@ -1,0 +1,106 @@
+/// The launch agent that runs `kit idle --apply` every five minutes. It has the label that Go
+/// Kit's had, so it takes over from that one.
+namespace kitcore
+
+priv const IDLE_LABEL: str = "com.andreicstoica.kit.idle"
+/// What the betas called it when they ran beside Go Kit.
+priv const BETA_IDLE_LABEL: str = "com.andreicstoica.bkit.idle"
+
+/// What services and places depend on, passed on because launchd starts with a bare environment.
+priv const PASSED_ON: [str; 5] = ["KIT_RUN_DIR", "KIT_ROOT", "KIT_MASTER_DIR", "KIT_MAIN_BRANCH", "KIT_PY_VENV"]
+
+priv fn agent_path(label: str) -> str needs { std.sys.Env } { std.path.join(std.sys.home_dir() ?? "/", "Library/LaunchAgents/${label}.plist") }
+
+priv fn idle_log() -> str needs { std.sys.Env } { std.path.join(run_dir("idle-monitor"), "idle.log") }
+
+/// Keeps the log and one older one, a megabyte each.
+priv fn rotate_idle_log() needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let path = idle_log()
+    try {
+        if !std.sys.Fs.exists(path)? || std.sys.Fs.stat(path)?.len <= 1048576 { return }
+        std.sys.Fs.rename(path, "${path}.1")?
+    } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "rotate ${path}: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+priv fn launchctl(args: Vec<str>) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    let argv: Vec<str> = ["launchctl"]
+    for a in args { argv.push(a.clone()) }
+    bounded(argv, [], PROBE_MS, "launchctl")?
+}
+
+priv fn loaded(domain: str, label: str) -> bool needs { std.sys.Env, std.sys.Process } fails { Problem } { succeeded(launchctl(["print", "${domain}/${label}"])?) }
+
+priv fn unload(domain: str, label: str) needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    if !loaded(domain, label)? { return }
+    let out = launchctl(["bootout", "${domain}/${label}"])?
+    if !succeeded(out) { fail Problem { message: "unload idle monitor: ${said(out)}" } }
+}
+
+/// `tidies` lets it also run [[tidy]] once a day.
+pub fn enable_idle(program: str, after: i64, tidies: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    check_after(after)?
+    let held = lock_workspace("idle-sweep")?
+    defer unlock(move held)
+    let path = agent_path(IDLE_LABEL)
+    let domain = "gui/${user_id()?}"
+    make_dirs(parent_of(path))?
+    make_private_dirs(run_dir("idle-monitor"))?
+    // launchd would create it for everyone to read.
+    keep_private(idle_log())?
+    unload(domain, BETA_IDLE_LABEL)?
+    remove_file(agent_path(BETA_IDLE_LABEL))?
+    unload(domain, IDLE_LABEL)?
+    write_private(path, idle_plist(program, after, tidies))?
+    // The wait starts now, whatever an earlier monitor saw.
+    save_watched([])?
+    let out = launchctl(["bootstrap", domain, path.clone()])?
+    if succeeded(out) { return }
+    // Left in place, it would start at the next login.
+    remove_file(path)?
+    fail Problem { message: "load idle monitor: ${said(out)}" }
+}
+
+pub fn disable_idle()
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let held = lock_workspace("idle-sweep")?
+    defer unlock(move held)
+    let domain = "gui/${user_id()?}"
+    for label in [IDLE_LABEL, BETA_IDLE_LABEL] {
+        unload(domain, label)?
+        remove_file(agent_path(label))?
+    }
+}
+
+priv fn xml_text(s: str) -> str {
+    std.text.replace(std.text.replace(std.text.replace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+}
+
+priv fn idle_plist(program: str, after: i64, tidies: bool) -> str needs { std.sys.Env } {
+    let env: Vec<(str, str)> = [("PATH", std.sys.Env.var("PATH") ?? ""), ("KIT_STATE_DIR", state_dir())]
+    for key in PASSED_ON { if std.sys.Env.var_non_empty(key) is .Some(v) { env.push((key.clone(), v.clone())) } }
+    let vars = std.text.join(["<key>${e.0}</key><string>${xml_text(e.1)}</string>" for e in env], "")
+    let argv: Vec<str> = [program.clone(), "idle", "--apply", "--after", span_text(after)]
+    if tidies { argv.push("--tidy") }
+    let args = std.text.join(["<string>${xml_text(a)}</string>" for a in argv], "")
+    let log = xml_text(idle_log())
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0"><dict>
+    <key>Label</key><string>${IDLE_LABEL}</string>
+    <key>ProgramArguments</key><array>${args}</array>
+    <key>StartInterval</key><integer>300</integer><key>RunAtLoad</key><true/>
+    <key>ProcessType</key><string>Background</string>
+    <key>EnvironmentVariables</key><dict>${vars}</dict>
+    <key>WorkingDirectory</key><string>${xml_text(state_dir())}</string>
+    <key>StandardOutPath</key><string>${log}</string><key>StandardErrorPath</key><string>${log}</string>
+    </dict></plist>
+    """
+}

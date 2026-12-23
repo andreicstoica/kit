@@ -1,0 +1,108 @@
+/// Registering a worktree that Git has and Kit does not.
+namespace kitcore
+
+/// What adopting may do besides reserving the ports.
+@derive(Copy)
+pub struct AdoptOptions {
+    share_frontend: bool
+    ghostty: bool
+    graphite: bool
+}
+
+pub struct Adopted {
+    slot: u64
+    shared_frontend: bool = false
+    /// The Ghostty script that was written, or `""`.
+    tabs: str = ""
+    tracked: bool = false
+}
+
+/// Git's worktrees that the config does not mention. Master goes by that name.
+pub fn Layout.adopt_candidates(l: Layout, c: Config) -> Vec<Checkout> needs { std.sys.Process, std.sys.Fs } {
+    [k.clone() for k in l.checkouts() if !k.bare && exists(k.path) && c.find(l.kit_name(k)).is_none()]
+}
+
+pub fn Layout.kit_name(l: Layout, k: Checkout) -> str needs { std.sys.Fs } {
+    if real_path(k.path) == real_path(l.master) { "master" } else { k.name() }
+}
+
+pub fn Layout.checkout_of(l: Layout, name: str) -> Checkout needs { std.sys.Process, std.sys.Fs } fails { Problem } {
+    for k in l.checkouts() {
+        if !k.bare && l.kit_name(k) == name { return k.clone() }
+    }
+    fail Problem { message: "no git worktree found for \"${name}\" (check `git worktree list` in master)" }
+}
+
+/// Reserves a port slot and records the worktree. It never creates, changes or drops a database.
+/// `tell` hears one line for each extra that was done or could not be.
+pub fn adopt(l: Layout, k: Checkout, o: AdoptOptions, tell: |str| -> ()) -> Adopted
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    if !exists(k.path) { fail Problem { message: "worktree path missing: ${k.path}" } }
+    let name = l.kit_name(k)
+    let held = lock_config()?
+    let got = try adopt_locked(name, k)
+    unlock(move held)
+    let done = Adopted { slot: got? }
+    if name == "master" { return done }
+    if o.share_frontend { done.shared_frontend = link_packages(l, k.path, tell) }
+    if o.ghostty {
+        let written = try write_gtab(name, k.path, "default")
+        match written {
+            .Ok(path) => done.tabs = path.clone()
+            .Err(e) => tell("gtab write failed: ${e.message}")
+        }
+    }
+    if o.graphite && !k.branch.is_empty() && k.branch != l.main_branch && l.uses_graphite() {
+        // Tracking it again would move it from its place in a stack onto main.
+        let known = l.in_stack(k.branch)
+        done.tracked = (known ?? false) || (known.is_some() && output_of(k.path, ["gt", "track", "--parent", l.main_branch.clone()]).is_some())
+        if !done.tracked { tell("gt track failed; run `gt track --parent ${l.main_branch}` in ${k.path}") }
+    }
+    done
+}
+
+/// Master keeps slot 0, and a worktree that already has a slot keeps it.
+priv fn adopt_locked(name: str, k: Checkout) -> u64
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let c = load_config()?
+    let old = c.find(name) ?? Worktree { name: name.clone() }
+    if old.cleanup_pending && !keepable(old, k.path) { fail Problem { message: "${name} has pending cleanup; run `kit wash ${name}` first" } }
+    let slot = if name == "master" { 0u64 } else if old.slot > 0 { old.slot } else { free_slot(c)? }
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let facts: Vec<(str, str)> = [("slot", "${slot}"), ("path", toml_text(k.path)), ("adopted", "true"), ("last_used", now.clone())]
+    if old.cleanup_pending { facts = [("path", toml_text(k.path)), ("last_used", now.clone())] }
+    if !k.branch.is_empty() { facts.push(("branch", toml_text(k.branch))) }
+    if !old.dated { facts.push(("created", now.clone())) }
+    record_locked(name, facts)?
+    if old.cleanup_pending {
+        let key = worktree_key(name)
+        let _ = edit_config_locked("", [Change { key: "${key}.cleanup_pending", value: .None }, Change { key: "${key}.cleanup", value: .None }])?
+    }
+    slot
+}
+
+/// Whether a worktree whose removal has begun is still whole, so that it can be kept. A setup that
+/// failed has no slot, and the database goes only after the folder.
+priv fn keepable(w: Worktree, path: str) -> bool needs { std.sys.Fs } {
+    w.cleanup_pending && w.slot > 0 && !w.database_deferred && !w.database_uncertain && exists(path)
+}
+
+/// Shares master's `node_modules`. A folder that is already there stays, unlike in Go Kit.
+priv fn link_packages(l: Layout, path: str, tell: |str| -> ()) -> bool needs { std.sys.Fs } {
+    let linked = false
+    for f in ["frontend/app", "frontend/admin"] {
+        let shared = try share_packages(std.path.join(l.master, f), std.path.join(path, f))
+        match shared {
+            .Ok(note) => {
+                tell(if note.is_empty() { "linked ${f}/node_modules" } else { "${f}: ${note}" })
+                if exists(std.path.join(l.master, "${f}/node_modules")) && real_path(std.path.join(path, "${f}/node_modules")) == real_path(std.path.join(l.master, "${f}/node_modules")) { linked = true }
+            }
+            .Err(e) => tell("symlink failed: ${e.message}")
+        }
+    }
+    linked
+}

@@ -1,0 +1,60 @@
+/// Parking stops a worktree's services and hides it from the lineup. Nothing is removed.
+namespace kitcore
+
+pub fn park(l: Layout, name: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let held = lock_workspace("park:${name}")?
+    defer unlock(move held)
+    check_parkable(l, load_config()?, name)?
+    // No ports: Kit only stops what it started, and someone else on a port is no reason to stay.
+    let run = PauseRun.start(name, all_services(), Ports { slot: 0, app: 0, admin: 0, api: 0, admin_be: 0, mcp: 0 })?
+    let stuck: Vec<str> = []
+    loop {
+        for u in run.poll()? { if u.step == .Failed { stuck.push("${u.title}: ${u.reason}") } }
+        if run.done() { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    // A record that cannot be read or removed may hide a service that still runs.
+    for s in all_services() {
+        let path = run_path(name, s, "pid")
+        if exists(path) { stuck.push("${s.label()}: ${path} is still there") }
+    }
+    if !stuck.is_empty() {
+        fail Problem { message: "${name} stays visible because services could not be stopped:\n${std.text.join(stuck, "\n")}" }
+    }
+    set_parked(l, name, true)?
+}
+
+/// Shows the worktree again. It starts nothing.
+pub fn resume_parked(l: Layout, name: str)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock }
+    fails { Problem }
+{
+    let held = lock_workspace("park:${name}")?
+    defer unlock(move held)
+    set_parked(l, name, false)?
+}
+
+priv fn check_parkable(l: Layout, c: Config, name: str) needs { std.sys.Fs } fails { Problem } {
+    let w = c.find(name)
+    let at_master = if w is .Some(x) { !x.path.is_empty() && real_path(x.path) == real_path(l.master) } else { false }
+    if name == "master" || at_master { fail Problem { message: "master cannot be parked or resumed" } }
+    let .Some(x) = w else { fail Problem { message: "workspace \"${name}\" is not registered with Kit; run `kit adopt ${name}` first" } }
+    if x.cleanup_pending { fail Problem { message: "workspace \"${name}\" has pending cleanup; finish it with `kit wash ${name}` first" } }
+}
+
+priv fn set_parked(l: Layout, name: str, parked: bool)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock }
+    fails { Problem }
+{
+    let held = lock_config()?
+    defer unlock(move held)
+    let c = load_config()?
+    check_parkable(l, c, name)?
+    if (c.find(name) ?? Worktree { name: name.clone() }).parked == parked { return }
+    if parked { return record_locked(name, [("parked", "true")])? }
+    // Go Kit leaves the key out rather than writing false.
+    rewrite_config(read_file(config_path())?, ["${worktree_key(name)}.parked"], [])?
+}

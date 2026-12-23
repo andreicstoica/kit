@@ -1,0 +1,33 @@
+/// Giving the terminal to another program.
+namespace kitcore
+
+/// Replaces this process with `argv`, run in `dir`. The program gets the terminal, the signals and
+/// the exit code as if it had been started directly. Returns only when that fails.
+pub fn hand_over(dir: str, argv: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys } fails { Problem } {
+    // The shell would search `PATH` again from `dir`, where a relative entry leads somewhere else.
+    let .Some(program) = std.sys.which(argv[0], .AllowScripts) else { fail Problem { message: "${argv[0]} is not on PATH; install it first" } }
+    // Blood cannot change its own directory, so a shell does it and then steps aside.
+    let words: Vec<str> = ["sh", "-c", "cd -- \"$$1\" || exit 1; shift; exec \"$$@\"", "kit", dir.clone(), program]
+    for a in argv[1..argv.len()] { words.push(a.clone()) }
+    try { std.sys.exec_replace("/bin/sh", words, std.sys.Env.snapshot())? } catch {
+        std.os.Errno { code } => fail Problem { message: "run ${argv[0]}: ${std.os.Errno.message(std.os.Errno { code })}" }
+    }
+}
+
+/// Runs `argv` in `dir` with this process's terminal, and waits for it to succeed.
+pub fn run_here(dir: str, argv: Vec<str>, env: Vec<str>) needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command(argv[0])
+    for a in argv[1..argv.len()] { std.sys.arg(mut cmd, a) }
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(env.clone())
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = std.sys.StdinMode.Inherit
+    opts.stdout = std.sys.Stream.Inherit
+    opts.stderr = std.sys.Stream.Inherit
+    let what = "${base_name(argv[0])} ${std.text.join([a.clone() for a in argv[1..argv.len()]], " ")}"
+    opts.own_group = false
+    let end = try { std.sys.spawn_io(cmd, opts)?.wait()? } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "${what}: ${std.sys.IoKind.message(kind)}" }
+    }
+    if !(end == std.sys.Exit.Code { code: 0 }) { fail Problem { message: "${what} failed; its own message is above" } }
+}

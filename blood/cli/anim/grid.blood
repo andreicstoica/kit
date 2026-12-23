@@ -1,0 +1,67 @@
+/// Light moving over a grid of square tiles. The ideas come from the spinners at loading.dev.
+namespace bkit
+
+@derive(Copy, Eq)
+pub enum Light { Loom, Drizzle, Sweep }
+
+priv const ROWS: i64 = 5
+priv const TAIL: f32 = 5.0
+
+priv fn real(n: i64) -> f32 { n.to_f64().to_f32() }
+
+/// How bright a tile is when the front of the light passed it `behind` tiles ago, on a path that
+/// repeats every `lap` tiles. It rises within one tile and fades over [[TAIL]].
+priv fn trail(behind: f32, lap: f32) -> f32 {
+    let d = behind.rem_euclid(lap)
+    if d > lap - 1.0 { return d - lap + 1.0 }
+    if d < TAIL { 1.0 - d / TAIL } else { 0.0 }
+}
+
+/// The brightness, from 0 to 1, of one tile at `t` seconds.
+priv fn Light.at(l: Light, x: i64, y: i64, t: f32) -> f32 {
+    match l {
+        // Neighboring rows run in opposite directions, and each starts a little later.
+        .Loom => {
+            let along = if y % 2 == 0 { x } else { 5 - x }
+            trail(t * 7.0 - real(along) - real(y) * 0.8, 9.0)
+        }
+        // Multiplying by 5 spreads the columns' starts over the 8 tiles of a lap.
+        .Drizzle => trail(t * 6.5 + real(x * 5 % 8) - real(y), 8.0)
+        // The angle from the center, counted as 16 tiles around.
+        .Sweep => {
+            if x == 2 && y == 2 { return 0.8 }
+            let turn = std.f32.atan2(real(y - 2), real(x - 2)) / motion.TAU * 16.0
+            trail(t * 10.0 - turn, 16.0)
+        }
+    }
+}
+
+pub fn Light.paint(l: Light, frame: u64, mut c: Canvas) {
+    let t = frame.to_f64().to_f32() / 30.0
+    let columns: i64 = if l == .Sweep { 5 } else { 6 }
+    let left = MID - columns * 3 + 1
+    for y in 0..ROWS { for x in 0..columns {
+        let glow = Ink.Glow((l.at(x, y, t) * 16.0).round().to_u8())
+        c.across(left + x * 6, left + x * 6 + 3, y * 3 + 1, "█", glow)
+        c.across(left + x * 6, left + x * 6 + 3, y * 3 + 2, "█", glow)
+    } }
+}
+
+test "light fades behind its front and comes back around" {
+    assert trail(0.0, 9.0) == 1.0 && trail(9.0, 9.0) == 1.0
+    assert trail(1.0, 9.0) > trail(3.0, 9.0)
+    assert trail(6.0, 9.0) == 0.0
+    assert trail(-0.5, 9.0) == 0.5
+}
+
+/// The column of the loom's brightest tile in row `y`.
+priv fn brightest(y: i64, t: f32) -> i64 {
+    let best: i64 = 0
+    for x in 0..6 { if Light.Loom.at(x.to_i64(), y, t) > Light.Loom.at(best, y, t) { best = x.to_i64() } }
+    best
+}
+
+test "neighboring rows of the loom run in opposite directions" {
+    assert brightest(0, 0.6) > brightest(0, 0.3)
+    assert brightest(1, 0.7) < brightest(1, 0.4)
+}

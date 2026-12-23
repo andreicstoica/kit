@@ -1,0 +1,453 @@
+/// Herdr workspaces, read through its public snapshot.
+namespace kitcore
+
+pub struct Space { id: str, label: str, checkout: str }
+
+pub struct HerdTab { id: str, space: str, label: str }
+
+pub struct HerdPane { id: str, tab: str, space: str, cwd: str, agent: str = "", status: str = "" }
+
+pub struct Herd { spaces: Vec<Space>, tabs: Vec<HerdTab>, panes: Vec<HerdPane> }
+
+/// Accepts the enveloped answer and the older flat one. An answer that cannot be read is an error,
+/// never an empty herd, which would read as "the workspace does not exist".
+priv fn parse_herd(text: str) -> Herd fails { Problem } {
+    let doc = parse_json(text, "Herdr snapshot")?
+    if has_key(doc, "result") {
+        let result = member(doc, "result")
+        if !has_key(result, "snapshot") { fail Problem { message: "parse Herdr snapshot: response had no result.snapshot payload" } }
+        doc = member(result, "snapshot")
+    }
+    if !has_key(doc, "workspaces") { fail Problem { message: "parse Herdr snapshot: no workspaces in the answer" } }
+    let h = Herd { spaces: [], tabs: [], panes: [] }
+    for w in list_at(doc, "workspaces")? { h.spaces.push(Space { id: text_at(w, "workspace_id"), label: text_at(w, "label"), checkout: text_at(member(w, "worktree"), "checkout_path") }) }
+    for t in list_at(doc, "tabs")? { h.tabs.push(HerdTab { id: text_at(t, "tab_id"), space: text_at(t, "workspace_id"), label: text_at(t, "label") }) }
+    for p in list_at(doc, "panes")? { h.panes.push(HerdPane { id: text_at(p, "pane_id"), tab: text_at(p, "tab_id"), space: text_at(p, "workspace_id"), cwd: text_at(p, "cwd"), agent: text_at(p, "agent"), status: text_at(p, "agent_status") }) }
+    h
+}
+
+/// What each agent in a workspace reports.
+pub fn Herd.agents(h: Herd, id: str) -> Vec<str> {
+    ["${p.agent} ${if p.status.is_empty() { "unknown" } else { p.status.clone() }}" for p in h.panes if p.space == id && !p.agent.is_empty()]
+}
+
+pub fn herdr_available() -> bool needs { std.sys.Env, std.sys.Fs } { has_program("herdr") }
+
+/// The environment, so that a remote host can override it, then the config.
+pub fn herdr_session() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("HERDR_SESSION") is .Some(v) { return v.clone() }
+    if std.sys.Env.var_non_empty("KIT_HERDR_SESSION") is .Some(v) { return v.clone() }
+    let got = try load_terminal_config()
+    let named = if got is .Ok(c) { c.setting("herdr_session") } else { "" }
+    if named.is_empty() { "default" } else { named }
+}
+
+priv fn run_herdr(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let argv: Vec<str> = ["herdr"]
+    for a in args { argv.push(a.clone()) }
+    // Closing tears down terminals, which can take far longer than a snapshot.
+    let limit: u64 = if args.len() >= 2 && args[0] == "workspace" && args[1] == "close" { 30000 } else { 5000 }
+    let out = bounded(argv, ["HERDR_SESSION=${herdr_session()}"], limit, "Herdr CLI")?
+    if !succeeded(out) { fail Problem { message: "herdr ${args[0]} ${args[1]} failed: ${said(out)}" } }
+    out.stdout.clone()
+}
+
+priv fn read_herd() -> Herd needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    parse_herd(run_herdr(["api", "snapshot"])?)?
+}
+
+/// Starts a headless server when none answers. Herdr keeps the terminals from then on.
+priv fn ensure_herdr() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem } {
+    if (try read_herd()) is .Ok(_) { return }
+    let cmd = std.sys.command("herdr")
+    std.sys.arg(mut cmd, "server")
+    cmd.env = .Some(environment(["HERDR_SESSION=${herdr_session()}"]))
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = std.sys.StdinMode.Null
+    opts.stdout = std.sys.Stream.Null
+    opts.stderr = std.sys.Stream.Null
+    opts.detached = true
+    try {
+        let_go(std.sys.spawn_io(cmd, opts)?)
+    } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "start Herdr server: ${std.sys.IoKind.message(kind)}" }
+    }
+    let until = std.sys.Clock.now() + 3_000_000_000
+    let why = ""
+    while std.sys.Clock.now() < until {
+        let got = try read_herd()
+        match got {
+            .Ok(_) => return
+            .Err(e) => why = e.message.clone()
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail Problem { message: "Herdr server is unavailable: ${why}" }
+}
+
+/// The label of the shell tab and of the workspace itself.
+pub fn shell_tab_label(name: str) -> str needs { std.sys.Env } {
+    let e = emoji_for(name)
+    if e.is_empty() { name.clone() } else { "${e} ${name}" }
+}
+
+priv fn label_matches(label: str, name: str) -> bool { label == name || label.ends_with(" ${name}") }
+
+priv fn inside(dir: str, root: str) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() || root.is_empty() { return false }
+    let d = real_path(dir)
+    let r = real_path(root)
+    d == r || d.starts_with("${r}/")
+}
+
+priv fn Herd.works_in(h: Herd, i: u64, path: str) -> bool needs { std.sys.Fs } {
+    for p in h.panes { if p.space == h.spaces[i].id && inside(p.cwd, path) { return true } }
+    false
+}
+
+/// Proof without a recorded ID: the checkout that Herdr reports, else the label together with a
+/// pane in the folder. Neither a label nor a pane is enough alone, because anyone can `cd` there.
+priv fn Herd.belongs(h: Herd, i: u64, name: str, path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    if !h.spaces[i].checkout.is_empty() { return real_path(h.spaces[i].checkout) == real_path(path) }
+    label_matches(h.spaces[i].label, name) && h.works_in(i, path)
+}
+
+/// The workspace to close for `name` when no ID is recorded, or nothing. Fails when one might be
+/// its workspace and nothing proves it. `recorded` means that Kit did open one once.
+priv fn Herd.to_close(h: Herd, c: TermConfig, name: str, path: str, recorded: bool) -> str needs { std.sys.Fs } fails { Problem } {
+    let free: Vec<u64> = [i for i in 0..h.spaces.len() if c.other_owner(name, "herdr_workspace_id", h.spaces[i].id).is_empty()]
+    let sure: Vec<u64> = [i for i in free if h.belongs(i, name, path)]
+    if sure.len() > 1 { fail Problem { message: "multiple Herdr workspaces match checkout \"${path}\"; map an explicit ID before closing" } }
+    if sure.len() == 1 { return h.spaces[sure[0]].id.clone() }
+    for i in free {
+        let s = h.spaces[i].clone()
+        // Herdr says that it is another checkout's.
+        if !s.checkout.is_empty() { continue }
+        if label_matches(s.label, name) || (recorded && !path.is_empty() && h.works_in(i, path)) {
+            fail Problem { message: "Herdr workspace ${s.id} (\"${s.label}\") may belong to ${name}, but nothing proves it, so it stays open; close it in Herdr, or rename it and move its panes out of ${name}, then run this again" }
+        }
+    }
+    ""
+}
+
+priv fn Herd.by_id(h: Herd, id: str) -> Option<u64> {
+    for i in 0..h.spaces.len() { if !id.is_empty() && h.spaces[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The workspace of `name`: the recorded one, else one in its checkout that no other record claims.
+/// Fails when only a label points at one, because a label proves nothing.
+priv fn Herd.find(h: Herd, c: TermConfig, name: str, path: str) -> Option<u64> needs { std.sys.Fs } fails { Problem } {
+    let saved = c.herdr_id(name)
+    if h.by_id(saved) is .Some(i) {
+        let other = c.other_owner(name, "herdr_workspace_id", saved)
+        if !other.is_empty() { fail Problem { message: "${name} and ${other} both record Herdr workspace ${saved}; remove the wrong herdr_workspace_id from the config first" } }
+        return .Some(i)
+    }
+    let free: Vec<u64> = [i for i in 0..h.spaces.len() if c.other_owner(name, "herdr_workspace_id", h.spaces[i].id).is_empty()]
+    for i in free { if !h.spaces[i].checkout.is_empty() && h.belongs(i, name, path) { return .Some(i) } }
+    for i in free { if h.belongs(i, name, path) { return .Some(i) } }
+    for s in h.spaces {
+        if label_matches(s.label, name) { fail Problem { message: "Herdr workspace ${s.id} is labeled \"${s.label}\" but does not belong to ${name}; rename or close it in Herdr" } }
+    }
+    .None
+}
+
+/// The workspace to show in a list, more freely than [[Herd.find]]: by saved ID, then checkout path, then label. A label match whose
+/// panes are inside the worktree wins over one that only shares the name.
+pub fn Herd.guess(h: Herd, saved: str, name: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    if !saved.is_empty() { for w in h.spaces { if w.id == saved { return .Some(w.id.clone()) } } }
+    let home = real_path(path)
+    for w in h.spaces { if !w.checkout.is_empty() && real_path(w.checkout) == home { return .Some(w.id.clone()) } }
+    let named = [w.id.clone() for w in h.spaces if w.label == name || w.label.ends_with(" ${name}")]
+    for id in named {
+        for p in h.panes {
+            if p.space != id || p.cwd.is_empty() { continue }
+            let at = real_path(p.cwd)
+            if at == home || at.starts_with("${home}/") { return .Some(id.clone()) }
+        }
+    }
+    if named.is_empty() { .None } else { .Some(named[0].clone()) }
+}
+
+/// The agents in a workspace, shortened to fit a column. `ready` means there are none.
+pub fn Herd.summary(h: Herd, id: str) -> str {
+    let agents = h.agents(id)
+    if agents.is_empty() { return "ready" }
+    clip(std.text.join(agents, ", "), 28)
+}
+
+/// Whether `name` already has a workspace, so that only a first open asks about the layout.
+pub fn herdr_has_workspace(name: str, path: str) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    fails { Problem }
+{
+    if !herdr_available() { fail Problem { message: "Herdr is not installed; install it with `brew install herdr`" } }
+    ensure_herdr()?
+    read_herd()?.find(load_terminal_config()?, name, path)?.is_some()
+}
+
+/// What each of `names` has open in Herdr, for a list. Empty for those without a workspace.
+pub fn herdr_summaries(l: Layout, config: Config, names: Vec<str>) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    fails { Problem }
+{
+    if !herdr_available() { fail Problem { message: "Herdr is not installed; install it with `brew install herdr`" } }
+    ensure_herdr()?
+    let h = read_herd()?
+    let c = load_terminal_config()?
+    let out: Vec<str> = []
+    for n in names {
+        let text = ""
+        // A worktree whose folder or workspace is unclear stays in the list; opening it says why.
+        if (try l.path_of(config, n)) is .Ok(path) && (try h.find(c, n, path)) is .Ok(.Some(i)) {
+            let id = h.spaces[i].id.clone()
+            let agents = h.agents(id)
+            text = "${count([t.id.clone() for t in h.tabs if t.space == id].len(), "tab")} · ${count([p.id.clone() for p in h.panes if p.space == id].len(), "pane")}"
+            if !agents.is_empty() { text = "${text} · ${std.text.join(agents, ", ")}" }
+        }
+        out.push(text)
+    }
+    out
+}
+
+/// Ensures the workspace and Kit's tabs, focuses it and records it. Returns its ID. Nothing that
+/// the user made is removed.
+pub fn open_herdr(name: str, path: str, layout: str) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    if !herdr_available() { fail Problem { message: "Herdr is not installed; install it with `brew install herdr`" } }
+    let tabs = unique(layout_tabs(layout)?)
+    // Writing to a missing record would make one without a slot or a path.
+    if name != "master" && !load_terminal_config()?.has_record(name) { fail Problem { message: "${name} is not registered with Kit; run `kit adopt ${name}` first" } }
+    ensure_herdr()?
+    let held = lock_workspace("herdr:${name}")?
+    defer unlock(move held)
+    let c = load_terminal_config()?
+    let herd = read_herd()?
+    let label = shell_tab_label(name)
+    let id = ""
+    let created = false
+    if herd.find(c, name, path)? is .Some(i) {
+        id = herd.spaces[i].id.clone()
+        // Spaces from before the emoji take it on; a name that the user chose stays.
+        if herd.spaces[i].label != label && label_matches(herd.spaces[i].label, name) {
+            if (try run_herdr(["workspace", "rename", id.clone(), label.clone()])) is .Err(_) {}
+        }
+    } else {
+        let made = try run_herdr(["workspace", "create", "--cwd", path.clone(), "--label", label.clone(), "--no-focus"])
+        if made is .Err(e) { fail Problem { message: "create Herdr workspace \"${name}\": ${e.message}" } }
+        herd = read_herd()?
+        let .Some(i) = herd.find(c, name, path)? else { fail Problem { message: "Herdr created workspace \"${name}\" but it was not present in the runtime snapshot" } }
+        id = herd.spaces[i].id.clone()
+        created = true
+        // At once, so that a failure below leaves nothing that `close` cannot find.
+        record_herdr(name, id, layout, created)?
+    }
+    build_tabs(name, path, id, tabs, herd)?
+    let focused = try run_herdr(["workspace", "focus", id.clone()])
+    if focused is .Err(e) { fail Problem { message: "focus Herdr workspace \"${name}\": ${e.message}" } }
+    record_herdr(name, id, layout, created)?
+    id
+}
+
+/// Records the workspace of `name`. Fails when the worktree is gone by now, and then closes the
+/// workspace too if this run `created` it. The config has no place for master's.
+priv fn record_herdr(name: str, id: str, layout: str, created: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    if name == "master" { return }
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let k = worktree_key(name)
+    let changes: Vec<Change> = [set_text("${k}.space", name), set_text("${k}.herdr_workspace_id", id),
+        Change { key: "${k}.last_opened", value: .Some(now.clone()) }, Change { key: "${k}.last_used", value: .Some(now.clone()) }]
+    // Without a layout asked for, an existing workspace keeps the one it has.
+    if created || !layout.is_empty() { changes.push(set_text("${k}.layout", layout)) }
+    let kept = try edit_config(name, changes)
+    if kept is .Ok(true) { return }
+    let why = if kept is .Err(e) { e.message.clone() } else { "${name} is no longer in the config" }
+    if created {
+        let closed = try run_herdr(["workspace", "close", id.clone()])
+        if closed is .Err(e) { why = "${why}; close Herdr workspace ${id} yourself, because that failed too: ${e.message}" }
+    }
+    fail Problem { message: "save Herdr mapping: ${why}" }
+}
+
+priv fn build_tabs(name: str, path: str, id: str, tabs: Vec<str>, herd: Herd)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc }
+    fails { Problem }
+{
+    let shell = shell_tab_label(name)
+    let seen: Vec<str> = []
+    let mine: Vec<str> = []
+    for t in herd.tabs {
+        if t.space != id { continue }
+        mine.push(t.id.clone())
+        if t.label == "shell" {
+            let _ = run_herdr(["tab", "rename", t.id.clone(), shell.clone()])?
+            seen.push("shell")
+        } else {
+            seen.push(if t.label == shell { "shell" } else { t.label.clone() })
+        }
+    }
+    // A new workspace brings its first tab, which becomes the shell tab.
+    if !seen.contains("shell") && mine.len() == 1 {
+        let _ = run_herdr(["tab", "rename", mine[0].clone(), shell.clone()])?
+        seen.push("shell")
+    }
+    let me = own_program()
+    for tab in tabs {
+        if seen.contains(tab) { continue }
+        let made = try run_herdr(["tab", "create", "--workspace", id.clone(), "--cwd", path.clone(), "--label", tab.clone(), "--no-focus"])
+        if made is .Err(e) { fail Problem { message: "create Herdr ${tab} tab: ${e.message}" } }
+        seen.push(tab.clone())
+        let commands = [p.command.clone() for p in tab_panes(name, "", tab, me) if !p.command.is_empty()]
+        if commands.is_empty() { continue }
+        let after = read_herd()?
+        let at = ""
+        for t in after.tabs { if t.space == id && t.label == tab { at = t.id.clone(); break } }
+        let first = ""
+        for p in after.panes { if !at.is_empty() && p.tab == at { first = p.id.clone(); break } }
+        if first.is_empty() { fail Problem { message: "Herdr created the ${tab} tab but it has no pane in the runtime snapshot" } }
+        let _ = run_herdr(["pane", "run", first.clone(), commands[0].clone()])?
+        if commands.len() > 1 {
+            let _ = run_herdr(["pane", "split", first.clone(), "--direction", "right", "--cwd", path.clone(), "--no-focus"])?
+            let split = read_herd()?
+            let second = ""
+            for p in split.panes { if p.tab == at && p.id != first { second = p.id.clone(); break } }
+            if second.is_empty() { fail Problem { message: "Herdr split the ${tab} tab but shows no second pane" } }
+            let _ = run_herdr(["pane", "run", second.clone(), commands[1].clone()])?
+        }
+    }
+}
+
+/// Closes the workspace that the config records for `name`, and forgets it once it is gone.
+/// Master has no record, so its workspace needs the same proof as one without an ID.
+pub fn close_herdr(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
+    let held = lock_workspace("herdr:${name}")?
+    defer unlock(move held)
+    let c = load_terminal_config()?
+    let recorded = c.has_herdr(name)
+    if !recorded && name != "master" { return }
+    // Forgetting a workspace that cannot be reached closes nothing. Keeping the record would block
+    // `wash` for every worktree that once used Herdr.
+    if !herdr_available() { return forget_herdr(name)? }
+    let saved = c.herdr_id(name)
+    let other = if saved.is_empty() { "" } else { c.other_owner(name, "herdr_workspace_id", saved) }
+    if !other.is_empty() { fail Problem { message: "${name} and ${other} both record Herdr workspace ${saved}; remove the wrong herdr_workspace_id from the config first" } }
+    let snapshot = try read_herd()
+    let .Ok(herd) = snapshot else {
+        fail Problem { message: "Herdr does not answer, so the workspace of ${name} cannot be closed; start it with `herdr server`, then run this again (${if snapshot is .Err(e) { e.message.clone() } else { "" }})" }
+    }
+    let target = ""
+    if !saved.is_empty() {
+        // A recorded ID that is gone never permits closing another workspace.
+        if herd.by_id(saved).is_some() { target = saved.clone() }
+    } else {
+        target = herd.to_close(c, name, path, recorded)?
+    }
+    if !target.is_empty() {
+        let closed = try run_herdr(["workspace", "close", target.clone()])
+        if closed is .Err(e) { fail Problem { message: "close Herdr workspace \"${name}\": ${e.message}" } }
+        if read_herd()?.by_id(target).is_some() { fail Problem { message: "Herdr workspace ${target} of ${name} is still there" } }
+    }
+    forget_herdr(name)?
+}
+
+priv fn forget_herdr(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Problem } {
+    let k = worktree_key(name)
+    let keys = ["space", "herdr_workspace_id", "layout", "last_opened", "preferred_agents"]
+    let _ = edit_config(name, [Change { key: "${k}.${x}", value: .None } for x in keys])?
+}
+
+/// Attaches this terminal to Kit's Herdr session, until the client detaches.
+pub fn attach_herdr() needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command("herdr")
+    let session = herdr_session()
+    std.sys.arg(mut cmd, "--session")
+    std.sys.arg(mut cmd, session)
+    cmd.env = .Some(environment(["HERDR_SESSION=${session}"]))
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = std.sys.StdinMode.Inherit
+    opts.stdout = std.sys.Stream.Inherit
+    opts.stderr = std.sys.Stream.Inherit
+    opts.own_group = false
+    try {
+        let status = std.sys.spawn_io(cmd, opts)?.wait()?
+        if !(status == std.sys.Exit.Code { code: 0 }) { fail Problem { message: "attach to Herdr failed" } }
+    } catch {
+        Problem { message } => fail Problem { message }
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "attach to Herdr: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+priv fn apple_quote(s: str) -> str { "\"${std.text.replace(std.text.replace(s, "\\", "\\\\"), "\"", "\\\"")}\"" }
+
+/// A new window of the running Ghostty that attaches to the Herdr session. AppleScript rather than
+/// `open -n`, which would start a second Ghostty.
+pub fn herdr_in_ghostty() needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let session = herdr_session()
+    // The new window's shell may not have Homebrew on PATH.
+    let bin = std.sys.which("herdr", .AllowScripts) ?? "herdr"
+    let command = "${bin} --session ${apple_quote(session)}"
+    if app_exists("Ghostty.app") {
+        let script = "tell application \"Ghostty\"\n\tactivate\n\tset cfg to new surface configuration\n\tset command of cfg to ${apple_quote(command)}\n\tset wait after command of cfg to true\n\tnew window with configuration cfg\nend tell"
+        let went = try bounded(["osascript", "-e", script.clone()], [], 10000, "osascript")
+        if went is .Ok(o) && succeeded(o) { return }
+        // At least land in Ghostty.
+        launch(["open", "-a", "Ghostty.app"])?
+        return
+    }
+    if has_program("ghostty") { launch(["ghostty", "-e", bin.clone(), "--session", session.clone()])?; return }
+    fail Problem { message: "Ghostty.app not found; install Ghostty or run `kit open` in the current terminal" }
+}
+
+test "a snapshot parses enveloped or flat, and is never silently empty" {
+    let enveloped = parse_herd("{\"id\":\"x\",\"result\":{\"snapshot\":{\"workspaces\":[{\"workspace_id\":\"wC\",\"label\":\"master\",\"worktree\":{\"checkout_path\":\"/m\"}}],\"tabs\":[{\"tab_id\":\"t\",\"workspace_id\":\"wC\"}],\"panes\":[{\"pane_id\":\"p\",\"cwd\":null}]}}}")?
+    assert enveloped.spaces[0].id == "wC" && enveloped.spaces[0].checkout == "/m" && enveloped.tabs.len() == 1 && enveloped.panes[0].cwd == ""
+    assert parse_herd("{\"workspaces\":[{\"label\":\"master\"}]}")?.spaces[0].label == "master"
+    assert (try parse_herd("{\"result\":{\"type\":\"snapshot\"}}")) is .Err(_)
+    assert (try parse_herd("{\"other\":1}")) is .Err(_)
+    assert (try parse_herd("not json")) is .Err(_)
+}
+
+test "a workspace is found by record or checkout, never by its label alone" {
+    provide { std.sys.MemFs } {
+        let h = parse_herd("{\"workspaces\":[{\"workspace_id\":\"w1\",\"label\":\"a\"},{\"workspace_id\":\"w2\",\"label\":\"x\",\"worktree\":{\"checkout_path\":\"/k/a\"}},{\"workspace_id\":\"w3\",\"label\":\"o b\"}],\"panes\":[{\"workspace_id\":\"w3\",\"cwd\":\"/k/b/backend\"}]}")?
+        let c = TermConfig { doc: toml.parse("[worktrees.a]\nherdr_workspace_id = \"w1\"\n")? }
+        assert h.find(c, "a", "/k/a")? == .Some(0)
+        let none = TermConfig { doc: toml.parse("")? }
+        assert h.find(none, "a", "/k/a")? == .Some(1)
+        assert h.find(none, "b", "/k/b")? == .Some(2)
+        assert (try h.find(none, "a", "/elsewhere")) is .Err(_)
+        assert h.find(none, "c", "/k/c")? == .None
+        // Another worktree's record keeps its workspace to itself.
+        let taken = TermConfig { doc: toml.parse("[worktrees.z]\nherdr_workspace_id = \"w2\"\n")? }
+        assert (try h.find(taken, "a", "/k/a")) is .Err(_)
+    }
+}
+
+test "without a recorded ID only proof closes a workspace" {
+    provide { std.sys.MemFs } {
+        let c = TermConfig { doc: toml.parse("[worktrees.z]\nherdr_workspace_id = \"w9\"\n")? }
+        let of = "\"tabs\":[],\"panes\":[{\"workspace_id\":\"w1\",\"cwd\":\"/k/a/backend\"}]}"
+        // Someone's own workspace, with a pane in the folder.
+        let personal = parse_herd("{\"workspaces\":[{\"workspace_id\":\"w1\",\"label\":\"personal\"}],${of}")?
+        assert (try personal.to_close(c, "a", "/k/a", true)) is .Err(_)
+        assert personal.to_close(c, "a", "/k/a", false)? == ""
+        assert personal.to_close(c, "b", "/k/b", true)? == ""
+        let labeled = parse_herd("{\"workspaces\":[{\"workspace_id\":\"w1\",\"label\":\"o a\"}],${of}")?
+        assert labeled.to_close(c, "a", "/k/a", true)? == "w1"
+        assert (try labeled.to_close(c, "a", "/k/elsewhere", true)) is .Err(_)
+        let reported = parse_herd("{\"workspaces\":[{\"workspace_id\":\"w1\",\"label\":\"x\",\"worktree\":{\"checkout_path\":\"/k/a\"}}]}")?
+        assert reported.to_close(c, "a", "/k/a", true)? == "w1"
+        // Herdr's own word outweighs the label and the panes.
+        let theirs = parse_herd("{\"workspaces\":[{\"workspace_id\":\"w1\",\"label\":\"a\",\"worktree\":{\"checkout_path\":\"/k/b\"}}],${of}")?
+        assert theirs.to_close(c, "a", "/k/a", true)? == ""
+        let taken = parse_herd("{\"workspaces\":[{\"workspace_id\":\"w9\",\"label\":\"a\",\"worktree\":{\"checkout_path\":\"/k/a\"}}]}")?
+        assert taken.to_close(c, "a", "/k/a", true)? == ""
+    }
+}

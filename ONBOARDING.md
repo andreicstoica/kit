@@ -10,7 +10,8 @@ let them run it or confirm it. Skip steps that are already done.
 
 ## 1. Check prerequisites
 
-- macOS. kit does not run on Linux.
+- macOS. kit does not run on Linux. An Apple silicon Mac with macOS 15 or newer
+  gets the current version, and older Macs get the last version written in Go.
 - `gh auth status` succeeds, and they can access `liftoff-inc/liftoff-app` and
   `andreicstoica/kit`. If not, they run `gh auth login`.
 - `brew --version` works. If not, send them to <https://brew.sh>.
@@ -21,8 +22,7 @@ let them run it or confirm it. Skip steps that are already done.
 curl -fsSL https://raw.githubusercontent.com/andreicstoica/kit/main/install.sh | bash
 ```
 
-The installer installs Go and kit, adds kit to `PATH` in their shell profile,
-and runs `kit setup`. Setup asks before each change. It installs missing tools,
+The installer installs kit and runs `kit setup`. Setup asks before each change. It adds kit to `PATH`, installs missing tools,
 clones the Liftoff master repo to `~/liftoff/liftoff-app-master`, and installs
 its frontend packages. Re-running it is safe.
 
@@ -57,7 +57,6 @@ kit wash my-first-kit      # delete it when done
 | `kit play`, `kit pause`, `kit restart` | Start, stop, or restart services |
 | `kit log <name>` | Follow service logs |
 | `kit open <name>` | Open its terminal workspace |
-| `kit diff` | Diff the worktree against master |
 | `kit submit` | Push the branch with `gt submit` |
 | `kit wash --merged` | Delete workspaces whose branches merged |
 

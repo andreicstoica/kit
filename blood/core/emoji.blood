@@ -1,0 +1,116 @@
+namespace kitcore
+
+/// First match wins, so order matters: "auth-bug" is a bug.
+priv fn keywords() -> Vec<(str, str)> {
+    [
+        ("fix", "🔧"),
+        ("bug", "🔧"),
+        ("patch", "🔧"),
+        ("search", "🔍"),
+        ("profile", "👤"),
+        ("prof", "👤"),
+        ("share", "🔗"),
+        ("invite", "🔗"),
+        ("speed", "⚡"),
+        ("perf", "⚡"),
+        ("fast", "⚡"),
+        ("test", "🧪"),
+        ("admin", "🔑"),
+        ("auth", "🔐"),
+        ("login", "🔐"),
+        ("sso", "🔐"),
+        ("email", "📬"),
+        ("mail", "📬"),
+        ("notif", "📬"),
+        ("chat", "💬"),
+        ("message", "💬"),
+        ("dm", "💬"),
+        ("notebook", "📓"),
+        ("ui", "🎨"),
+        ("style", "🎨"),
+        ("design", "🎨"),
+        ("data", "🗄️"),
+        ("migration", "🗄️"),
+        ("db", "🗄️"),
+        ("api", "🌐"),
+        ("endpoint", "🌐"),
+        ("route", "🌐"),
+        ("refactor", "🧹"),
+        ("clean", "🧹"),
+        ("doc", "📝"),
+        ("readme", "📝"),
+        ("deploy", "🚀"),
+        ("ci", "🚀"),
+        ("cd", "🚀"),
+        ("network", "🌎"),
+        ("connect", "🌎"),
+        ("gate", "🚩"),
+        ("flag", "🚩"),
+        ("toggle", "🚩"),
+        ("growth", "📊"),
+        ("metric", "📊"),
+        ("onboard", "👋"),
+        ("celery", "⏳"),
+        ("task", "⏳"),
+        ("queue", "⏳"),
+        ("sync", "🔄"),
+        ("import", "🔄"),
+        ("export", "🔄"),
+        ("voice", "🎤"),
+        ("audio", "🎤"),
+        ("video", "🎥"),
+        ("agent", "🤖"),
+        ("react", "⚛️"),
+    ]
+}
+
+/// Other names pick from here by hash. Reordering changes everyone's emoji.
+priv fn pool() -> Vec<str> {
+    [
+        "🍊", "🍋", "🍉", "🍇", "🍓", "🍑", "🥝", "🥭", "🥥", "🍍",
+        "🌽", "🌶️", "🍄", "🥨", "🥞", "🍩", "🧁", "🍪", "🍫", "🍬",
+        "🦊", "🐙", "🦉", "🦄", "🦋", "🐝", "🦔", "🦦", "🦩", "🐉",
+        "🦒", "🦘", "🦡", "🦨", "🦥", "🐢", "🦎", "🐳", "🦭", "🦜",
+        "🌵", "🎯", "🧩", "🪁", "🎸", "🌈", "🔮", "🧲", "🎪", "🎲",
+        "🪐", "🌙", "⭐", "✨", "🌟", "🪩", "🎏", "🪄", "🎨", "🛹",
+        "🪕", "🥁", "🎺", "🎻", "🎤", "🎬", "🎢", "🛸", "🪂", "🎰",
+        "🌻", "🌺", "🌸", "🌼", "🍀", "🌴", "🌲", "🌿", "🧃", "🧊",
+        "🪅", "🦴", "🪞", "🧸", "🐌",
+    ]
+}
+
+/// 32-bit FNV-1a, matching Go Kit so both tools show the same emoji.
+priv fn fnv1a(s: str) -> u32 {
+    let h: u64 = 2166136261
+    for i in 0..s.len() {
+        h = ((h ^ s.byte(i).to_u64()) * 16777619) % 4294967296
+    }
+    h.to_u32()
+}
+
+/// A stable emoji for a worktree, or an empty string when `KIT_NO_EMOJI` is set.
+pub fn emoji_for(name: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("KIT_NO_EMOJI").is_some() { return "" }
+    emoji_of(name)
+}
+
+priv fn emoji_of(name: str) -> str {
+    if name == "master" { return "🧊" }
+    let low = std.text.ascii_lower_str(name)
+    for kv in keywords() {
+        if low.contains(kv.0) { return kv.1.clone() }
+    }
+    let all = pool()
+    all[fnv1a(name).to_u64() % all.len()].clone()
+}
+
+test "keywords win, first match first" {
+    assert emoji_of("auth-bug") == "🔧"
+    assert emoji_of("login-page") == "🔐"
+    assert emoji_of("master") == "🧊"
+}
+
+test "fnv1a matches the published vectors" {
+    assert fnv1a("") == 0x811c9dc5
+    assert fnv1a("foobar") == 0xbf9cf968
+}

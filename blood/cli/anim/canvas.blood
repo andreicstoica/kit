@@ -1,0 +1,104 @@
+/// A fixed grid of colored characters, and the timing that all animations share.
+namespace bkit
+
+/// Every animation fills the same box, so the frame around it never moves.
+priv const WIDE: i64 = 38
+priv const HIGH: i64 = 16
+priv const MID: i64 = 19
+
+priv const FRAME_NS: u64 = 33_333_333
+
+pub struct Canvas { cells: Vec<u32>, inks: Vec<Ink> }
+
+pub fn Canvas.new() -> Canvas {
+    let c = Canvas { cells: [], inks: [] }
+    for _ in 0..(WIDE * HIGH).to_u64() { c.cells.push(' '); c.inks.push(.Text) }
+    c
+}
+
+pub fn Canvas.clear(mut c: Canvas) {
+    for i in 0..c.cells.len() { c.cells[i] = ' '; c.inks[i] = .Text }
+}
+
+/// Draws one character. Anything outside the box is dropped.
+pub fn Canvas.put(mut c: Canvas, x: i64, y: i64, glyph: u32, ink: Ink) {
+    if x < 0 || y < 0 || x >= WIDE || y >= HIGH { return }
+    let i = (y * WIDE + x).to_u64()
+    c.cells[i] = glyph
+    c.inks[i] = ink
+}
+
+/// Draws `s` from `(x, y)`, one cell per character.
+pub fn Canvas.text(mut c: Canvas, x: i64, y: i64, s: str, ink: Ink) {
+    let at = x
+    for g in s.chars() { c.put(at, y, g, ink); at = at + 1 }
+}
+
+pub fn Canvas.center(mut c: Canvas, y: i64, s: str, ink: Ink) {
+    let n: i64 = 0
+    for _ in s.chars() { n = n + 1 }
+    c.text(MID - n / 2, y, s, ink)
+}
+
+/// Repeats the one character in `s` along a row, both ends included.
+pub fn Canvas.across(mut c: Canvas, from: i64, to: i64, y: i64, s: str, ink: Ink) {
+    for x in from..to + 1 { c.text(x, y, s, ink) }
+}
+
+pub fn Canvas.down(mut c: Canvas, x: i64, from: i64, to: i64, s: str, ink: Ink) {
+    for y in from..to + 1 { c.text(x, y, s, ink) }
+}
+
+/// The rows as styled lines. Text that stands still is regular weight, the rest is bold.
+pub fn Canvas.lines(c: Canvas) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = []
+    for y in 0..HIGH.to_u64() {
+        let row: Vec<Bit> = []
+        let run = ""
+        let ink = c.inks[y * WIDE.to_u64()]
+        for x in 0..WIDE.to_u64() {
+            let i = y * WIDE.to_u64() + x
+            if c.inks[i] != ink {
+                row.push(Bit { text: std.mem.take(mut run), ink, bold: ink != .Muted && ink != .Dim })
+                ink = c.inks[i]
+            }
+            std.text.push_scalar(mut run, c.cells[i])
+        }
+        row.push(Bit { text: run, ink, bold: ink != .Muted && ink != .Dim })
+        out.push(row)
+    }
+    out
+}
+
+/// The `i`th character of `s`, wrapping around.
+priv fn glyph(s: str, i: u64) -> u32 {
+    let n: u64 = 0
+    for _ in s.chars() { n = n + 1 }
+    let left = i % n
+    for g in s.chars() { if left == 0 { return g }; left = left - 1 }
+    ' '
+}
+
+priv fn cell(x: f32) -> i64 { x.round().to_i64() }
+
+@derive(Copy, Eq)
+pub enum Phase { Ready, Moving, Over }
+
+/// Moves `v` one frame toward `to`. `freq` is in radians per second, and `damping` below 1
+/// overshoots.
+priv fn spring(mut v: motion.Value, to: f32, freq: f32, damping: f32) {
+    motion.retarget(mut v, to)
+    let _ = motion.advance(mut v, motion.Spring { duration: motion.TAU / freq, bounce: 1.0 - damping }, 0.033333335, 0.0)
+}
+
+test "drawing outside the box is dropped, and rows keep their width" {
+    let c = Canvas.new()
+    c.text(-2, 0, "abcd", .Ok)
+    c.text(36, 15, "wxyz", .Err)
+    c.put(0, 99, 'q', .Ok)
+    let rows = c.lines()
+    assert rows.len() == 16
+    assert plain(rows[0]).starts_with("cd ")
+    assert plain(rows[15]).ends_with(" wx")
+    for r in rows { assert plain(r).len() == 38 }
+}

@@ -1,0 +1,77 @@
+/// `wash --merged`, with and without its screen.
+namespace bkit
+
+/// With `known`, what an earlier look found, the screen opens on the choice.
+priv fn run_sweep(d: Desk, known: Option<kitcore.Finds>, p: Paint)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let here = std.sys.cwd()?
+    let w = Sweep.new(here)
+    let opening: Option<Ask> = if known is .Some(finds) { let _ = w.hear(News.Found(finds.clone())); .None } else { .Some(Ask.Find { here: here.clone() }) }
+    let end = session(mut w, d, opening, 100,
+        { st, v, dark => let a = area(mut v); let now = v.now(); show(mut v, st.lines(now, a.0, a.1), dark) },
+        { st, n => st.hear(n) },
+        { st, k => st.key(k) })
+    for n in end.late { let _ = w.hear(n) }
+    print(printed(w.summary(), Paint { on: p.on, dark: end.dark }))?
+    if w.failed() { fail kitcore.Problem { message: "kit wash --merged did not finish" } }
+    end.check()?
+}
+
+/// Without a screen, only what nothing speaks against is washed.
+priv fn sweep(c: kitcore.Config, l: kitcore.Layout, yes: bool, p: Paint)
+    needs { Machine, std.tasks.Tasks, std.sys.Signals, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let here = std.sys.cwd()?
+    let finds = kitcore.find_finished(c, l, here)?
+    print(printed(warning_lines(finds.warnings), p))?
+    if finds.found.is_empty() {
+        if !finds.warnings.is_empty() { fail kitcore.Problem { message: "nothing to wash was found, but not everything could be checked" } }
+        return say("no worktree has landed or closed work to wash")?
+    }
+    let safe = [f.clone() for f in finds.found if f.safe()]
+    let rest = [f.clone() for f in finds.found if !f.safe() && f.scan.is_some()]
+    let stuck = [f.clone() for f in finds.found if f.scan.is_none()]
+    let listed: Vec<Vec<Bit>> = []
+    if !yes {
+        for f in safe { listed.push([strong("✓ ", .Ok), inked(titled(f.emoji, f.name), .Text), inked("  ${f.why}", .Dim)])
+            if f.scan is .Some(s) && s.database is .Some(d) { listed.push(indented(database_line(d))) }
+        }
+    }
+    for f in rest {
+        listed.push([strong("! ", .Warn), inked(titled(f.emoji, f.name), .Text), inked("  ${f.why}", .Dim)])
+        for d in doubt_lines(f) { listed.push(d.clone()) }
+    }
+    for s in stuck_lines(stuck) { listed.push(s.clone()) }
+    print(printed(listed, p))?
+    if !yes {
+        fail kitcore.Problem { message: if safe.is_empty() { "nothing was removed; run `kit wash --merged` in a terminal to decide" } else { "nothing was removed; add --yes to wash the ${safe.len()} marked ✓" } }
+    }
+    let stop = Interrupts.watch()
+    let went = try sweep_each(l, safe, here, stop, p)
+    let stopped = stop.came()
+    Interrupts.close(move stop)
+    let failed = went?
+    if stopped { fail kitcore.Problem { message: "stopped; run `kit wash --merged --yes` again to go on" } }
+    if failed > 0 { fail kitcore.Problem { message: "${kitcore.count(failed, "worktree")} could not be washed" } }
+    // Then nothing could be judged, which a script should not take for "nothing to do".
+    if safe.is_empty() && !finds.warnings.is_empty() { fail kitcore.Problem { message: "nothing was removed, because not everything could be checked" } }
+}
+
+/// Washes one after the other, and returns how many failed.
+priv fn sweep_each(l: kitcore.Layout, safe: Vec<kitcore.Finished>, here: str, stop: Interrupts, p: Paint) -> u64
+    needs { Machine, std.sys.Signals, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let failed: u64 = 0
+    for f in safe {
+        if stop.came() { break }
+        let .Some(seen) = f.scan.clone() else { continue }
+        let o = kitcore.wash_again(l, seen, here, { => stop.came() }, { move _ => })
+        if o.result != .Washed { failed = failed + 1 }
+        print(printed(outcome_lines([o.clone()]), p))?
+    }
+    failed
+}

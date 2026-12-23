@@ -1,0 +1,61 @@
+/// What `kit setup` does about the findings of `kit doctor`.
+namespace kitcore
+
+pub fn liftoff_url(s: Settings) -> str {
+    if s.liftoff_repo.is_empty() { "https://github.com/liftoff-inc/liftoff-app.git" } else { s.liftoff_repo.clone() }
+}
+
+/// Master's frontends, those that are there.
+pub fn Layout.frontends(l: Layout) -> Vec<str> needs { std.sys.Fs } {
+    [d.clone() for d in [std.path.join(l.master, "frontend/app"), std.path.join(l.master, "frontend/admin")] if exists(d)]
+}
+
+/// What setup would do about a finding, in Go Kit's words.
+pub fn planned(f: Finding, k: Clinic) -> str needs { std.sys.Env, std.sys.Fs } {
+    match f.remedy {
+        .Brew { packages, cask } => "brew install ${if cask { "--cask " } else { "" }}${std.text.join([p.clone() for p in packages], " ")}"
+        .Login => "run `gh auth login` interactively"
+        .Master => if exists(k.layout.master) {
+            "yarn install in master's frontend/app + frontend/admin"
+        } else {
+            "git clone ${liftoff_url(k.config.settings)} ${k.layout.master}, then yarn install in frontend/app + frontend/admin"
+        }
+        .Profile { line, marker: _ } => "prompt to append ${line} to ${shell_profile()}"
+        .Manual => if f.name == "brew" { "print Homebrew install command (no auto-run)" } else { "manual: ${f.fix}" }
+    }
+}
+
+/// Adds `line` to the shell's startup file unless `marker` is there. It appends, so that a link to
+/// the file and everything in it stay.
+pub fn append_to_profile(marker: str, line: str) needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let path = shell_profile()
+    if exists(path) && read_file(path)?.contains(marker) { return }
+    try {
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+        let done = try std.sys.Fs.write_all(fd, std.bytes.of_str("\n${marker}\n${line}\n").view_of())
+        std.sys.Fs.close(move fd)?
+        done?
+    } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "write ${path}: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+/// Whether there is a config file at all.
+pub fn configured() -> bool needs { std.sys.Env, std.sys.Fs } { exists(config_path()) }
+
+/// Writes down what setup used, filling in only settings that are not there.
+pub fn save_setup(l: Layout) needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { Problem } {
+    let held = lock_config()?
+    defer unlock(move held)
+    let c = load_config()?
+    let s = c.settings
+    let mine = std.sys.Env.var_non_empty("KIT_EDITOR") ?? ""
+    let facts: Vec<(str, str)> = []
+    if s.root.is_empty() { facts.push(("root", l.root.clone())) }
+    let under = "${l.root}/"
+    if s.master_dir.is_empty() && l.master.starts_with(under) { facts.push(("master_dir", l.master[under.len()..l.master.len()].clone())) }
+    if s.editor.is_empty() { facts.push(("editor", if !mine.is_empty() && has_program(mine) { mine.clone() } else { "zed" })) }
+    if s.liftoff_repo.is_empty() { facts.push(("liftoff_repo", liftoff_url(s))) }
+    if facts.is_empty() { return }
+    rewrite_config(config_or_new()?, [], [Change { key: "settings.${f.0}", value: .Some(toml_text(f.1)) } for f in facts])?
+}

@@ -1,0 +1,55 @@
+/// `kit idle`: which worktrees nobody uses, and pausing them.
+namespace bkit
+
+/// Go's zero time, which scripts already know to mean "never".
+priv fn time_text(ns: i64) -> str { if ns == 0 { "0001-01-01T00:00:00Z" } else { kitcore.stamp(ns) } }
+
+priv fn idle_json(all: Vec<kitcore.IdleResult>) -> str {
+    let rows: Vec<str> = []
+    for r in all {
+        let s = r.seen
+        let fields: Vec<str> = ["\"name\":${std.json.encode(s.name)}", "\"path\":${std.json.encode(s.path)}", "\"last_activity\":\"${time_text(s.activity)}\""]
+        if !s.blocked.is_empty() { fields.push("\"reason\":${std.json.encode(s.blocked)}") }
+        if !s.services.is_empty() { fields.push("\"services\":{${std.text.join(["\"${x.service.id()}\":${x.pid}" for x in s.services], ",")}}") }
+        fields.push("\"eligible\":${r.eligible}")
+        fields.push("\"idle_since\":\"${time_text(r.since)}\"")
+        rows.push("{${std.text.join(fields, ",")}}")
+    }
+    "[${std.text.join(rows, ",")}]"
+}
+
+priv fn idle_reason(r: kitcore.IdleResult, now: i64, after: i64) -> str {
+    if !r.seen.blocked.is_empty() { return r.seen.blocked.clone() }
+    if r.eligible { return "eligible for pause" }
+    "observed idle for ${kitcore.span_text(if r.since > now { 0 } else { now - r.since })}; threshold ${kitcore.span_text(after)}"
+}
+
+priv fn idle(l: kitcore.Layout, after: i64, apply: bool, json: bool)
+    needs { Machine, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let report = kitcore.idle_sweep(l, after, apply)?
+    if json { say(idle_json(report.results))? } else {
+        let now = std.sys.Clock.wall().ns
+        // The monitor's log only needs what it did.
+        for r in report.results { if !apply || r.eligible { say("${r.seen.name}: ${idle_reason(r, now, after)}")? } }
+    }
+    if !report.failures.is_empty() { fail kitcore.Problem { message: std.text.join(report.failures, "\n") } }
+}
+
+priv fn idle_enable(after: i64, tidies: bool) needs { Machine, std.sys.Stdio } fails { kitcore.Problem, std.sys.IoError } {
+    kitcore.enable_idle(kitcore.own_program(), after, tidies)?
+    say("idle auto-pause enabled after ${kitcore.span_text(after)}; checks every 5m; kit idle shows blockers")?
+    if tidies { say("once a day it also removes what `kit tidy` lists")? }
+}
+
+priv fn idle_disable() needs { Machine, std.sys.Stdio } fails { kitcore.Problem, std.sys.IoError } {
+    kitcore.disable_idle()?
+    say("idle auto-pause disabled")?
+}
+
+test "a sign of use from a clock that runs ahead is not a negative wait" {
+    let r = kitcore.IdleResult { seen: kitcore.Seen { name: "a", activity: 0 }, since: 5_000_000_000 }
+    assert idle_reason(r, 1_000_000_000, 7_200_000_000_000) == "observed idle for 0s; threshold 2h0m0s"
+    assert idle_reason(r, 9_000_000_000, 7_200_000_000_000) == "observed idle for 4s; threshold 2h0m0s"
+}

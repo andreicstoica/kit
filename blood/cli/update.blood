@@ -1,0 +1,74 @@
+/// `kit update`, and the hint that there is something to update to.
+namespace bkit
+
+priv fn update(check: bool, beta: bool, rollback: bool, p: Paint)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    if rollback {
+        if check || beta { fail kitcore.Problem { message: "--rollback takes no other option" } }
+        let binary = kitcore.replaceable_binary()?
+        if !kitcore.keeps_previous(binary) {
+            let current = kitcore.version_of(binary)?
+            let .Some(command) = kitcore.way_back(binary, current)? else { fail kitcore.Problem { message: "there is no release before ${current}" } }
+            return say("kit ${current} keeps no copy of the version before it. This puts the last one back:\n\n  ${command}")?
+        }
+        let version = kitcore.roll_back(binary)?
+        return say(p.ink(.Ok, "✓ back to kit ${version}; `kit update --rollback` again undoes this"))?
+    }
+    let current = kitcore.version_of(kitcore.running_binary()?)?
+    // Who runs a beta gets the next one too, and the release that follows.
+    let found = kitcore.latest_release(beta || kitcore.is_beta(current))?
+    let .Some(latest) = found else {
+        return say("current: ${current}\nkit has no releases yet, so there is nothing to update to.")?
+    }
+    if latest == current { return say(p.ink(.Ok, "✓ kit ${current} is the newest"))? }
+    if !kitcore.newer_version(latest, current) { return say(p.ink(.Ok, "✓ kit ${current} is newer than the latest release, ${latest}"))? }
+    if check { return say("kit ${latest} is out, and you have ${current}\n${p.ink(.Dim, "`kit update` installs it")}")? }
+    let binary = kitcore.replaceable_binary()?
+    say("kit ${current} → ${p.bold(.Accent, latest)}")?
+    // A lost terminal is reported by the line after.
+    let live = std.sys.Stdio.is_tty(1)
+    let room = columns()
+    let done = try kitcore.install_release(binary, latest, { got, all => if live && (try print("\r\x1b[K${download_line(got, all, room, p)}")) is .Err(_) {} })
+    if live { print("\r\x1b[K")? }
+    done?
+    say("${p.ink(.Ok, "✓ updated")}\n${p.ink(.Dim, "`kit update --rollback` ${if kitcore.is_beta(latest) { "goes back" } else { "shows how to go back" }}")}")?
+}
+
+priv fn columns() -> u64 needs { std.os.Libc } {
+    let size = try std.os.term_winsize(1)
+    if size is .Ok(s) && s.cols > 0 { s.cols.to_u64() } else { 80 }
+}
+
+priv fn megabytes(n: u64) -> str { "${n / 1_000_000}.${n % 1_000_000 / 100_000}" }
+
+/// Such as `━━━━━━────── 2.1 of 4.0 MB`, on one line of `room` cells.
+priv fn download_line(got: u64, all: u64, room: u64, p: Paint) -> str {
+    if all == 0 { return "downloading ${megabytes(got)} MB" }
+    let sizes = " ${megabytes(got)} of ${megabytes(all)} MB"
+    let wide = std.num.min(room, 50)
+    if wide < sizes.len() + 10 { return sizes.trim().clone() }
+    let bar = wide - sizes.len() - 1
+    let full = std.num.min(got * bar / all, bar)
+    "${p.ink(.Accent, "━".repeat(full))}${p.ink(.Glow(0), "─".repeat(bar - full))}${p.ink(.Dim, sizes)}"
+}
+
+test "the download line fits its terminal and shows how far it is" {
+    let p = Paint { on: false, dark: true }
+    assert cells(download_line(2_000_000, 4_037_392, 80, p)) == 49 && download_line(2_000_000, 4_037_392, 80, p).ends_with(" 2.0 of 4.0 MB")
+    assert cells(download_line(4_037_392, 4_037_392, 30, p)) == 29
+    assert download_line(2_000_000, 4_037_392, 16, p) == "2.0 of 4.0 MB" && download_line(150_000, 0, 80, p) == "downloading 0.1 MB"
+}
+
+/// After the commands that people run every day. Scripts never see it.
+priv fn announce_update(p: Paint)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, std.sys.Stdio }
+    fails { kitcore.Problem }
+{
+    if !std.sys.Stdio.is_tty(1) || !std.sys.Stdio.is_tty(2) { return }
+    let current = kitcore.version_of(kitcore.running_binary()?)?
+    if kitcore.update_waiting(current) is .Some(latest) {
+        std.sys.Stdio.eprintln(p.ink(.Warn, "\nkit ${latest} is out, and you have ${current}; run `kit update`"))
+    }
+}

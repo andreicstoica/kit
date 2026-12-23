@@ -17,3 +17,17 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test ./...
+
+  blood:
+    # Blood needs macOS 15+ on Apple silicon.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # v0.0.19. The compiler version itself comes from blood/workspace.blood.
+      - uses: anomalyco/blood/.github/actions/setup-blood@2d107f137191b2c89b36998034017627a48fbf34
+        with:
+          working-directory: blood
+      - run: make blood-check

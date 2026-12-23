@@ -1,0 +1,319 @@
+/// `kit lineup`: the table, the tree, the pull requests and the agent reports, as lines that both
+/// pipes and the screen draw.
+namespace bkit
+
+@derive(Copy, Eq)
+priv enum Column { Name, Slot, Running, Terminal, Branch, Status, PullRequest }
+
+priv fn text_columns() -> Vec<Column> { [.Name, .Slot, .Running, .Terminal, .Branch, .Status] }
+
+priv fn title_of(c: Column, terminal: str) -> str {
+    match c {
+        .Name => "NAME"
+        .Slot => "SLOT"
+        .Running => "RUNNING"
+        .Terminal => terminal.clone()
+        .Branch => "BRANCH"
+        .Status => "STATUS"
+        .PullRequest => "PR"
+    }
+}
+
+/// `clean`, `dirty` or `missing`, with the distance from master's remote, or `…` until Git answers.
+priv fn state_of(k: kitcore.Kit) -> Bit {
+    let word = if k.missing { "missing" } else if k.dirty is .Some(d) { if d { "dirty" } else { "clean" } } else { "…" }
+    let ink = if word == "clean" { Ink.Ok } else if word == "…" { Ink.Dim } else { Ink.Warn }
+    let far = if !k.master && (k.ahead > 0 || k.behind > 0) { " ↑${k.ahead}↓${k.behind}" } else { "" }
+    inked("${word}${far}", ink)
+}
+
+priv fn pr_of(b: kitcore.Board, k: kitcore.Kit) -> Bit {
+    if k.master || k.branch.is_empty() { return inked("—", .Dim) }
+    let .Some(pr) = b.pr(k.branch) else { return inked(if b.checked { "—" } else { "…" }, .Dim) }
+    if pr.state == "NONE" { return inked("—", .Dim) }
+    if pr.state == "UNKNOWN" { return inked("?", .Dim) }
+    let word = if pr.draft && pr.state == "OPEN" { "draft" } else { std.text.ascii_lower_str(pr.state) }
+    let ink: Ink = if word == "open" { .Ok } else if word == "merged" { .AdminBe } else { .Muted }
+    inked("#${pr.number} ${word}", ink)
+}
+
+priv fn name_of(k: kitcore.Kit) -> str {
+    let name = titled(k.emoji, k.name)
+    if k.legacy { "${name} (legacy)" } else { name }
+}
+
+priv fn cell_of(b: kitcore.Board, k: kitcore.Kit, c: Column) -> Bit {
+    match c {
+        .Name => inked(name_of(k), .Text)
+        .Slot => if k.slot is .Some(n) { inked("${n}", .Accent) } else { inked("—", .Dim) }
+        .Running => {
+            let n = k.running()
+            if n > 0 { strong("${n}/${k.services.len()}", .Ok) } else { inked("—", .Dim) }
+        }
+        .Terminal => {
+            let text = k.terminal ?? "…"
+            inked(text, .Dim)
+        }
+        .Branch => inked(kitcore.clip(k.branch, 32), .Muted)
+        .Status => state_of(k)
+        .PullRequest => pr_of(b, k)
+    }
+}
+
+/// One row, each cell cut or padded to its column's width.
+priv fn row_of(cells_in: Vec<Bit>, widths: Vec<u64>) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    for i in 0..cells_in.len() {
+        let text = shorten(cells_in[i].text, widths[i])
+        out.push(Bit { text: fit(text, widths[i]), ink: cells_in[i].ink, bold: cells_in[i].bold })
+        if i + 1 < cells_in.len() { out.push(inked("  ", .Text)) }
+    }
+    out
+}
+
+/// Whose turn it is: red needs the user to go on, orange has finished and waits, green is at work.
+priv fn turn_ink(part: str) -> Ink {
+    if part.ends_with(" blocked") || part.ends_with(" error") { .Err }
+    else if part.ends_with(" done") { .Warn }
+    else if part.ends_with(" working") { .Ok }
+    else { .Dim }
+}
+
+/// [[row_of]], with every state in the session column in its own color.
+priv fn kit_row(cells_in: Vec<Bit>, columns: Vec<Column>, widths: Vec<u64>) -> Vec<Bit> {
+    let row = row_of(cells_in, widths)
+    let out: Vec<Bit> = []
+    for i in 0..row.len() {
+        // Every second one is the gap between two cells.
+        if i % 2 == 1 || columns[i / 2] != .Terminal { out.push(row[i].clone()); continue }
+        let parts = row[i].text.split(" · ")
+        for n in 0..parts.len() {
+            if n > 0 { out.push(inked(" · ", .Dim)) }
+            out.push(inked(parts[n], turn_ink(parts[n].trim())))
+        }
+    }
+    out
+}
+
+/// How wide the widest heading or cell of column `c` is.
+priv fn widest(b: kitcore.Board, c: Column) -> u64 {
+    let n = cells(title_of(c, b.terminal))
+    for k in b.kits { n = std.num.max(n, cells(cell_of(b, k, c).text)) }
+    n
+}
+
+priv fn empty_note(b: kitcore.Board) -> Vec<Bit> {
+    [inked(if b.parked { "no parked kits." } else { "no kits available. start one with `kit design`." }, .Dim)]
+}
+
+priv fn celery_line(b: kitcore.Board) -> Option<Vec<Bit>> {
+    if b.celery is .Some(c) { .Some([inked("celery: ${c.0} (pid ${c.1})", .Dim)]) } else { .None }
+}
+
+pub fn table_lines(b: kitcore.Board) -> Vec<Vec<Bit>> {
+    if b.kits.is_empty() { return [empty_note(b)] }
+    let columns = text_columns()
+    let widths = [widest(b, c) for c in columns]
+    let out: Vec<Vec<Bit>> = [row_of([strong(title_of(c, b.terminal), .Accent) for c in columns], widths)]
+    for k in b.kits { out.push(kit_row([cell_of(b, k, c) for c in columns], columns, widths)) }
+    if celery_line(b) is .Some(l) { out.push(l.clone()) }
+    out
+}
+
+/// A tree line. `kit` indexes the board's row that the line names.
+pub struct Leaf { kit: Option<u64>, line: Vec<Bit> }
+
+priv struct Node { kit: Option<u64>, label: Vec<Bit>, below: Vec<Node> }
+
+priv fn leaf(label: Vec<Bit>) -> Node { Node { kit: .None, label: [x.clone() for x in label], below: [] } }
+
+priv fn hang(move nodes: Vec<Node>, prefix: str, mut out: Vec<Leaf>) {
+    for i in 0..nodes.len() {
+        let last = i + 1 == nodes.len()
+        let line: Vec<Bit> = [inked("${prefix}${if last { "└── " } else { "├── " }}", .Dim)]
+        for b in nodes[i].label { line.push(b.clone()) }
+        out.push(Leaf { kit: nodes[i].kit, line })
+        hang([n.clone() for n in nodes[i].below], "${prefix}${if last { "    " } else { "│   " }}", mut out)
+    }
+}
+
+/// The worktree whose branch is `branch`.
+priv fn on_branch(b: kitcore.Board, branch: str) -> Option<u64> {
+    if branch.is_empty() { return .None }
+    for i in 0..b.kits.len() { if !b.kits[i].master && b.kits[i].branch == branch { return .Some(i) } }
+    .None
+}
+
+/// The row that row `i` is stacked on, when that branch has a worktree of its own.
+priv fn above_row(b: kitcore.Board, i: u64) -> Option<u64> {
+    let parent = b.kits[i].parent()
+    if parent.is_empty() || parent == b.main_branch || parent == "main" { return .None }
+    on_branch(b, parent)
+}
+
+priv fn stack_size(b: kitcore.Board, i: u64) -> u64 {
+    let size: u64 = 1
+    let at = i
+    while size <= b.kits.len() {
+        let .Some(up) = on_branch(b, b.kits[at].parent()) else { break }
+        at = up
+        size = size + 1
+    }
+    size + descendants(b, i)
+}
+
+priv fn descendants(b: kitcore.Board, i: u64) -> u64 {
+    let n: u64 = 0
+    for j in 0..b.kits.len() {
+        if !b.kits[j].master && j != i && above_row(b, j) == .Some(i) { n = n + 1 + descendants(b, j) }
+    }
+    n
+}
+
+priv fn setup_line(on: bool, what: str, yes: str, no: str) -> Vec<Bit> {
+    if on { [inked("● ", .Ok), inked(fit(what, 10), .Muted), inked(yes, .Dim)] } else { [inked("◇ ${fit(what, 10)}", .Dim), inked(no, .Dim)] }
+}
+
+priv fn stack_line(e: kitcore.StackLine, trunk: str) -> Vec<Bit> {
+    let is_trunk = e.branch == trunk || e.branch == "master" || e.branch == "main"
+    let ink: Ink = if is_trunk { .Dim } else { .Accent }
+    let out: Vec<Bit> = [Bit { text: "${if e.glyph.is_empty() { "◯" } else { e.glyph.clone() }} ${e.branch}", ink, bold: e.current && !is_trunk }]
+    if !e.hint.is_empty() { out.push(inked(" ${e.hint}", if e.hint.contains("needs restack") { .Warn } else { .Dim })) }
+    out
+}
+
+priv fn node_of(b: kitcore.Board, i: u64) -> Node {
+    let k = b.kits[i].clone()
+    let title = titled(k.emoji, k.name)
+    let label: Vec<Bit> = [strong(title, .Accent), inked("  ", .Text), state_of(k)]
+    if k.slot is .Some(n) { label.push(inked("  slot ${n}", .Dim)) }
+    let size = stack_size(b, i)
+    if size >= 2 { label.push(inked("  stack ${size}", .Dim)) }
+    if k.legacy { label.push(inked("  (legacy)", .Dim)) }
+
+    let below: Vec<Node> = []
+    if k.stack.len() >= 2 { for e in k.stack { below.push(leaf(stack_line(e, b.main_branch))) } }
+    let setup: Vec<Node> = [
+        leaf(match k.db {
+            .Own => setup_line(true, "db", k.db_name, "")
+            .Shared => setup_line(false, "db", "", "shared from master")
+            .Later => setup_line(false, "db", "", "none yet; `kit db ${k.name}` makes one")
+            .Unknown => [inked("? ${fit("db", 10)}unknown", .Dim)]
+            .Asking => [inked("◇ ${fit("db", 10)}…", .Dim)]
+        }),
+        leaf(setup_line(k.shared_frontend, "frontend", "symlinked to master", "own copy")),
+    ]
+    below.push(Node { kit: .None, label: [inked("setup", .Dim)], below: setup })
+    if k.running() > 0 {
+        let services: Vec<Node> = []
+        for s in k.services {
+            let line: Vec<Bit> = [inked(if s.live { "▶ " } else { "▷ " }, if s.live { .Ok } else { .Dim }), inked(fit(s.service.label(), 11), if s.live { .Muted } else { .Dim })]
+            if s.port is .Some(port) { line.push(inked("  :${port}", .Dim)) }
+            services.push(leaf(line))
+        }
+        below.push(Node { kit: .None, label: [inked("services", .Dim)], below: services })
+    }
+    for j in 0..b.kits.len() {
+        if !b.kits[j].master && j != i && above_row(b, j) == .Some(i) { below.push(node_of(b, j)) }
+    }
+    Node { kit: .Some(i), label, below }
+}
+
+/// Master at the root, and each worktree under the branch it is stacked on.
+pub fn tree_leaves(b: kitcore.Board) -> Vec<Leaf> {
+    let roots: Vec<Node> = []
+    for i in 0..b.kits.len() {
+        if !b.kits[i].master && above_row(b, i) == .None { roots.push(node_of(b, i)) }
+    }
+    if roots.is_empty() { return [Leaf { kit: .None, line: empty_note(b) }] }
+    let out: Vec<Leaf> = [Leaf { kit: .None, line: [inked("🧊 master  ${b.master}", .Dim)] }]
+    hang(move roots, "", mut out)
+    if celery_line(b) is .Some(l) { out.push(Leaf { kit: .None, line: l.clone() }) }
+    out
+}
+
+pub fn tree_lines(b: kitcore.Board) -> Vec<Vec<Bit>> { [l.line.clone() for l in tree_leaves(b)] }
+
+/// `--remote`: fresh pull requests, including saved records that have no checkout.
+pub fn remote_lines(b: kitcore.Board) -> Vec<Vec<Bit>> {
+    let rows: Vec<Vec<str>> = [["NAME", "BRANCH", "CHECKOUT", "PR", "URL"]]
+    for r in b.remote {
+        let pr = b.pr(r.branch) ?? kitcore.Pr { state: "" }
+        let label = if r.branch.is_empty() { "no branch" } else { pr.state.clone() }
+        if pr.number > 0 { label = "#${pr.number} ${label}${if pr.draft { " (draft)" } else { "" }}" }
+        rows.push([r.name.clone(), r.branch.clone(), r.checkout.clone(), label, pr.url.clone()])
+    }
+    let widths: Vec<u64> = [0, 0, 0, 0, 0]
+    for r in rows { for i in 0..r.len() { widths[i] = std.num.max(widths[i], cells(r[i])) } }
+    let out: Vec<Vec<Bit>> = [[]]
+    for r in rows { out.push(row_of([inked(x, .Text) for x in r], widths)) }
+    out
+}
+
+/// Why some pull requests are unknown, in one line.
+pub fn remote_trouble(b: kitcore.Board) -> str {
+    if b.problem.is_empty() { "" } else { "GitHub PR status unavailable: ${b.problem}" }
+}
+
+priv fn rule(widths: Vec<u64>, left: str, mid: str, right: str) -> str {
+    let parts: Vec<str> = []
+    for w in widths {
+        let bar = ""
+        for _ in 0..w + 2 { bar.push("─") }
+        parts.push(bar)
+    }
+    "${left}${std.text.join(parts, mid)}${right}\n"
+}
+
+priv fn pane_rows(workspace: str, tab: str, p: kitcore.Pane, mut rows: Vec<Vec<str>>) {
+    if p.records.is_empty() { rows.push([workspace.clone(), tab.clone(), "—", "unknown", "no OSC 7501 report"]) }
+    for r in p.records {
+        let state = if r.kind.is_empty() { r.state.clone() } else { "${r.state} (${r.kind})" }
+        let app = if r.app.is_empty() { "—" } else { r.app.clone() }
+        rows.push([workspace.clone(), tab.clone(), app, state, std.text.replace(r.message, "\n", " ")])
+    }
+}
+
+/// `--agents`: what the programs in every Rex pane report about themselves.
+priv fn agent_table(found: Vec<kitcore.Session>) -> str {
+    let rows: Vec<Vec<str>> = [["WORKSPACE", "TAB", "PROGRAM", "STATE", "DETAIL"]]
+    for s in found {
+        for t in s.tabs { for p in t.panes { pane_rows(s.label, t.label, p, mut rows) } }
+        for p in s.loose { pane_rows(s.label, "(no tab)", p, mut rows) }
+    }
+    let widths: Vec<u64> = [0, 0, 0, 0, 0]
+    for r in rows { for i in 0..r.len() { widths[i] = std.num.max(widths[i], cells(r[i])) } }
+    let out = rule(widths, "┌", "┬", "┐")
+    for n in 0..rows.len() {
+        out.push("│")
+        for i in 0..5 { out.push(" ${fit(rows[n][i], widths[i])} │") }
+        out.push("\n")
+        if n == 0 { out.push(rule(widths, "├", "┼", "┤")) }
+    }
+    out.push(rule(widths, "└", "┴", "┘"))
+    out
+}
+
+/// `lineup` for a pipe: every answer is waited for, then printed once.
+priv fn lineup_text(c: kitcore.Config, l: kitcore.Layout, tree: bool, remote: bool, parked: bool, p: Paint)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let b = kitcore.lineup(c, l, parked)?
+    let facts: Vec<kitcore.Fact> = []
+    kitcore.ask_around(c, l, b, kitcore.Wanted { terminal: !tree, tree, github: remote }, { => false }, { move f => facts.push(move f) })
+    for f in facts { b.learn(f) }
+    print(printed(if tree { tree_lines(b) } else { table_lines(b) }, p))?
+    if !remote { return }
+    print(printed(remote_lines(b), p))?
+    if !b.problem.is_empty() { fail kitcore.Problem { message: remote_trouble(b) } }
+}
+
+test "each state in the session column has its own color, and the text stays the same" {
+    let cells_in: Vec<Bit> = [inked("otter", .Text), inked("1 blocked · 2 done · 1 working · 1 idle", .Dim)]
+    let row = kit_row(cells_in, [.Name, .Terminal], [6, 42])
+    assert plain(row) == plain(row_of(cells_in, [6, 42]))
+    let inks = [b.ink for b in row if b.text != " · "]
+    assert inks == [.Text, .Text, .Err, .Warn, .Ok, .Dim]
+    assert turn_ink("unknown") == .Dim && turn_ink("1 error") == .Err
+}

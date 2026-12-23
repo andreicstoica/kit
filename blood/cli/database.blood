@@ -1,0 +1,25 @@
+/// `db`: create the database that a worktree was promised.
+namespace bkit
+
+priv fn provision(l: kitcore.Layout, name: str, mode: str, allow_dump: bool)
+    needs { Machine, std.sys.Signals, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    if mode != "empty" && mode != "copy" { fail kitcore.Problem { message: "say what it starts with: --mode empty or --mode copy" } }
+    if allow_dump && mode != "copy" { fail kitcore.Problem { message: "--allow-pg-dump requires --mode copy" } }
+    let shown: u64 = 0
+    let stop = Interrupts.watch()
+    let went = try kitcore.provision(l, name, if mode == "copy" { kitcore.Database.Copy } else { .Empty }, allow_dump, { => stop.came() }, { line => shown = slowly(line, shown) })
+    Interrupts.close(move stop)
+    went?
+    say("database provisioned for ${name} (${mode})")?
+    if mode == "empty" { say("schema and migrations are not initialized")? }
+}
+
+/// Prints a line of progress when the one before is long enough ago. Returns when it last did.
+priv fn slowly(line: str, last: u64) -> u64 needs { std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    if line.is_empty() || (last > 0 && now - last < 5_000_000_000) { return last }
+    std.sys.Stdio.eprintln("    ${line}")
+    now
+}

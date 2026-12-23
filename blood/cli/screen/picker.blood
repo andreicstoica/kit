@@ -1,0 +1,165 @@
+/// Choosing one thing from a list: type to filter, or press the label in front of a row.
+namespace bkit
+
+/// One row. Only `name` is searched.
+pub struct Choice { name: str, row: Vec<Bit> }
+
+pub struct Picker {
+    title: str
+    all: Vec<Choice>
+    /// Indexes into `all` that match the filter, best first.
+    shown: Vec<u64>
+    at: u64 = 0
+    filter: tui.TextInputState
+    typing: bool = false
+    /// The letter typed so far of a two-character label.
+    prefix: str = ""
+}
+
+@derive(Copy)
+pub enum Pick { Nothing, Redraw, Cancel, Chose(u64) }
+
+pub fn Picker.new(title: str, move all: Vec<Choice>) -> Picker {
+    let shown: Vec<u64> = []
+    for i in 0..all.len() { shown.push(i) }
+    Picker { title: title.clone(), all: move all, shown, filter: tui.TextInputState.single_line() }
+}
+
+/// Up to ten rows are labeled 1 to 9 and 0. Longer lists use a1 to a9, then b1 and so on.
+priv fn label(i: u64, total: u64) -> str {
+    if total <= 10 { return "${(i + 1) % 10}" }
+    let out = ""
+    if i / 9 >= 26 { return out }
+    std.text.push_scalar(mut out, 'a' + (i / 9).to_u32())
+    out.push("${i % 9 + 1}")
+    out
+}
+
+priv fn Picker.refilter(mut p: Picker) {
+    let q = p.filter.text()
+    p.at = 0
+    p.shown.clear()
+    if q.is_empty() {
+        for i in 0..p.all.len() { p.shown.push(i) }
+        return
+    }
+    let names: Vec<str> = [c.name.clone() for c in p.all]
+    let m = fuzzy.Matcher.new(.Smart)
+    for hit in m.rank_lines(q, names.view_of(), 0, .Fuzzy) { p.shown.push(hit.index) }
+}
+
+pub fn Picker.key(mut p: Picker, k: Key) -> Pick {
+    if k.is_interrupt() { return .Cancel }
+    let last = if p.shown.is_empty() { 0 } else { p.shown.len() - 1 }
+    if p.typing {
+        if k.code == terminal.KEY_ESCAPE { p.typing = false; p.filter.clear(); p.refilter(); return .Redraw }
+        if k.code == terminal.KEY_ENTER { p.typing = false; return .Redraw }
+        if k.code == terminal.KEY_UP { if p.at > 0 { p.at = p.at - 1 }; return .Redraw }
+        if k.code == terminal.KEY_DOWN { if p.at < last { p.at = p.at + 1 }; return .Redraw }
+        if edit(mut p.filter, k) { p.refilter() }
+        return .Redraw
+    }
+    if k.ctrl || k.code == 0 { return .Nothing }
+    if k.code == terminal.KEY_ENTER { return if p.shown.is_empty() { .Nothing } else { .Chose(p.shown[p.at]) } }
+    if k.code == terminal.KEY_ESCAPE {
+        if !p.prefix.is_empty() { p.prefix = ""; return .Redraw }
+        if !p.filter.is_empty() { p.filter.clear(); p.refilter(); return .Redraw }
+        return .Cancel
+    }
+    if k.code == '/' { p.typing = true; p.prefix = ""; return .Redraw }
+
+    // Labels belong to their rows, so filtering never renumbers them.
+    if k.code < 128 {
+        let typed = p.prefix.clone()
+        std.text.push_scalar(mut typed, k.code)
+        for i in p.shown {
+            let mine = label(i, p.all.len())
+            if mine == typed { return .Chose(i) }
+        }
+        let had = !p.prefix.is_empty()
+        p.prefix = ""
+        if k.code >= 'a' && k.code <= 'z' && !had {
+            for i in p.shown {
+                if label(i, p.all.len()).starts_with(typed) { p.prefix = typed.clone(); return .Redraw }
+            }
+        }
+        if had { return .Redraw }
+    }
+    if k.code == 'q' { return .Cancel }
+    if k.is_up() { if p.at > 0 { p.at = p.at - 1 } }
+    else if k.is_down() { if p.at < last { p.at = p.at + 1 } }
+    else if k.code == 'g' || k.code == terminal.KEY_HOME { p.at = 0 }
+    else if k.code == 'G' || k.code == terminal.KEY_END { p.at = last }
+    else { return .Nothing }
+    .Redraw
+}
+
+/// The first of `room` visible rows, so that the selected one is among them.
+priv fn first_row(at: u64, total: u64, room: u64) -> u64 {
+    if total <= room || at < room / 2 { return 0 }
+    std.num.min(at - room / 2, total - room)
+}
+
+pub fn Picker.lines(p: Picker, width: u64, height: u64) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = [[strong(p.title, .Accent)]]
+    if p.typing { out.push([strong("/ ", .Accent), inked("${p.filter.text()}▏", .Text)]) }
+    else if !p.filter.is_empty() { out.push([inked("/ ${p.filter.text()}", .Warn)]) }
+    else { out.push([]) }
+    let hints: Vec<Hint> = if p.typing { [hint("enter", "keep filter"), hint("esc", "clear")] }
+        else { [hint("↑/↓", "move"), hint(if p.all.len() > 10 { "a1…" } else { "1…" }, "pick"), hint("/", "filter"), hint("enter", "select"), hint("esc", "cancel")] }
+    if !p.prefix.is_empty() { hints = [hint("${p.prefix}_", "type a number"), hint("esc", "back")] }
+    let foot = footer(hints, width)
+    let room = if height > foot.len() + 4 { height - foot.len() - 3 } else { 1 }
+    let first = first_row(p.at, p.shown.len(), room)
+    for n in first..std.num.min(first + room, p.shown.len()) {
+        let i = p.shown[n]
+        let row: Vec<Bit> = [strong(if n == p.at { "> " } else { "  " }, .Accent), strong("${fit(label(i, p.all.len()), 2)} ", .Accent)]
+        for b in p.all[i].row { row.push(Bit { text: b.text.clone(), ink: b.ink, bold: b.bold || (n == p.at && b.ink == .Text) }) }
+        out.push(row)
+    }
+    if p.shown.is_empty() { out.push([inked("  no matches", .Dim)]) }
+    out.push([])
+    for f in foot { out.push(f.clone()) }
+    out
+}
+
+priv fn sample(n: u64) -> Picker {
+    let all: Vec<Choice> = []
+    for i in 0..n { all.push(Choice { name: "w${i}", row: [inked("w${i}", .Text)] }) }
+    Picker.new("pick", all)
+}
+
+priv fn chose(p: Pick) -> u64 { if p is .Chose(i) { i } else { 999 } }
+
+test "labels" {
+    assert label(0, 10) == "1" && label(9, 10) == "0"
+    assert label(0, 11) == "a1" && label(9, 11) == "b1"
+    let short = sample(10)
+    assert chose(short.key(Key { code: '0' })) == 9
+    let long = sample(30)
+    let _ = long.key(Key { code: 'b' })
+    assert long.prefix == "b"
+    assert chose(long.key(Key { code: '2' })) == 10
+}
+
+test "filtering keeps labels, and escape steps back one thing at a time" {
+    let p = sample(12)
+    let _ = p.key(Key { code: '/' })
+    let _ = p.key(Key { pasted: "w11" })
+    assert p.shown == [11]
+    let _ = p.key(Key { code: terminal.KEY_ENTER })
+    assert plain(p.lines(80, 20)[2]) == "> b3 w11"
+    let _ = p.key(Key { code: terminal.KEY_ESCAPE })
+    assert p.shown.len() == 12
+    assert p.key(Key { code: terminal.KEY_ESCAPE }) is .Cancel
+}
+
+test "a long list scrolls to keep the selection visible" {
+    let p = sample(40)
+    let _ = p.key(Key { code: 'G' })
+    let rows = p.lines(80, 12)
+    assert rows.len() <= 12
+    let found = false
+    for r in rows { if plain(r).starts_with(">") { found = plain(r).ends_with("w39") } }
+    assert found
+}

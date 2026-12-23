@@ -1,0 +1,575 @@
+/// Kit, written in Blood. Runs beside Go Kit and shares its state files.
+namespace bkit
+
+/// What a command that starts or stops services may touch.
+pub bundle Machine = { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
+
+/// What a screen needs on top of [[Machine]].
+pub bundle Terminal = { std.os.ExitCleanup, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys }
+
+@derive(cli.Value, Copy)
+pub enum SlotsAction { Renumber }
+
+@derive(cli.Value, Copy)
+pub enum CompletionShell { Zsh, Bash, Fish }
+
+@derive(cli.Value, Copy)
+pub enum IdleAction { Enable, Disable }
+
+@derive(cli.Command)
+@cli.Command(name: "kit", about: "Run every Liftoff branch at once", version: "1.0.0")
+pub enum Command {
+    @cli.Command(help: "Choose from a menu; the same as no command at all")
+    Menu,
+    @cli.Command(help: "Show port-slot allocations, or close the gaps between them")
+    Slots {
+        @cli.Command(positional: true, help: "renumber: move worktrees down to consecutive slots")
+        action: Option<SlotsAction>,
+        @cli.Command(help: "Renumber without asking")
+        yes: bool,
+    },
+    @cli.Command(help: "Show the URLs for a worktree", alias: "ports urls")
+    Links {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+    },
+    @cli.Command(help: "Start a worktree's services", alias: "start")
+    Play {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Services to start, comma-separated: app,admin,api,admin_be,mcp,celery,beat")
+        only: Option<str>,
+        @cli.Command(long: "no-celery", help: "Leave out the celery worker and beat")
+        no_celery: bool,
+    },
+    @cli.Command(help: "Stop a worktree's services", alias: "stop")
+    Pause {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Services to stop, comma-separated")
+        only: Option<str>,
+        @cli.Command(help: "Stop every service of every worktree")
+        all: bool,
+        @cli.Command(help: "Do --all without asking")
+        yes: bool,
+    },
+    @cli.Command(help: "Stop services, then start them again", alias: "bounce")
+    Restart {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Services to restart, comma-separated; defaults to those running")
+        only: Option<str>,
+        @cli.Command(long: "keep-cache", help: "Keep the frontend's Vite cache")
+        keep_cache: bool,
+    },
+    @cli.Command(help: "Read a worktree's service logs", alias: "logs")
+    Log {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Services to show, comma-separated")
+        only: Option<str>,
+        @cli.Command(short: "n", default: "50", help: "Past lines to show per service")
+        lines: u64,
+        @cli.Command(short: "f", help: "Keep printing new lines instead of opening the viewer")
+        follow: bool,
+        @cli.Command(help: "Print the lines instead of opening the viewer")
+        plain: bool,
+        @cli.Command(help: "Do not fail when nothing has started yet; wait for its logs")
+        wait: bool,
+        @cli.Command(long: "delete-all", help: "Empty every log instead; needs --yes")
+        delete_all: bool,
+        @cli.Command(help: "Confirm --delete-all")
+        yes: bool,
+    },
+    @cli.Command(help: "Create a worktree with its own branch and port slot", alias: "new")
+    Design {
+        @cli.Command(positional: true, help: "Name of the worktree and its branch")
+        name: Option<str>,
+        @cli.Command(long: "non-interactive", help: "Create without the form; so do all the options below")
+        non_interactive: bool,
+        @cli.Command(help: "Print one JSON result; progress goes to stderr")
+        json: bool,
+        @cli.Command(long: "dry-run", help: "Check and print the plan without changing anything")
+        dry_run: bool,
+        @cli.Command(help: "none: a database name of its own, created later with `kit db`; shared: master's database; empty: one of its own without tables; copy: one of its own with master's data [default: none]")
+        db: Option<str>,
+        @cli.Command(long: "allow-pg-dump", help: "Let --db copy dump and restore when the files cannot be copied, which is much slower")
+        allow_pg_dump: bool,
+        @cli.Command(long: "backend-deps", help: "Install backend dependencies into the Python environment")
+        backend_deps: bool,
+        @cli.Command(long: "no-symlink-frontend", help: "Do not share master's node_modules")
+        no_symlink_frontend: bool,
+        @cli.Command(long: "no-graphite", help: "Do not add the branch to Graphite")
+        no_graphite: bool,
+    },
+    @cli.Command(help: "Create the database of a worktree that has none yet")
+    Db {
+        @cli.Command(positional: true, help: "Worktree name")
+        name: str,
+        @cli.Command(help: "empty: without tables; copy: with master's data")
+        mode: Option<str>,
+        @cli.Command(long: "allow-pg-dump", help: "Let a copy dump and restore when the files cannot be copied, which is much slower")
+        allow_pg_dump: bool,
+    },
+    @cli.Command(help: "Remove a worktree with its branch, its port slot and its own database", alias: "rm remove")
+    Wash {
+        @cli.Command(positional: true, help: "Worktree name; leave it out to choose")
+        name: Option<str>,
+        @cli.Command(help: "Do it without asking, but only when no work would be lost")
+        yes: bool,
+        @cli.Command(help: "Choose among the worktrees whose work has landed or whose pull request was closed")
+        merged: bool,
+    },
+    @cli.Command(help: "Run `gt sync` in master, migrate its database, then offer to wash what has landed")
+    Sync {
+        @cli.Command(long: "no-tear", help: "Do not look for worktrees to wash")
+        no_tear: bool,
+        @cli.Command(long: "no-migrate", help: "Leave master's database as it is")
+        no_migrate: bool,
+    },
+    @cli.Command(help: "Clean config records left by removed worktrees, and drop their own databases; branches are kept")
+    Reconcile {
+        @cli.Command(help: "Clean every record that can be, without asking")
+        yes: bool,
+    },
+    @cli.Command(help: "Remove logs that are a month old and databases that test runs left behind")
+    Tidy {
+        @cli.Command(help: "Remove them without asking")
+        yes: bool,
+    },
+    @cli.Command(help: "Register an existing worktree and give it a port slot", alias: "register")
+    Adopt {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(long: "no-symlink", help: "Do not share master's node_modules")
+        no_symlink: bool,
+        @cli.Command(long: "no-gtab", help: "Do not write the Ghostty workspace script")
+        no_gtab: bool,
+        @cli.Command(long: "no-graphite", help: "Do not add the branch to Graphite")
+        no_graphite: bool,
+        @cli.Command(short: "y", help: "Do it without asking")
+        yes: bool,
+    },
+    @cli.Command(help: "Stop a worktree's services and put it aside; nothing is deleted")
+    Park {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+    },
+    @cli.Command(help: "Show a parked worktree again, without starting it")
+    Resume {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+    },
+    @cli.Command(help: "Open or update pull requests with `gt submit`")
+    Submit {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Submit the whole stack")
+        stack: bool,
+        @cli.Command(help: "Open the pull request as a draft")
+        draft: bool,
+        @cli.Command(long: "no-edit", help: "Skip the description editor")
+        no_edit: bool,
+    },
+    @cli.Command(help: "Check that this machine is ready for Kit", alias: "physio")
+    Doctor {
+        @cli.Command(long: "self-test", help: "Also try git, the config, a spare port and the run folder")
+        self_test: bool,
+    },
+    @cli.Command(help: "Install missing tools and clone master; asks before each change")
+    Setup {
+        @cli.Command(long: "dry-run", short: "n", help: "Show what would be done and change nothing")
+        dry_run: bool,
+        @cli.Command(help: "Install and clone without asking; startup files are still only changed on your answer")
+        yes: bool,
+    },
+    @cli.Command(help: "Replace this kit with the newest release")
+    Update {
+        @cli.Command(help: "Only say whether there is a newer release")
+        check: bool,
+        @cli.Command(help: "Take betas too; a beta does this by itself")
+        beta: bool,
+        @cli.Command(help: "Go back to the kit that the last update replaced")
+        rollback: bool,
+    },
+    @cli.Command(help: "Print a shell completion script")
+    Completion {
+        @cli.Command(positional: true, help: "zsh, bash or fish")
+        shell: CompletionShell,
+    },
+    @cli.Command(help: "Open a worktree in an editor, Rex or Herdr")
+    Open {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Terminal layout: default, simple, detailed, ai or one from the config")
+        layout: Option<str>,
+        @cli.Command(short: "e", help: "Open this editor: zed, cursor, code or any command")
+        editor: Option<str>,
+        @cli.Command(help: "Go straight to the Herdr workspace")
+        herdr: bool,
+        @cli.Command(help: "Go straight to the Rex session")
+        rex: bool,
+    },
+    @cli.Command(help: "Open a worktree in an editor or a Ghostty tab layout", alias: "gtab")
+    Swap {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(short: "e", help: "Editor to open with: zed, cursor, code or any command")
+        editor: Option<str>,
+        @cli.Command(short: "w", help: "Open the Ghostty tab layout instead of an editor")
+        workspace: bool,
+        @cli.Command(short: "d", help: "With --workspace, use the 5-tab layout")
+        detailed: bool,
+    },
+    @cli.Command(help: "Make a worktree the active one in Rex or Herdr")
+    Focus {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(short: "e", help: "Also open this editor")
+        editor: Option<str>,
+        @cli.Command(help: "Also open Cursor")
+        cursor: bool,
+        @cli.Command(help: "Open a Herdr client in Ghostty")
+        ghostty: bool,
+        @cli.Command(long: "no-attach", help: "Prepare the session without showing it")
+        no_attach: bool,
+        @cli.Command(help: "Terminal layout: default, simple, detailed, ai or one from the config")
+        layout: Option<str>,
+        @cli.Command(help: "rex or herdr; defaults to the config")
+        backend: Option<str>,
+    },
+    @cli.Command(help: "Close a worktree's Rex and Herdr sessions; the worktree stays")
+    Close {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Close only rex or herdr; defaults to both")
+        backend: Option<str>,
+    },
+    @cli.Command(help: "List every worktree and what it is doing", alias: "ls list")
+    Lineup {
+        @cli.Command(help: "Draw a tree from master, with each worktree's stack, setup and services")
+        tree: bool,
+        @cli.Command(help: "Add GitHub pull request status, including saved worktrees with no folder")
+        remote: bool,
+        @cli.Command(help: "Show what programs report in every Rex session")
+        agents: bool,
+        @cli.Command(help: "Show only parked worktrees")
+        parked: bool,
+    },
+    @cli.Command(help: "Show which worktrees nobody uses, or pause them automatically; it asks Rex about open panes, but not Herdr")
+    Idle {
+        @cli.Command(positional: true, help: "enable or disable the monitor, which checks every five minutes")
+        action: Option<IdleAction>,
+        @cli.Command(default: "2h", help: "How long nothing may have happened, such as 90m")
+        after: str,
+        @cli.Command(help: "Remember what was seen, and stop the services of worktrees unused for that long")
+        apply: bool,
+        @cli.Command(help: "With enable: also remove, once a day, what `kit tidy` lists")
+        tidy: bool,
+        @cli.Command(help: "Print the details as JSON")
+        json: bool,
+    },
+    @cli.Command(help: "Go on with a saved fx session inside a worktree")
+    Enter {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Exact ID of the fx session; exit its old fx first")
+        session: str,
+        @cli.Command(help: "Only print the shell command")
+        print: bool,
+    },
+    @cli.Command(help: "Print or install the skill for coding agents, or launch an agent")
+    Agent { what: AgentCommand },
+    @cli.Command(help: "Pick a worktree and go back to its Rex or Herdr session")
+    Remote {
+        @cli.Command(positional: true, help: "Worktree name; leave it out to choose")
+        name: Option<str>,
+        @cli.Command(help: "rex or herdr; defaults to the config")
+        backend: Option<str>,
+    },
+    @cli.Command(help: "Act on the worktree of a Rex session, for Rex's command palette")
+    Rex { what: RexCommand },
+    @cli.Command(help: "Move terminal workspaces from Herdr to Rex")
+    Migrate { what: MigrateCommand },
+    @cli.Command(help: "List worktree names, one per line", hidden: true)
+    Names {
+        @cli.Command(help: "Only worktrees that kit adopt can take")
+        new: bool,
+    },
+    @cli.Command(help: "Show the animations", hidden: true)
+    Gallery,
+}
+
+/// `name` checked and normalized, else the worktree around the current directory.
+priv fn target(name: Option<str>, l: kitcore.Layout) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.FsSys }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    if name is .Some(n) {
+        if n == "master" { return "master" }
+        let clean = kitcore.normalize(n)
+        kitcore.validate(clean)?
+        return clean
+    }
+    if l.containing(std.sys.cwd()?) is .Some(here) { return here }
+    fail kitcore.Problem { message: "which worktree? Pass a name, or run this inside one" }
+}
+
+/// A name exactly as Kit or Git has it, which need not be one that `design` would allow.
+priv fn wash_target(name: Option<str>, c: kitcore.Config, l: kitcore.Layout) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.FsSys }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    if name is .Some(n) && kitcore.known_names(c, l).contains(n) { return n.clone() }
+    target(name, l)?
+}
+
+/// The master checkout only counts when named, because play and pause there are rarely meant.
+priv fn feature_target(name: Option<str>, l: kitcore.Layout) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.FsSys }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let who = target(name, l)?
+    if name is .None && who == "master" { fail kitcore.Problem { message: "this is the master checkout; pass a worktree name, or `master`" } }
+    who
+}
+
+priv fn no_master(l: kitcore.Layout) -> str { "master repo not found at ${l.master}" }
+
+/// The `play` and `pause` screens.
+priv fn flow(job: Job, name: Option<str>, only: str, no_celery: bool, d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let asked = kitcore.parse_services(only)?
+    if job == .Play && !d.layout.master_is_repo() { fail kitcore.Problem { message: no_master(d.layout) } }
+    let here = if name is .Some(_) { target(name, d.layout)? } else { d.layout.containing(std.sys.cwd()?) ?? "" }
+    let who = if here == "master" && name.is_none() { "" } else { here }
+    if !who.is_empty() { let _ = d.layout.path_of(d.config, who)? }
+    let all = kitcore.places(d.config, d.layout)
+    if job == .Pause { all = [q.clone() for q in all if q.running > 0 || q.name == who] }
+    if all.is_empty() { return say("nothing is running")? }
+    let ticks = if !asked.is_empty() || job == .Pause { asked } else { default_services(no_celery) }
+    let f = Flow.new(job, all, who, ticks)
+    let opening = f.opening()
+    if job == .Play && !asked.is_empty() { opening = f.skip_choice() }
+    run_flow(mut f, d, opening, p)?
+}
+
+priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
+    needs { Machine, Terminal, std.sys.Signals, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let c = kitcore.load_config()?
+    let l = kitcore.Layout.resolve(c.settings)
+    let d = Desk { config: c.clone(), layout: l.clone(), dark }
+    match cmd {
+        .Menu => run_home("", [], "", "", d, p)?
+        .Slots { action, yes } => if action.is_some() { renumber_slots(yes, d, p)? } else { print(slots_text(c, p))? }
+        .Links { name } => print(links(c, target(name, l)?, p))?
+        .Design { name, non_interactive, json, dry_run, db, allow_pg_dump, backend_deps, no_symlink_frontend, no_graphite } => {
+            let asked = non_interactive || json || dry_run || db.is_some() || allow_pg_dump || backend_deps || no_symlink_frontend || no_graphite
+            if !asked && interactive() {
+                if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
+                return run_home("design", [], name ?? "", "", d, p)?
+            }
+            let .Some(n) = name else { fail kitcore.Problem { message: "which name? Use `kit design <name>`" } }
+            let mode = db ?? "none"
+            let database = match mode {
+                "none" => kitcore.Database.Later
+                "shared" => kitcore.Database.Shared
+                "empty" => kitcore.Database.Empty
+                "copy" => kitcore.Database.Copy
+                _ => fail kitcore.Problem { message: "--db must be none, shared, empty, or copy" }
+            }
+            if allow_pg_dump && mode != "copy" { fail kitcore.Problem { message: "--allow-pg-dump requires --db copy" } }
+            let plan = kitcore.DesignPlan {
+                name: kitcore.normalize(n), database, allow_dump: allow_pg_dump
+                backend_deps, share_frontend: !no_symlink_frontend, graphite: !no_graphite && kitcore.has_program("gt")
+            }
+            design(c, l, plan, mode, dry_run, json)?
+        }
+        .Db { name, mode, allow_pg_dump } => provision(l, kitcore.normalize(name), mode ?? "", allow_pg_dump)?
+        .Wash { name, yes, merged } => {
+            if merged {
+                if name.is_some() { fail kitcore.Problem { message: "--merged takes no name" } }
+                if !yes && interactive() { return run_sweep(d, .None, p)? }
+                return sweep(c, l, yes, p)?
+            }
+            if name is .Some(n) && n == "master" { fail kitcore.Problem { message: "that is the master checkout, which kit never removes" } }
+            if !yes && interactive() {
+                if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
+                return run_home("wash", [], if name is .Some(_) { wash_target(name, c, l)? } else { "" }, "", d, p)?
+            }
+            if name is .None { fail kitcore.Problem { message: "which worktree? Use `kit wash <name>`" } }
+            wash(c, l, wash_target(name, c, l)?, yes, interactive(), p)?
+        }
+        // Handled in `run`, because they must work when the config cannot be read.
+        .Doctor { .. } | .Setup { .. } | .Update { .. } => {}
+        .Enter { name, session, print } => enter(c, l, name, session, print)?
+        .Agent { what } => agent(what, l)?
+        .Remote { name, backend } => remote(name, backend ?? "", d)?
+        .Rex { what } => rex(what)?
+        .Migrate { what: .Rex { apply, dry_run, workspace } } => migrate_rex(apply, dry_run, workspace ?? "")?
+        .Completion { shell } => print(completion_script(match shell { .Zsh => "zsh", .Bash => "bash", .Fish => "fish" }))?
+        .Open { name, layout, editor, herdr, rex } => open(name, OpenWith { command: "open", layout: (layout ?? "").clone() }, editor, rex, herdr, false, d, p)?
+        .Swap { name, editor, workspace, detailed } => open(name, OpenWith { command: "swap", detailed, connect: .Ghostty }, editor, false, false, workspace, d, p)?
+        .Focus { name, editor, cursor, ghostty, no_attach, layout, backend } => {
+            if cursor && editor.is_some() { fail kitcore.Problem { message: "choose one of --cursor or --editor" } }
+            focus(name, if cursor { "cursor" } else { editor ?? "" }, ghostty, no_attach, layout ?? "", backend ?? "", d)?
+        }
+        .Close { name, backend } => close(name, backend ?? "", d)?
+        .Lineup { tree, remote, agents, parked } => {
+            if agents {
+                if tree || remote || parked { fail kitcore.Problem { message: "--agents takes no --tree, --remote or --parked" } }
+                return print(agent_table(kitcore.read_agents()?))?
+            }
+            if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
+            if interactive() { return run_lineup(tree, remote, parked, d, p)? }
+            lineup_text(c, l, tree, remote, parked, p)?
+        }
+        .Sync { no_tear, no_migrate } => sync(c, l, no_tear, no_migrate, d, p)?
+        .Reconcile { yes } => reconcile(c, l, yes, p)?
+        .Tidy { yes } => tidy_up(c, l, yes, p)?
+        .Idle { action, after, apply, tidy: tidies, json } => {
+            if tidies && !apply && !(action is .Some(.Enable)) { fail kitcore.Problem { message: "--tidy goes with `idle enable`; `kit tidy` does it now" } }
+            if action.is_some() && (apply || json) { fail kitcore.Problem { message: "enable and disable take no --apply or --json" } }
+            if tidies && json { fail kitcore.Problem { message: "--tidy says what it removed, which is not JSON; leave out one of them" } }
+            let span = kitcore.parse_span(after)?
+            match action {
+                .Some(.Enable) => idle_enable(span, tidies)?
+                .Some(.Disable) => idle_disable()?
+                .None => {
+                    kitcore.check_after(span)?
+                    if tidies { tidy_daily(l)? }
+                    idle(l, span, apply, json)?
+                }
+            }
+        }
+        .Names { new } => {
+            let names = if new { [l.kit_name(k) for k in l.adopt_candidates(c)] } else { kitcore.known_names(c, l) }
+            say(std.text.join([n.clone() for n in names if !new || n != "master"], "\n"))?
+        }
+        .Gallery => run_gallery(d)?
+        .Play { name, only, no_celery } => {
+            if interactive() { return flow(.Play, name, only ?? "", no_celery, d, p)? }
+            play(c, l, feature_target(name, l)?, only ?? "", no_celery, p)?
+        }
+        .Pause { name, only, all, yes } => {
+            if !all {
+                if interactive() { return flow(.Pause, name, only ?? "", false, d, p)? }
+                return pause(c, feature_target(name, l)?, only ?? "", p)?
+            }
+            if name.is_some() || only.is_some() { fail kitcore.Problem { message: "--all takes no name and no --only" } }
+            if !yes {
+                if !interactive() { fail kitcore.Problem { message: "kit pause --all needs a terminal to confirm (or pass --yes)" } }
+                if !confirm("Stop every running service across every worktree?", [[inked("This kills the dev servers that Kit runs, everywhere.", .Dim)]], "stop them all", d)? { return say("cancelled")? }
+            }
+            pause_all(c, p)?
+        }
+        .Adopt { name, no_symlink, no_gtab, no_graphite, yes } => {
+            let o = kitcore.AdoptOptions { share_frontend: !no_symlink, ghostty: !no_gtab, graphite: !no_graphite }
+            adopt(c, l, name, o, yes, d, p)?
+        }
+        .Park { name } => { if named(name, "park", d)? is .Some(who) { park(l, who)? } }
+        .Resume { name } => { if named(name, "resume", d)? is .Some(who) { resume(l, who)? } }
+        .Submit { name, stack, draft, no_edit } => {
+            if !kitcore.has_program("gt") { fail kitcore.Problem { message: "gt is not installed; run `brew install withgraphite/tap/graphite`" } }
+            if named(name, "submit", d)? is .Some(who) { submit(c, l, who, stack, draft, no_edit)? }
+        }
+        .Restart { name, only, keep_cache } => { if named(name, "restart", d)? is .Some(who) { restart(c, l, who, only ?? "", keep_cache, p)? } }
+        .Log { name, only, lines, follow, plain, wait, delete_all, yes } => {
+            if !delete_all && !follow && !plain && interactive() {
+                let asked = kitcore.parse_services(only ?? "")?
+                if name.is_none() { return run_home("log", asked, "", "", d, p)? }
+                return run_logs(target(name, l)?, asked, d)?
+            }
+            let who = target(name, l)?
+            if !delete_all {
+                if wait { kitcore.prepare_logs(who)? }
+                return log(who, only ?? "", lines, follow || (wait && !plain), p)?
+            }
+            if !yes { fail kitcore.Problem { message: "this empties every log of ${who}; add --yes to go ahead" } }
+            say("cleared ${kitcore.clear_logs(who)?} log file(s)")?
+        }
+    }
+}
+
+priv fn print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?
+}
+
+priv fn run(cmd: Command) -> u8
+    needs { Machine, Terminal, std.sys.Signals, std.sys.FsSys, std.sys.Stdio }
+{
+    let auto = std.sys.ColorMode.Auto
+    try {
+        let dark: Option<bool> = if auto.is_enabled(1) || interactive() { rex_is_dark() } else { .None }
+        let p = Paint { on: auto.is_enabled(1), dark: dark ?? true }
+        if cmd is .Doctor { self_test } { return if diagnose(self_test, p)? { 1 } else { 0 } }
+        // An agent reads the skill to learn about Kit, perhaps before there is any setup.
+        if cmd is .Agent { what } && skill(what)? { return 0 }
+        if cmd is .Setup { dry_run, yes } { return if setup(dry_run, yes, dark, p)? { 1 } else { 0 } }
+        if cmd is .Update { check, beta, rollback } {
+            update(check, beta, rollback, p)?
+            return 0
+        }
+        offer_setup(cmd, dark, p)?
+        let daily = cmd is .Lineup { .. } || cmd is .Sync { .. }
+        dispatch(cmd, p, dark)?
+        // The command has done its work, whatever becomes of the hint.
+        if daily { if (try announce_update(p)) is .Err(_) {} }
+        0
+    } catch {
+        kitcore.Problem { message } => complain(message)
+        std.sys.IoError { kind, path } => {
+            // The reader went away, as in `kit log alpha | head`.
+            if kind == std.sys.IoKind.BrokenPipe { return 0 }
+            complain("${path}: ${std.sys.IoKind.message(kind)}")
+        }
+    }
+}
+
+/// A bar that stands out among other output. Without color it is one plain line for scripts.
+priv fn error_text(message: str, p: Paint, width: u64) -> str {
+    if !p.on { return "error: $message" }
+    let rows: Vec<str> = []
+    for l in message.split("\n") { for row in wrapped([inked("  ${l}", .Text)], width) { rows.push(plain(row)) } }
+    let lines = std.text.join(rows, "\n")
+    "\n  ${p.alarm("ERROR")}\n\n$lines\n"
+}
+
+priv fn complain(message: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    let auto = std.sys.ColorMode.Auto
+    let p = Paint { on: auto.is_enabled(2), dark: true }
+    let size = try std.os.term_winsize(2)
+    let width = if size is .Ok(s) && s.cols > 0 { s.cols.to_u64() } else { 80 }
+    std.sys.Stdio.eprintln(error_text(message, p, width))
+    1
+}
+
+/// The environment is a snapshot, because Blood does not let the worker thread read the live one.
+pub fn main() -> u8 {
+    provide {
+        std.sys.Env.Snapshot, std.sys.SystemFs, std.sys.FsSys, std.sys.SystemProcess, std.sys.ProcSys, std.sys.SystemStdio, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Clock.Live
+        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, PathSys
+    } {
+        clear_inherited_signal_flags()
+        search_absolute_paths()
+        // `--completions` would print the script without worktree names.
+        let args = std.os.args()
+        if args.len() == 2 && args[0] == "--completions" && (args[1] == "zsh" || args[1] == "bash" || args[1] == "fish") {
+            try { print(completion_script(args[1]))? } catch { std.sys.IoError { .. } => return 1 }
+            return 0
+        }
+        if std.os.args().is_empty() && interactive() { return run(Command.Menu) }
+        cli.run<Command>() { cmd => run(cmd) }
+    }
+}
+
+test "an error is a bar on a terminal and one line elsewhere" {
+    assert error_text("no such thing", Paint { on: false, dark: true }, 80) == "error: no such thing"
+    let shown = error_text("one\ntwo", Paint { on: true, dark: true }, 80)
+    assert shown.contains("m ERROR \x1b[0m") && shown.contains("\n  one\n  two\n")
+    assert error_text("start it from another session", Paint { on: true, dark: true }, 20).contains("\n  start it from\n  another session\n")
+}

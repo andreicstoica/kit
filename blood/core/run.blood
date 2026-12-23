@@ -1,0 +1,25 @@
+/// Progress of a start or a stop, as a caller sees it.
+namespace kitcore
+
+@derive(Copy, Eq)
+pub enum Step { Running, Done, Skipped, Failed }
+
+/// One thing that happened. No `service` means it concerns the run as a whole.
+pub struct Update {
+    service: Option<Service> = .None
+    step: Step
+    title: str
+    /// Why it failed.
+    reason: str = ""
+    url: str = ""
+}
+
+priv fn note(step: Step, title: str) -> Update { Update { step, title: title.clone() } }
+
+priv fn ms_since(t0: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - t0) / 1_000_000 }
+
+/// `selected` in start order, without repeats. The worker and its scheduler always go together.
+pub fn ordered(selected: Vec<Service>) -> Vec<Service> {
+    let celery = selected.contains(.Celery)
+    [s for s in all_services() if selected.contains(s) || (s == .Beat && celery)]
+}

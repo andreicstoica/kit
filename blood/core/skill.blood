@@ -1,0 +1,123 @@
+/// The kit-kickoff skill, which tells a coding agent how to use Kit. Blood cannot put a file into a
+/// program, so the text lives here. It names the flags of `kit`, some of which Go Kit spells differently.
+namespace kitcore
+
+/// `{kit}` stands for the name to call this program by.
+priv const SKILL: str = r#"---
+name: kit-kickoff
+description: Use when asked to implement, build, or fix a task in Liftoff, especially in a new workspace. Choose the right kit worktree and necessary resources, safely hand off an existing fx thread, or, when the user wants it, launch a fresh agent there.
+---
+
+# Kit kickoff
+
+## Choose where to work
+
+1. Run `pwd`, `git status --short`, `git branch --show-current`, `git worktree list`, and `{kit} lineup`. Read the repository instructions and the relevant code.
+2. Answer read-only questions where you are. Do not create a worktree for them.
+3. In a feature worktree, keep working there unless the user asks for another.
+4. Never move, stash, reset, or copy uncommitted edits into another worktree.
+
+## Create a worktree
+
+Use the headless command. Never use the wizard or a command that opens an editor or terminal.
+
+```sh
+{kit} design NAME --non-interactive --json --db none
+```
+
+- Pick a short name for the task.
+- Add `--dry-run` only when the user asks for a plan.
+- Add `--no-symlink-frontend` when the task changes frontend packages, so installs cannot change master's `node_modules`.
+- Add `--no-graphite` when the branch should not be tracked.
+- Add `--backend-deps` only when the task needs backend packages.
+
+Read the JSON result. Check the returned path and branch with read-only commands. Run every later command in that path, with an explicit working directory. A shell `cd` does not move your agent runtime.
+
+## Add only what the task needs
+
+- Database: keep `--db none` unless the task needs PostgreSQL. Use `--db empty` for fixture tests, then run migrations yourself inside the feature worktree. Use `--db copy` only when the task needs real data.
+- Add a database later with `{kit} db NAME --mode empty` or `--mode copy`.
+- Never pass `--allow-pg-dump` without the user's permission. Do not fall back to a full dump when a copy fails.
+- Start only the services the task needs, for example `{kit} play NAME --only app,api`. Workers (`celery`, `beat`) and `mcp` are opt-in. Get URLs with `{kit} links NAME`.
+
+## Hand off this thread
+
+You may keep working in this thread with an explicit working directory. Say which worktree your commands target.
+
+To move the thread into the worktree:
+
+1. Use the client's native switch if it has one.
+2. Otherwise get the exact fx session ID from runtime metadata. Never guess it.
+3. Run `{kit} enter NAME --session FX_ID --print`. From an agent, use only the `--print` form.
+4. End your turn with the handoff steps: the user quits this fx process, then runs the printed command in their terminal.
+
+Never start a second writer for the same thread. Never claim the thread moved without evidence.
+
+## Launch a new agent
+
+Do this only when the user asks for a new agent or approves your offer. The new agent is a separate thread, and this thread keeps running. Do not edit the same worktree from both.
+
+1. Create or choose the worktree with `{kit} design` above. `{kit} agent launch` does not create worktrees, databases, or services.
+2. Write a brief of at most 32 KiB: the goal, the worktree path, its resources, constraints, and work already done. No secrets. It must not start with `-`.
+3. Run `{kit} agent launch NAME --brief FILE` (`--brief -` reads stdin). Pass `--harness` (`claude`, `fx`, `codex`, `opencode`) or `--model` only when the user names one.
+4. Read the result:
+   - Exit 0: the agent window opened.
+   - A warning that Rex did not select it: the window is open. Tell the user to select the `agent` window in Rex.
+   - An error that Kit could not confirm the launch: a window may exist. Ask the user to check before any retry.
+   - Any other error: no window opened.
+
+Never launch twice for one brief without checking. Kit refuses `master`, unknown names, and parked or cleanup-pending worktrees. Fix the cause, for example `{kit} resume NAME`.
+
+## When something is missing
+
+- `{kit} agent install` installs this skill for fx. Use `--path DIR` for another client. Install only when the user asks.
+- If {kit} or a flag is missing, run `{kit} --version`, `{kit} design --help`, and `{kit} doctor`, then report the blocker. Do not substitute the wizard, a raw `git worktree add`, a manual database clone, or a hand-built agent process.
+"#
+
+/// How a person or an agent can call this program later: the name it was started by when `PATH`
+/// leads back here, else its path. Never a fixed name, because `kit` will be renamed.
+pub fn own_name() -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let me = own_program()
+    let name = started_as()
+    if !name.is_empty() && std.sys.which(name, .AllowScripts) is .Some(p) && real_path(p) == real_path(me) { return name }
+    for c in me.chars() { if c == ' ' || c == '\'' || c == '"' || c == '$' || c == '`' || c == '\\' || c == '(' || c == ')' || c == '&' || c == ';' || c == '*' { return shell_quote(me) } }
+    me
+}
+
+pub fn skill_text() -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc } { std.text.replace(SKILL, "{kit}", own_name()) }
+
+/// Writes `SKILL.md` into the folder `dir` and returns its path. A file with other text stays
+/// unless `force`, and a link is replaced rather than followed.
+pub fn install_skill(dir: str, force: bool) -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    let text = skill_text()
+    let path = std.path.join(dir, "SKILL.md")
+    make_dirs(dir)?
+    if (try std.sys.Fs.lstat(path)) is .Ok(there) {
+        // With `force`, what a link leads to does not matter, and it may lead nowhere.
+        if !(force && there.kind == std.sys.FileKind.Symlink) && read_file(path)? == text { return path }
+        if !force { fail Problem { message: "${path} already exists with different content; use --force to replace it" } }
+        try {
+            std.os.replace_file_bytes_with_mode(std.bytes.of_str(path).view_of(), std.bytes.of_str(text).view_of(), .Synced, 420)?
+            // The replacement took over the old mode, and other users' agents may read skills.
+            let fd = std.os.open(path, std.os.O_RDONLY | std.os.o_nofollow(), 0)?
+            defer std.os.close_quiet(move fd)
+            std.os.fchmod(fd.borrow().raw_fd(), 420)?
+        } catch {
+            std.os.Errno { code } => fail Problem { message: "replace ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
+        }
+        return path
+    }
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 420)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?
+    } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "write ${path}: ${std.sys.IoKind.message(kind)}" }
+    }
+    path
+}
+
+test "the skill names no program of its own" {
+    assert SKILL.starts_with("---\nname: kit-kickoff\n") && SKILL.contains("`{kit} lineup`")
+    assert !SKILL.contains("`kit ") && !SKILL.contains("\nkit ")
+}

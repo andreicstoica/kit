@@ -1,0 +1,170 @@
+/// `play`, `pause`, `restart` and `log` without a terminal interface.
+namespace bkit
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str("$text\n").view_of())?
+}
+
+/// What to print for a step, or nothing while it still runs.
+priv fn step_line(u: kitcore.Update, p: Paint) -> str {
+    match u.step {
+        .Running => ""
+        .Done => p.ink(.Ok, if u.url.is_empty() { "  ✓ ${u.title}" } else { "  ✓ ${u.title}  ${u.url}" })
+        .Skipped => p.ink(.Warn, "  ! ${u.title}")
+        .Failed => p.ink(.Err, "  ✗ ${u.title}: ${u.reason}")
+    }
+}
+
+/// Prints one line per finished step and returns whether any failed.
+priv fn report(news: Vec<kitcore.Update>, p: Paint) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let failed = false
+    for u in news {
+        let line = step_line(u, p)
+        if !line.is_empty() { say(line)? }
+        if u.step is .Failed { failed = true }
+    }
+    failed
+}
+
+/// The port slot of a configured worktree.
+priv fn slot_of(c: kitcore.Config, name: str) -> u64 needs { std.sys.Env } fails { kitcore.Problem } {
+    let .Some(slot) = c.slot_for(name) else {
+        // A setup that failed never got one.
+        if c.find(name) is .Some(w) && w.cleanup_pending {
+            let why = kitcore.unready(w)
+            fail kitcore.Problem { message: if why.is_empty() { "the setup of ${name} was never finished; remove the worktree with `kit wash ${name}`" } else { why } }
+        }
+        fail kitcore.Problem { message: "${name} has no kit slot yet; run `kit adopt ${name}` first" }
+    }
+    slot
+}
+
+priv fn start_all(c: kitcore.Config, l: kitcore.Layout, name: str, services: Vec<kitcore.Service>, p: Paint) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.os.Libc }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let plan = kitcore.PlayPlan { name: name.clone(), path: l.path_of(c, name)?, ports: kitcore.Ports.for_slot(slot_of(c, name)?), services: services.clone() }
+    let run = kitcore.PlayRun.start(move plan, c)?
+    let failed = false
+    loop {
+        if report(run.poll()?, p)? { failed = true }
+        if run.done() { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    say(p.ink(.Dim, "logs: ${kitcore.run_dir(name)}"))?
+    failed
+}
+
+priv fn stop_all(name: str, services: Vec<kitcore.Service>, ports: kitcore.Ports, p: Paint) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Stdio, std.sys.Clock }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let run = kitcore.PauseRun.start(name, services, ports)?
+    let failed = false
+    loop {
+        if report(run.poll()?, p)? { failed = true }
+        if run.done() { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    failed
+}
+
+/// Admin is opt-in: it is rarely needed, and its pair of servers costs the most.
+priv fn default_services(no_celery: bool) -> Vec<kitcore.Service> { if no_celery { [.App, .Api] } else { [.App, .Api, .Celery] } }
+
+priv fn play(c: kitcore.Config, l: kitcore.Layout, name: str, only: str, no_celery: bool, p: Paint)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.os.Libc }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let asked = kitcore.parse_services(only)?
+    let services = kitcore.ordered(if asked.is_empty() { default_services(no_celery) } else { asked })
+    if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
+    let _ = l.path_of(c, name)?
+    let _ = slot_of(c, name)?
+    kitcore.touch_last_used(name)?
+    if start_all(c, l, name, services, p)? { fail kitcore.Problem { message: "a service of ${name} failed to start; see `kit log ${name}`" } }
+}
+
+priv fn pause(c: kitcore.Config, name: str, only: str, p: Paint)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Stdio, std.sys.Clock }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let ports = kitcore.Ports.for_slot(slot_of(c, name)?)
+    let live = kitcore.live_services(name, ports, kitcore.parse_services(only)?)
+    if live.is_empty() { return say("no services running for ${name}")? }
+    if stop_all(name, live, ports, p)? { fail kitcore.Problem { message: "a service of ${name} did not stop" } }
+}
+
+/// Stops every worktree's services, including a worker whose worktree left the config.
+priv fn pause_all(c: kitcore.Config, p: Paint)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Stdio, std.sys.Clock }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let names: Vec<str> = ["master"]
+    for w in c.worktrees { if !names.contains(w.name) { names.push(w.name.clone()) } }
+    let any = false
+    let failed = false
+    for n in names {
+        let .Some(slot) = c.slot_for(n) else { continue }
+        let ports = kitcore.Ports.for_slot(slot)
+        let live = kitcore.live_services(n, ports, [])
+        if live.is_empty() { continue }
+        any = true
+        say(p.bold(.Accent, n))?
+        if stop_all(n, live, ports, p)? { failed = true }
+    }
+    for n in kitcore.orphan_workers(c) {
+        any = true
+        say(p.bold(.Accent, "${n} (not in the config)"))?
+        // Without a slot only the portless pair can be told apart from another worktree's.
+        if stop_all(n, [.Celery, .Beat], kitcore.Ports.for_slot(0), p)? { failed = true }
+    }
+    if !any { say("nothing to stop")? }
+    if failed { fail kitcore.Problem { message: "some services did not stop" } }
+}
+
+priv fn restart(c: kitcore.Config, l: kitcore.Layout, name: str, only: str, keep_cache: bool, p: Paint)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.os.Libc }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let ports = kitcore.Ports.for_slot(slot_of(c, name)?)
+    let path = l.path_of(c, name)?
+    let asked = kitcore.parse_services(only)?
+    let services = kitcore.ordered(if asked.is_empty() { kitcore.live_services(name, ports, []) } else { asked })
+    if services.is_empty() { fail kitcore.Problem { message: "nothing running for ${name}; use `kit play ${name}`" } }
+    if stop_all(name, services, ports, p)? {
+        fail kitcore.Problem { message: "an old service is still running, so nothing was started; stop it by hand" }
+    }
+    if !keep_cache {
+        for s in services {
+            // A cache that will not clear is no reason to leave the services stopped.
+            let cleared = try kitcore.clear_vite_cache(path, s)
+            match cleared {
+                .Ok(true) => say(p.ink(.Dim, "  cleared ${s.label()} vite cache"))?
+                .Ok(false) => {}
+                .Err(e) => say(p.ink(.Err, "    ${e.message}"))?
+            }
+        }
+    }
+    if start_all(c, l, name, services, p)? { fail kitcore.Problem { message: "a service of ${name} failed to start; see `kit log ${name}`" } }
+}
+
+priv fn log(name: str, only: str, lines: u64, follow: bool, p: Paint)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let asked = kitcore.parse_services(only)?
+    let tails = kitcore.open_tails(name, if asked.is_empty() { kitcore.all_services() } else { asked })
+    if tails.is_empty() { fail kitcore.Problem { message: "no logs for ${name} yet; run `kit play ${name}` first" } }
+    let first = true
+    loop {
+        for i in 0..tails.len() {
+            let got = tails[i].poll()
+            let skip = if first && got.len() > lines { got.len() - lines } else { 0 }
+            for j in skip..got.len() { say("${p.ink(.Muted, fit(got[j].service.id(), 8))}  ${got[j].text}")? }
+        }
+        first = false
+        if !follow { break }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}

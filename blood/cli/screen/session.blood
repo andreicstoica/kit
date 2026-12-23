@@ -1,0 +1,310 @@
+/// Opens a screen in the terminal and runs it to its end.
+namespace bkit
+
+/// What every session needs.
+pub struct Desk {
+    config: kitcore.Config
+    layout: kitcore.Layout
+    /// Whether the terminal is dark, when that is known without asking it.
+    dark: Option<bool>
+}
+
+/// Whether a screen can run: scripts and agents pipe at least one side.
+priv fn interactive() -> bool needs { std.sys.Stdio } { std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) }
+
+/// Rex never answers the question that asks a terminal for its background, but it stores its
+/// appearance. Everywhere else this returns nothing.
+priv fn rex_is_dark() -> Option<bool> needs { std.sys.Env, std.sys.Process } {
+    if (std.sys.Env.var_non_empty("TERM_PROGRAM") ?? "") != "rex" { return .None }
+    // At once, because each takes 20 ms and every command waits for them.
+    let mode = ""
+    let system = ""
+    kitcore.gather([setting(0, ["com.superlogical.rex", "Workspace.appearance"]), setting(1, ["-g", "AppleInterfaceStyle"])], { => false }, { a =>
+        let said = if a.ok { std.text.ascii_lower_str(a.out.trim()) } else { "" }
+        if a.tag == 0 { mode = said } else { system = said }
+        []
+    })
+    if mode.contains("dark") { return .Some(true) }
+    if mode.contains("light") { return .Some(false) }
+    // macOS leaves this setting out in light mode.
+    .Some(system == "dark")
+}
+
+priv fn setting(tag: u64, words: Vec<str>) -> kitcore.Job {
+    let argv: Vec<str> = ["/usr/bin/defaults", "read"]
+    for w in words { argv.push(w.clone()) }
+    kitcore.Job { tag, argv, env: [], seconds: 5 }
+}
+
+/// What is known once a screen has closed: whether the terminal turned out to be dark, what the
+/// worker still said while it wound down, and whether drawing or reading failed.
+pub struct Ending { dark: bool, late: Vec<News>, broke: bool }
+
+/// Fails when the screen stopped on its own, which nobody may take for an answer or for success.
+pub fn Ending.check(e: Ending) fails { kitcore.Problem } {
+    if e.broke { fail kitcore.Problem { message: "the terminal stopped working; check what was done, then run this again" } }
+}
+
+/// Runs a screen until it quits. `hear` gets what the worker reports, and `key` gets key presses.
+priv fn session<S: std.Storable>(
+    mut s: S,
+    d: Desk,
+    opening: Option<Ask>,
+    tick_ms: u64,
+    draw: |mut S, mut tui.View<News>, bool| -> (),
+    hear: |mut S, News| -> Reply,
+    key: |mut S, Key| -> Reply,
+) -> Ending
+    needs { Machine, Terminal }
+{
+    // Without mouse capture the wheel arrives as arrow keys, and text stays selectable.
+    let cfg = tui.RunConfig { mouse: false, tick_ms }
+    let rt = tui.Runtime.new<News>(80, 24, if d.dark ?? true { .Dark } else { .Light }, terminal.caps_from_env(), cfg)
+    // Leaves the background to the terminal. Otherwise it is painted in a color of the theme's own.
+    rt.set_ground_follow(true)
+    let wake = terminal.WakeChannel.open()
+    let waker = wake.waker()
+    let news = std.sync.Channel.new<News>(0)
+    let asks = std.sync.Channel.new<Ask>(0)
+    let stop = std.sync.WaitFlag.new()
+    let status: i32 = 0
+    if opening is .Some(first) { let _ = asks.try_send(first.clone()) }
+    scope {
+        let t = fork {
+            work(d.layout, asks, stop, { move n =>
+                let _ = news.try_send(move n)
+                let _ = waker.wake()
+            })
+        }
+        status = tui.run(mut rt, mut s, cfg, wake, news,
+            { st, v => draw(mut st, mut v, d.dark ?? (v.theme().mode is .Dark)) },
+            { st, move n => act(hear(mut st, n), asks) },
+            { st, ev, rx => if key_of(ev, rx) is .Some(k) { act(key(mut st, k), asks) } else { tui.Action.None } })
+        stop.notify_all()
+        let _ = std.tasks.Task.join(move t)
+    }
+    std.sync.WaitFlag.close(move stop)
+    let _ = std.sync.Channel.into_vec(move asks)
+    let late = std.sync.Channel.into_vec(move news)
+    terminal.WakeChannel.close(move wake)
+    Ending { dark: d.dark ?? (rt.theme().mode is .Dark), late, broke: status != 0 }
+}
+
+priv fn act(r: Reply, asks: std.sync.Channel<Ask>) -> tui.Action {
+    match r {
+        .Nothing => .None
+        .Redraw => .Redraw
+        .Quit => .Quit
+        .Do(ask) => { let _ = asks.try_send(ask.clone()); .Redraw }
+    }
+}
+
+/// The size of the text area inside the margins.
+priv fn area(mut v: tui.View<News>) -> (u64, u64) {
+    let w = v.width().to_u64()
+    (if w > 2 { w - 2 } else { 1 }, v.height().to_u64())
+}
+
+/// `lines` for the scrollback, after a screen has closed.
+priv fn printed(lines: Vec<Vec<Bit>>, p: Paint) -> str {
+    let out = ""
+    for l in lines {
+        for b in l { out.push(if b.bold { p.bold(b.ink, b.text) } else { p.ink(b.ink, b.text) }) }
+        out.push("\n")
+    }
+    out
+}
+
+/// A picker on a screen of its own. Returns the row chosen.
+priv fn pick_one(title: str, move rows: Vec<Choice>, d: Desk) -> Option<u64>
+    needs { Machine, Terminal }
+    fails { kitcore.Problem }
+{
+    let one = OnePick { picker: Picker.new(title, move rows) }
+    let end = session(mut one, d, .None, 100,
+        { st, v, dark => let a = area(mut v); show(mut v, st.picker.lines(a.0, a.1), dark) },
+        { _, _ => Reply.Nothing },
+        { st, k => match st.picker.key(k) {
+            .Nothing => Reply.Nothing
+            .Redraw => Reply.Redraw
+            .Cancel => Reply.Quit
+            .Chose(i) => { st.chosen = .Some(i); Reply.Quit }
+        } })
+    end.check()?
+    one.chosen
+}
+
+priv struct OnePick { picker: Picker, chosen: Option<u64> = .None }
+
+/// Opens the worktree picker for `item` and returns the choice, or nothing after escape.
+priv fn choose_place(item: str, d: Desk) -> Option<str>
+    needs { Machine, Terminal, std.sys.FsSys }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let h = Home.new(item, [], kitcore.run_dir(""), std.sys.cwd()?, d.layout.root)
+    h.pick_only = true
+    let opening = h.opening("")
+    let end = session(mut h, d, opening, 100,
+        { st, v, dark => let a = area(mut v); let now = v.now(); show(mut v, st.lines(now, a.0, a.1), dark) },
+        { st, n => st.hear(n) },
+        { st, k => st.key(k) })
+    end.check()?
+    if !h.problem.is_empty() { fail kitcore.Problem { message: h.problem.clone() } }
+    if h.name.is_empty() { .None } else { .Some(h.name.clone()) }
+}
+
+/// `lineup` in a terminal, starting as its flags say.
+priv fn run_lineup(tree: bool, remote: bool, parked: bool, d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let h = Home.new("lineup", [], kitcore.run_dir(""), std.sys.cwd()?, d.layout.root)
+    h.roster.tree = tree
+    h.roster.parked = parked
+    run_screen(mut h, "", remote, d, p)?
+}
+
+/// Opens the menu, or the page of `item`, and does what the user settles on.
+priv fn run_home(item: str, only: Vec<kitcore.Service>, name: str, asked: str, d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let h = Home.new(item, only, kitcore.run_dir(""), std.sys.cwd()?, d.layout.root)
+    if item == "design" { let _ = h.wizard.name.paste(name) }
+    h.layout = asked.clone()
+    run_screen(mut h, name, false, d, p)?
+}
+
+/// Runs `h` to its end, then leaves what matters below the prompt.
+priv fn run_screen(mut h: Home, name: str, remote: bool, d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    h.targets = kitcore.open_targets()
+    let backend = try kitcore.workspace_backend()
+    h.rex = if backend is .Ok(b) { b == .Rex } else { false }
+    let opening = h.opening(name)
+    let end = session(mut h, d, opening, 100,
+        { st, v, dark => let a = area(mut v); let now = v.now(); show(mut v, st.lines(now, a.0, a.1), dark) },
+        { st, n => st.hear(n) },
+        { st, k => st.key(k) })
+    for n in end.late { let _ = h.hear(n) }
+    let ink = Paint { on: p.on, dark: end.dark }
+    if h.page == .Flow {
+        conclude(h.flow, ink)?
+        return end.check()?
+    }
+    if h.page == .Design && h.wizard.stage != .Ask {
+        print(printed(h.wizard.summary(), ink))?
+        if !h.wizard.problem.is_empty() { fail kitcore.Problem { message: "kit design did not finish" } }
+        return end.check()?
+    }
+    if h.page == .Wash {
+        if !h.scrub.problem.is_empty() { fail kitcore.Problem { message: h.scrub.failure() } }
+        print(printed(h.scrub.summary(), ink))?
+        if h.scrub.stage == .Over && h.scrub.scan is .Some(s) { leave_washed(s, ink)? }
+        return end.check()?
+    }
+    if !h.problem.is_empty() { fail kitcore.Problem { message: h.problem.clone() } }
+    // Nothing more is done for a screen that broke off.
+    end.check()?
+    // The list stays on screen, as Go Kit leaves it.
+    if h.item == "lineup" {
+        if h.roster.board is .Some(b) {
+            print(printed(if h.roster.tree { tree_lines(b) } else { table_lines(b) }, ink))?
+            if remote { print(printed(remote_lines(b), ink))? }
+        }
+        return
+    }
+    match h.item {
+        "doctor" => { if diagnose(false, ink)? { fail kitcore.Problem { message: "some checks failed; follow the fix lines above" } } }
+        "links" => { if !h.name.is_empty() { print(links(d.config, h.name, ink))? } }
+        "restart" => { if !h.name.is_empty() { restart(d.config, d.layout, h.name, "", false, ink)? } }
+        "pause" => say("nothing is running")?
+        "park" => { if !h.name.is_empty() { park(d.layout, h.name)? } }
+        "resume" => { if !h.name.is_empty() { resume(d.layout, h.name)? } }
+        "open" | "swap" => {
+            if h.opener.chosen is .Some(t) {
+                // `swap` lands in Ghostty; `open` attaches here.
+                let how = OpenWith {
+                    command: h.item.clone(), detailed: h.opener.detailed, connect: if h.item == "swap" { .Ghostty } else { .Attach }
+                    layout: if h.wizard.done() && t.kind == .Rex { "simple" } else { h.layout.clone() }
+                }
+                open_in(h.name, t, how, d)?
+                // The new session is in front now, so the tab that `design` ran in has no more use.
+                if h.wizard.done() && t.kind == .Rex { kitcore.close_own_rex_tab() }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Leaves the outcome in the scrollback, after the screen has closed.
+priv fn conclude(f: Flow, p: Paint)
+    needs { std.sys.Env, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    print(printed(f.summary(kitcore.run_dir(f.name)), p))?
+    if f.failed() {
+        fail kitcore.Problem { message: if f.stage == .Over { "kit ${verb(f.job)} did not finish cleanly" } else { "kit ${verb(f.job)} did not finish; run `kit lineup` to see what is running" } }
+    }
+}
+
+priv fn run_flow(mut f: Flow, d: Desk, opening: Option<Ask>, p: Paint)
+    needs { Machine, Terminal, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let runs = kitcore.run_dir("")
+    let end = session(mut f, d, opening, 100,
+        { st, v, dark =>
+            st.clock(v.now())
+            let a = area(mut v)
+            show(mut v, st.lines(std.path.join(runs, st.name), a.0, a.1), dark)
+        },
+        { st, n => st.hear(n) },
+        { st, k => st.key(k) })
+    // A stop runs to its end even when the screen breaks, and its last news says so.
+    if end.broke { for n in end.late { let _ = f.hear(n) } }
+    conclude(f, Paint { on: p.on, dark: end.dark })?
+    end.check()?
+}
+
+priv fn run_logs(name: str, only: Vec<kitcore.Service>, d: Desk)
+    needs { Machine, Terminal }
+    fails { kitcore.Problem }
+{
+    let g = Logs.new(name, kitcore.run_dir(name), only)
+    let end = session(mut g, d, .Some(Ask.Follow { name: name.clone() }), 0,
+        { st, v, dark => let a = area(mut v); show(mut v, st.lines(a.0, a.1), dark) },
+        { st, n => st.hear(n) },
+        { st, k => st.key(k) })
+    end.check()?
+}
+
+/// Every animation in turn, for looking at them.
+priv fn run_gallery(d: Desk)
+    needs { Machine, Terminal }
+    fails { kitcore.Problem }
+{
+    let a = Anim.new(.Soccer, std.sys.Clock.now())
+    let end = session(mut a, d, .None, 33,
+        { st, v, dark => draw_anim(mut st, mut v, dark) },
+        { _, _ => Reply.Nothing },
+        { st, k =>
+            if k.code == 'q' || k.is_interrupt() || k.code == terminal.KEY_ESCAPE { return Reply.Quit }
+            let all = all_shows()
+            for i in 0..all.len() { if all[i] == st.show { st.show = all[(i + 1) % all.len()]; break } }
+            Reply.Redraw
+        })
+    end.check()?
+}
+
+priv fn draw_anim(mut a: Anim, mut v: tui.View<News>, dark: bool) {
+    let rows = a.lines(v.now() + 1)
+    v.col(align: .Start) { v =>
+        v.box(border: .Rounded, border_color: tui.Color.hex(Ink.Accent.rgb(dark)), padding: .xy(3, 1)) { v =>
+            v.box(width: .fixed(40), height: .fixed(16)) { v => show(mut v, rows, dark) }
+        }
+        v.text(" space next · q quit", foreground: tui.Color.hex(Ink.Muted.rgb(dark)))
+    }
+}

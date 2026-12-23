@@ -1,0 +1,212 @@
+/// Shell completion. `std.cli` writes a script that only knows fixed words, so each one is wrapped
+/// in a function that offers worktree names, from `kit names`, where a command takes one.
+namespace bkit
+
+/// The zsh script works both from `fpath` and from `eval "$(kit completion zsh)"`.
+priv const ZSH_NAMES: str = r#"_kit() {
+    local i named=0 command=${words[2]} first=3
+    case "$command ${words[3]}" in @NESTED@) command="$command ${words[3]}" first=4 ;; esac
+    if (( CURRENT >= first )) && [[ ${words[CURRENT]} != -* ]]; then
+        case $command in
+            @COMMANDS@)
+                for (( i = first; i < CURRENT; i++ )); do
+                    case ${words[i]} in
+                        @OPTIONS@) (( i++ )) ;;
+                        -*) ;;
+                        *) named=1 ;;
+                    esac
+                done
+                if (( ! named )) && [[ ${words[CURRENT-1]} != (@OPTIONS@) ]]; then
+                    local -a names
+                    case $command in
+                        @ADOPT@) names=(${(f)"$(kit names --new 2>/dev/null)"}) ;;
+                        *) names=(${(f)"$(kit names 2>/dev/null)"}) ;;
+                    esac
+                    case $command in @NOT_MASTER@) names=(${names:#master}) ;; esac
+                    compadd -a names
+                    return
+                fi ;;
+        esac
+    fi
+    _kit_complete "$@"
+}
+if [[ ${funcstack[1]} == _kit ]]; then
+    _kit "$@"
+elif (( $+functions[compdef] )); then
+    compdef _kit kit
+fi
+"#
+
+priv const BASH_NAMES: str = r#"_kit() {
+    local cur="${COMP_WORDS[COMP_CWORD]}" prev="${COMP_WORDS[COMP_CWORD-1]}" i name named=0 command="${COMP_WORDS[1]}" first=2 new=
+    case "$command ${COMP_WORDS[2]}" in @NESTED@) command="$command ${COMP_WORDS[2]}" first=3 ;; esac
+    if (( COMP_CWORD >= first )) && [[ $cur != -* ]]; then
+        case "$command" in
+            @COMMANDS@)
+                for (( i = first; i < COMP_CWORD; i++ )); do
+                    case "${COMP_WORDS[i]}" in
+                        @OPTIONS@) (( i++ )); [[ ${COMP_WORDS[i]} == = ]] && (( i++ )) ;;
+                        -*) ;;
+                        *) named=1 ;;
+                    esac
+                done
+                case "$prev" in @OPTIONS@|=) named=1 ;; esac
+                if (( ! named )); then
+                    COMPREPLY=()
+                    case "$command" in @ADOPT@) new=--new ;; esac
+                    while IFS= read -r name; do
+                        case "$command" in @NOT_MASTER@) [[ $name == master ]] && continue ;; esac
+                        [[ $name == "$cur"* ]] && COMPREPLY+=("$name")
+                    done < <(kit names $new 2>/dev/null)
+                    return 0
+                fi ;;
+        esac
+    fi
+    _kit_complete "$@"
+}
+complete -o default -F _kit kit
+"#
+
+priv const FISH_NAMES: str = r#"function __kit_command
+    set -l words (commandline -opc)
+    if contains -- "$words[2] $words[3]" @NESTED@
+        echo "$words[2] $words[3]"
+    else
+        echo "$words[2]"
+    end
+end
+function __kit_needs_name
+    set -l words (commandline -opc)
+    set -l command (__kit_command)
+    contains -- $command @COMMANDS@; or return 1
+    set -l i (math 2 + (count (string split ' ' $command)))
+    while test $i -le (count $words)
+        switch $words[$i]
+            case @OPTIONS@
+                set i (math $i + 1)
+            case '-*'
+            case '*'
+                return 1
+        end
+        set i (math $i + 1)
+    end
+    test $i -eq (math (count $words) + 1)
+end
+function __kit_names
+    set -l command (__kit_command)
+    if contains -- $command @ADOPT@
+        kit names --new 2>/dev/null
+    else if contains -- $command @NOT_MASTER@
+        kit names 2>/dev/null | string match -v master
+    else
+        kit names 2>/dev/null
+    end
+end
+complete -c kit -n __kit_needs_name -f -a '(__kit_names)'
+"#
+
+/// `std.cli`'s script for `shell`. It arrives as the help of a parse.
+priv fn plain_script(shell: str) -> str {
+    try { let _ = cli.parse<Command>(["--completions", shell.clone()])?; "" } catch { u => u.message.clone() }
+}
+
+priv fn completion_script(shell: str) -> str {
+    let script = plain_script(shell)
+    let between = if shell == "fish" { " " } else { "|" }
+    let names = takers()
+    let part = match shell { "zsh" => ZSH_NAMES, "bash" => BASH_NAMES, _ => FISH_NAMES }
+    part = std.text.replace(part, "@COMMANDS@", std.text.join(names.commands, between))
+    part = std.text.replace(part, "@NESTED@", std.text.join(names.nested, between))
+    part = std.text.replace(part, "@ADOPT@", std.text.join(names.adopt, between))
+    part = std.text.replace(part, "@NOT_MASTER@", std.text.join(names.not_master, between))
+    part = std.text.replace(part, "@OPTIONS@", std.text.join(value_options(), between))
+    match shell {
+        "zsh" => without_last(script, "_kit_complete \"$$@\"\n", part)
+        "bash" => without_last(script, "complete -o default -F _kit_complete 'kit'\n", part)
+        _ => "${script}${part}"
+    }
+}
+
+/// The words that start a command which takes an existing worktree, aliases included. One below
+/// another command is two words in quotes, which every shell takes for one pattern.
+priv struct Takers {
+    commands: Vec<str>
+    not_master: Vec<str>
+    /// What takes a worktree that Kit does not know yet.
+    adopt: Vec<str>
+    nested: Vec<str>
+}
+
+/// A command takes one when it has an argument called `name`. Only `design` means a new name by it.
+priv fn takers() -> Takers {
+    let spec = cli.describe<Command>("kit")
+    let out = Takers { commands: [], not_master: [], adopt: [], nested: [] }
+    let root = cli.ROOT_CMD
+    // The spec keeps aliases private too, and the fish script has one line for each word.
+    for line in plain_script("fish").lines() {
+        if spec.find_child(root, between(line, "'__fish_use_subcommand' -a '", "'")) is .Some(cmd) {
+            out.add(spec, cmd, between(line, "'__fish_use_subcommand' -a '", "'"))
+        }
+        let child = between(line, "' -a '", "'")
+        for parent in between(line, "'__fish_seen_subcommand_from ", "' -a '").split(" ") {
+            let .Some(above) = spec.find_child(root, parent) else { continue }
+            let .Some(cmd) = spec.find_child(above, child) else { continue }
+            if out.add(spec, cmd, "'${parent} ${child}'") { out.nested.push("'${parent} ${child}'") }
+        }
+    }
+    out
+}
+
+priv fn Takers.add(mut t: Takers, spec: cli.Spec, cmd: cli.CmdId, word: str) -> bool {
+    let name = spec.command_name(cmd)
+    if name == "design" || spec.find_arg(cmd, "name").is_none() { return false }
+    t.commands.push(word.clone())
+    if ["wash", "park", "resume", "db", "launch"].any({ n => n == name }) { t.not_master.push(word.clone()) }
+    if name == "adopt" { t.adopt.push(word.clone()) }
+    true
+}
+
+/// Every spelling of an option that is followed by a value. `std.cli` keeps them private, but its
+/// bash script lists them as `'--lines'|'-n') skip=1`.
+priv fn value_options() -> Vec<str> {
+    let out: Vec<str> = []
+    for line in plain_script("bash").lines() {
+        if !line.contains(") skip=1;") { continue }
+        for quoted in line.split(")")[0].split("|") {
+            let option = between(quoted, "'", "'")
+            if !out.contains(option) { out.push(option) }
+        }
+    }
+    out
+}
+
+/// The part of `line` between `from` and the next `to`, or `""`.
+priv fn between(line: str, from: str, to: str) -> str {
+    let start: Option<std.text.Pair> = try std.text.split_once(line, from)
+    let .Some(rest) = start else { return "" }
+    let end: Option<std.text.Pair> = try std.text.split_once(rest.after, to)
+    if end is .Some(found) { found.before.clone() } else { "" }
+}
+
+/// Replaces the line that registers or calls the generated function.
+priv fn without_last(script: str, line: str, instead: str) -> str {
+    let body = if script.ends_with(line) { script[0..script.len() - line.len()].clone() } else { script.clone() }
+    "${body}${instead}"
+}
+
+test "every script offers names and no longer registers the generated function alone" {
+    for shell in ["zsh", "bash", "fish"] { assert completion_script(shell).contains("kit names") }
+    assert !completion_script("zsh").contains("\n_kit_complete \"$$@\"\nif")
+    assert completion_script("zsh").ends_with("compdef _kit kit\nfi\n")
+    assert !completion_script("bash").contains("-F _kit_complete")
+}
+
+test "names go to every command with a worktree argument, under every spelling" {
+    let t = takers()
+    for word in ["links", "ports", "log", "logs", "wash", "rm", "open", "swap", "gtab", "focus", "close", "submit", "adopt", "register", "park", "resume"] { assert t.commands.contains(word) }
+    for word in ["design", "new", "slots", "completion", "lineup"] { assert !t.commands.contains(word) }
+    assert t.nested == ["'agent launch'"] && t.commands.contains("'agent launch'") && t.adopt == ["adopt", "register"] && t.not_master.contains("db")
+    assert t.not_master.contains("remove") && !t.not_master.contains("links")
+    for option in ["--only", "--lines", "-n", "--layout", "--editor", "-e", "--backend"] { assert value_options().contains(option) }
+    for shell in ["zsh", "bash", "fish"] { for mark in ["@COMMANDS@", "@OPTIONS@", "@NOT_MASTER@", "@ADOPT@", "@NESTED@"] { assert !completion_script(shell).contains(mark) } }
+}

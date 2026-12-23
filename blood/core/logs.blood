@@ -1,0 +1,89 @@
+/// Reading service logs.
+namespace kitcore
+
+/// One log file and how far it has been read.
+pub struct Tail {
+    service: Service
+    path: str
+    at: u64
+    /// The start of a line whose end has not been written yet.
+    partial: std.bytes.Bytes
+}
+
+pub struct LogLine { service: Service, text: str }
+
+priv const CHUNK: u64 = 262144
+
+/// The logs of `services` that exist, positioned near their ends.
+pub fn open_tails(name: str, services: Vec<Service>) -> Vec<Tail> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Tail> = []
+    for s in services {
+        let path = run_path(name, s, "log")
+        let size: Option<u64> = try { std.sys.Fs.stat(path)?.len }
+        if size is .Some(n) {
+            out.push(Tail { service: s, path, at: if n > CHUNK { n - CHUNK } else { 0 }, partial: std.bytes.Bytes.new() })
+        }
+    }
+    out
+}
+
+/// Creates the logs that a first `play` will write, so that readers can open them before it. Lines
+/// that are already there stay.
+pub fn prepare_logs(name: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    make_private_dirs(run_dir(name))?
+    for s in all_services() {
+        keep_private(run_path(name, s, "log"))?
+    }
+}
+
+/// The complete lines written since the last call, at most one chunk at a time. A log that got
+/// shorter was cleared, so reading starts over.
+pub fn Tail.poll(mut t: Tail) -> Vec<LogLine> needs { std.sys.Fs } {
+    let got: Option<std.bytes.Bytes> = try read_from(t.path, mut t.at)
+    let .Some(fresh) = got else { return [] }
+    t.partial.push_bytes(fresh.view_of())
+    let bytes = t.partial.view_of()
+    let end: u64 = 0
+    for i in 0..bytes.len { if bytes[i] == 10 { end = i + 1 } }
+    if end == 0 { return [] }
+    let text = std.text.from_utf8_lossy(bytes[0..end])
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(bytes[end..bytes.len])
+    t.partial = rest
+    [LogLine { service: t.service, text: l.clone() } for l in text.lines()]
+}
+
+priv fn read_from(path: str, mut at: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let into = std.bytes.Bytes.new()
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.size(fd)? < at { at = 0 }
+    at = at + std.sys.Fs.read_at(fd, at, CHUNK, mut into)?
+    into
+}
+
+/// Empties every log of `name` and returns how many there were. The files stay, because running
+/// services still write to them.
+pub fn clear_logs(name: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    let n: u64 = 0
+    for t in open_tails(name, all_services()) {
+        write_private(t.path, "")?
+        n = n + 1
+    }
+    n
+}
+
+test "a tail returns whole lines once, and starts over after a clear" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("KIT_RUN_DIR", "/run")])?) } {
+        std.sys.Fs.make_dir_all("/run/a")?
+        std.sys.write_text("/run/a/api.log", "one\ntw")?
+        let tails = open_tails("a", all_services())
+        assert tails.len() == 1
+        assert [l.text.clone() for l in tails[0].poll()] == ["one"]
+        assert tails[0].poll().is_empty()
+        std.sys.write_text("/run/a/api.log", "one\ntwo\nthree\n")?
+        assert [l.text.clone() for l in tails[0].poll()] == ["two", "three"]
+        std.sys.write_text("/run/a/api.log", "x\n")?
+        assert [l.text.clone() for l in tails[0].poll()] == ["x"]
+    }
+}

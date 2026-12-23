@@ -1,0 +1,30 @@
+/// Where programs are searched for.
+namespace bkit
+
+pub extern service PathSys {
+    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv";
+}
+
+/// Keeps relative `PATH` entries out of every search for a program to start. The system resolves
+/// them from the folder that the program starts in, so a branch could bring its own `git`. The
+/// programs themselves still get the user's `PATH`, because `Env` is a snapshot from before this.
+priv fn search_absolute_paths() needs { std.sys.Env, PathSys } {
+    let path = std.sys.Env.var("PATH") ?? ""
+    let kept = absolute_only(path)
+    if kept == path { return }
+    provide { std.mem.Arena } {
+        // The system never hands out a value with a NUL in it.
+        if (try std.ffi.CStr.from_str(kept)) is .Ok(value) { let _ = PathSys.setenv(c"PATH", value, 1) }
+    }
+}
+
+priv fn absolute_only(path: str) -> str {
+    let kept = std.text.join([p.clone() for p in path.split(":") if p.starts_with("/")], ":")
+    // An empty search path would mean the current folder.
+    if kept.is_empty() { "/usr/bin:/bin" } else { kept }
+}
+
+test "only absolute PATH entries are searched" {
+    assert absolute_only("bin:/usr/bin::./x:/bin:") == "/usr/bin:/bin"
+    assert absolute_only("node_modules/.bin") == "/usr/bin:/bin"
+}

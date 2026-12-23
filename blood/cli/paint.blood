@@ -1,0 +1,73 @@
+/// Colors for plain command output.
+namespace bkit
+
+@derive(Copy, Eq)
+pub enum Ink { Text, Accent, Muted, Dim, Ok, Warn, Err, Api, AdminBe, Glow(u8) }
+
+/// One color channel, `n` sixteenths of the way from `a` to `b`.
+priv fn mix(a: u32, b: u32, shift: u32, n: u8) -> u32 {
+    let k = std.num.min(n.to_u32(), 16)
+    ((((a >> shift) & 255) * (16 - k) + ((b >> shift) & 255) * k) / 16) << shift
+}
+
+/// Text for a terminal, or the same text without escapes for a pipe or `NO_COLOR`.
+@derive(Copy)
+pub struct Paint { on: bool, dark: bool }
+
+/// The palette of andrei.bio, as `0xRRGGBB`: blue leads, mint is good, yellow waits, magenta is wrong.
+/// Its mint and yellow vanish on white and its magenta is faint on black, so those have a step of
+/// their own there. The site has no cyan or violet; `Api` and `AdminBe` only tell services apart. `Text` is the terminal's own color.
+pub fn Ink.rgb(i: Ink, dark: bool) -> u32 {
+    match i {
+        .Text => 0
+        .Accent => if dark { 0x6D86FF } else { 0x3848FF }
+        .Muted => if dark { 0xCCCCCC } else { 0x666666 }
+        .Dim => if dark { 0x999999 } else { 0x6F6F6F }
+        .Ok => if dark { 0x37FF8B } else { 0x01B04C }
+        .Warn => if dark { 0xFFE438 } else { 0xD38406 }
+        .Err => if dark { 0xFF56BA } else { 0xE00493 }
+        .Api => if dark { 0x7AC8F5 } else { 0x006C98 }
+        .AdminBe => if dark { 0xBF93F1 } else { 0x7C3EB3 }
+        // From an unlit tile at 0 to the accent at 16.
+        .Glow(n) => {
+            let off: u32 = if dark { 0x303338 } else { 0xE8E8E8 }
+            let lit = Ink.Accent.rgb(dark)
+            mix(off, lit, 16, n) | mix(off, lit, 8, n) | mix(off, lit, 0, n)
+        }
+    }
+}
+
+priv fn Paint.sgr(p: Paint, i: Ink) -> str {
+    let c = i.rgb(p.dark)
+    "38;2;${c >> 16};${(c >> 8) & 255};${c & 255}"
+}
+
+pub fn Paint.ink(p: Paint, i: Ink, s: str) -> str {
+    if !p.on || i == .Text { return s.clone() }
+    "\x1b[${p.sgr(i)}m$s\x1b[0m"
+}
+
+pub fn Paint.bold(p: Paint, i: Ink, s: str) -> str {
+    if !p.on { return s.clone() }
+    if i == .Text { "\x1b[1m$s\x1b[0m" } else { "\x1b[1;${p.sgr(i)}m$s\x1b[0m" }
+}
+
+/// `s` in white on a magenta bar, which reads the same on light and dark.
+pub fn Paint.alarm(p: Paint, s: str) -> str {
+    if p.on { "\x1b[1;38;2;255;255;255;48;2;224;4;147m $s \x1b[0m" } else { s.clone() }
+}
+
+/// An OSC 8 link, which terminals make clickable.
+pub fn Paint.link(p: Paint, url: str) -> str {
+    if !p.on { return url.clone() }
+    "\x1b]8;;$url\x1b\\$url\x1b]8;;\x1b\\"
+}
+
+/// A worktree's name after its emoji, if it has one.
+priv fn titled(emoji: str, name: str) -> str { if emoji.is_empty() { name.clone() } else { "${emoji} ${name}" } }
+
+test "no escapes reach a pipe" {
+    let p = Paint { on: false, dark: true }
+    assert p.bold(.Accent, "x") == "x" && p.link("http://a") == "http://a"
+    assert Paint { on: true, dark: true }.ink(.Dim, "x") == "\x1b[38;2;153;153;153mx\x1b[0m"
+}

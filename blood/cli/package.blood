@@ -1,0 +1,16 @@
+/// The `kit` command. Its package and namespace keep the name it had beside Go Kit.
+Package {
+    name: "bkit"
+    version: "1.0.0"
+    entry: "bkit.main"
+    ffi: Ffi { symbols: ["setenv"] }
+    deps: [
+        Dep { name: "kitcore" }
+        Dep { name: "ansi", source: .Blood }
+        Dep { name: "fuzzy", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
+    ]
+}

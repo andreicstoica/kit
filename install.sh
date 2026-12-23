@@ -1,63 +1,86 @@
 #!/usr/bin/env bash
-# kit installer — installs Go + kit, wires PATH into your login shell's rc
-# file, and runs `kit setup`. Safe to re-run (idempotent).
+# Installs kit and runs `kit setup`. Safe to run again.
 #
 #   curl -fsSL https://raw.githubusercontent.com/andreicstoica/kit/main/install.sh | bash
 #
-# Why a script: `go install` drops kit in $(go env GOPATH)/bin, which isn't on
-# PATH by default — so a bare `kit setup` would fail with "command not found".
-# This wires PATH for future shells AND runs setup now via the absolute path,
-# so it works in one shot regardless of your current PATH.
+# Apple silicon Macs with macOS 15 or newer get the finished program. Other Macs get the last
+# version written in Go, which is built here.
 set -euo pipefail
 
 info() { printf '\033[1;36m▸ %s\033[0m\n' "$1"; }
-err()  { printf '\033[1;31m✗ %s\033[0m\n' "$1" >&2; }
+fail() { printf '\033[1;31m✗ %s\033[0m\n' "$1" >&2; exit 1; }
 
-# 1. Homebrew — needed for Go and the tools `kit setup` installs. If it's
-#    installed but not on PATH (fresh Apple-Silicon installs don't auto-wire
-#    it), load it from the canonical locations.
-if ! command -v brew >/dev/null 2>&1; then
-  for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do
-    if [ -x "$b" ]; then eval "$("$b" shellenv)"; break; fi
-  done
-fi
-if ! command -v brew >/dev/null 2>&1; then
-  err "Homebrew not found. Install it first, then re-run this:"
-  echo '  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
-  exit 1
-fi
+# The body is a function, so that a download of this script that breaks off runs nothing.
+main() {
+  [ "$(uname -s)" = Darwin ] || fail "kit runs on macOS only"
+  local macos
+  macos=$(sw_vers -productVersion)
+  # A shell under Rosetta calls the machine Intel, so ask for the hardware.
+  if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ] && [ "${macos%%.*}" -ge 15 ]; then
+    install_program
+  else
+    info "this Mac cannot run the newest kit, so it gets the last version written in Go"
+    install_go
+  fi
+}
 
-# 2. Go.
-if ! command -v go >/dev/null 2>&1; then
-  info "installing Go via Homebrew…"
-  brew install go
-fi
+install_program() {
+  local dir=${KIT_INSTALL_DIR:-} found
+  if [ -z "$dir" ]; then
+    dir=$HOME/.local/bin
+    # Where kit already is, so that no older one stays ahead of it on PATH.
+    found=$(command -v kit || true)
+    case $found in /*) [ -w "$(dirname "$found")" ] && dir=$(dirname "$found") ;; esac
+  fi
+  # Global, because the trap outlives this function.
+  script=$(mktemp)
+  trap 'rm -f "$script"' EXIT
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 -o "$script" \
+    https://raw.githubusercontent.com/andreicstoica/kit/main/blood/install.sh || fail "could not download the installer"
+  KIT_INSTALL_DIR=$dir bash "$script" </dev/null
+  run_setup "$dir/kit"
+}
 
-# 3. kit.
-info "installing kit (go install …@latest)…"
-go install github.com/andreicstoica/kit@latest
-kitbin="${GOBIN:-$(go env GOPATH)/bin}"
-ln -sf kit "$kitbin/kit-herdr"
+install_go() {
+  # Fresh Homebrew installs are often not on PATH yet.
+  local brew
+  if ! command -v brew >/dev/null 2>&1; then
+    for brew in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+      if [ -x "$brew" ]; then eval "$("$brew" shellenv)"; break; fi
+    done
+  fi
+  command -v brew >/dev/null 2>&1 || fail "Homebrew is missing; install it from https://brew.sh and run this again"
+  if ! command -v go >/dev/null 2>&1; then
+    info "installing Go with Homebrew"
+    brew install go </dev/null
+  fi
+  info "building kit"
+  go install github.com/andreicstoica/kit@latest </dev/null
+  local dir
+  dir=$(go env GOBIN)
+  dir=${dir:-$(go env GOPATH)/bin}
+  ln -sf kit "$dir/kit-herdr"
 
-# 4. Wire $(go env GOPATH)/bin into the login shell's rc file (idempotent).
-#    Match kit's own fence so `kit setup` won't append a duplicate line.
-gobin="$kitbin"
-case "$(basename "${SHELL:-/bin/zsh}")" in
-  bash) profile="$HOME/.bash_profile" ;;
-  *)    profile="${ZDOTDIR:-$HOME}/.zshrc" ;;
-esac
-fence="# kit-setup: kit on PATH"
-if [ -f "$profile" ] && grep -qF "$fence" "$profile"; then
-  info "PATH already wired in $profile"
-else
-  info "adding $gobin to PATH in $profile"
-  printf '\n%s\nexport PATH="%s:$PATH"\n' "$fence" "$gobin" >> "$profile"
-fi
+  # The same mark as `kit setup` leaves, so that the line is added once.
+  local profile fence='# kit-setup: kit on PATH'
+  case "$(basename "${SHELL:-/bin/zsh}")" in
+    bash) profile=$HOME/.bash_profile ;;
+    *) profile=${ZDOTDIR:-$HOME}/.zshrc ;;
+  esac
+  if ! { [ -f "$profile" ] && grep -qF "$fence" "$profile"; }; then
+    info "adding $dir to PATH in $profile"
+    printf '\n%s\nexport PATH="%s:$PATH"\n' "$fence" "$dir" >> "$profile"
+  fi
+  export PATH="$dir:$PATH"
+  run_setup "$dir/kit"
+}
 
-# 5. Run setup with PATH set for this process (so the in-process checks pass)
-#    and via the absolute path (so it runs even though PATH isn't reloaded).
-export PATH="$gobin:$PATH"
-info "running kit setup…"
-"$gobin/kit" setup
+run_setup() {
+  info "running kit setup"
+  # Setup asks questions, but standard input is this script when it comes from curl.
+  if { : </dev/tty; } 2>/dev/null; then "$1" setup </dev/tty; else "$1" setup </dev/null; fi ||
+    info "setup is not finished; run \`kit setup\` again"
+  info "open a new terminal, then run \`kit doctor\`"
+}
 
-info "done — open a new terminal (or run: source $profile) so 'kit' is on PATH."
+main

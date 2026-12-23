@@ -1,0 +1,92 @@
+/// Closing the gaps that washed worktrees leave between port slots.
+namespace kitcore
+
+/// One worktree's slot now and after renumbering.
+pub struct SlotMove { name: str, from: u64, to: u64 }
+
+/// Whether renumbering concerns `w`. Without a slot, slot 0's ports are not its own but master's,
+/// and an unfinished cleanup still needs the slot it has.
+priv fn moves_slot(w: Worktree) -> bool { w.name != "master" && w.slot > 0 && !w.cleanup_pending }
+
+/// A running service keeps the ports of its old slot, and Kit would lose track of it.
+priv fn refuse_running(c: Config)
+    needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net }
+    fails { Problem }
+{
+    for w in c.worktrees {
+        if !moves_slot(w) { continue }
+        let up = live_services(w.name, Ports.for_slot(w.slot), []).len()
+        if up > 0 { fail Problem { message: "${w.name} has ${up} running service(s); run `kit pause --all --yes` first" } }
+    }
+}
+
+/// Where each worktree goes: from slot 1 up, in the order they have now. Master keeps slot 0.
+/// A slot whose ports another program holds is passed over, unless the worktree is already on it.
+priv fn compact(c: Config, free: |u64| -> bool) -> Vec<SlotMove> fails { Problem } {
+    let moves = [SlotMove { name: w.name.clone(), from: w.slot, to: 0 } for w in c.worktrees if moves_slot(w)]
+    let kept = [w.slot for w in c.worktrees if !moves_slot(w)]
+    moves.sort_by { a, b => if a.from == b.from { a.name.cmp(b.name) } else { a.from.cmp(b.from) } }
+    let next: u64 = 1
+    for m in mut moves {
+        while next != m.from && (kept.contains(next) || !free(next)) {
+            next = next + 1
+            if next > LAST_SLOT { fail Problem { message: "there is no free slot for ${m.name}; stop what holds the ports" } }
+        }
+        m.to = next
+        next = next + 1
+    }
+    moves
+}
+
+pub fn plan_renumber() -> Vec<SlotMove>
+    needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net }
+    fails { Problem }
+{
+    plan_for(load_config()?)?
+}
+
+priv fn plan_for(c: Config) -> Vec<SlotMove>
+    needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net }
+    fails { Problem }
+{
+    refuse_running(c)?
+    compact(c, { slot => Ports.for_slot(slot).free() })?
+}
+
+pub fn moved(moves: Vec<SlotMove>) -> u64 { [m.to for m in moves if m.from != m.to].len() }
+
+/// Writes the new slots. Refuses when the worktrees or their services have changed since the plan.
+pub fn renumber(moves: Vec<SlotMove>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let held = lock_config()?
+    defer unlock(move held)
+    let now = plan_for(load_config()?)?
+    let same = now.len() == moves.len() && moves.all({ m => now.any({ n => n.name == m.name && n.from == m.from && n.to == m.to }) })
+    if !same { fail Problem { message: "the worktrees or their ports changed while you were looking; run `kit slots renumber` again" } }
+    let changes = [Change { key: "${worktree_key(m.name)}.slot", value: .Some("${m.to}") } for m in moves if m.from != m.to]
+    rewrite_config(read_file(config_path())?, [], changes)?
+}
+
+test "slots close their gaps in order, around ports in use" {
+    let c = Config.parse("[worktrees.c]\nslot = 9\n[worktrees.a]\nslot = 3\n[worktrees.master]\nslot = 0\n[worktrees.b]\nslot = 5\n")?
+    let all = compact(c, { _ => true })?
+    assert [m.name.clone() for m in all] == ["a", "b", "c"] && [m.to for m in all] == [1, 2, 3]
+    assert moved(all) == 3
+    // Slot 1 is taken by another program; b already sits on slot 5.
+    let around = compact(c, { slot => slot != 1 && slot != 3 && slot != 4 })?
+    assert [m.to for m in around] == [2, 5, 6]
+}
+
+test "records without a slot get none, and one in cleanup keeps its own" {
+    let c = Config.parse("[worktrees.new]\nbranch = \"new\"\n[worktrees.half]\nslot = 2\ncleanup_pending = true\n[worktrees.a]\nslot = 3\n[worktrees.b]\nslot = 5\n")?
+    let all = compact(c, { slot => slot != 0 })?
+    assert [m.name.clone() for m in all] == ["a", "b"] && [m.to for m in all] == [1, 3]
+}
+
+test "without a free slot nothing is planned" {
+    let c = Config.parse("[worktrees.a]\nslot = 100\n")?
+    assert (try compact(c, { _ => false })) is .Err(_)
+    assert compact(c, { slot => slot == LAST_SLOT })?[0].to == LAST_SLOT
+}

@@ -1,0 +1,82 @@
+/// `adopt`, `park`, `resume` and `submit`.
+namespace bkit
+
+/// The worktree named, else the one around the current directory, else the one picked on screen.
+/// Nothing means the picker was left with escape.
+priv fn named(name: Option<str>, item: str, d: Desk) -> Option<str>
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    if name is .Some(_) { return .Some(wash_target(name, d.config, d.layout)?) }
+    if d.layout.containing(std.sys.cwd()?) is .Some(here) { return .Some(here.clone()) }
+    if !interactive() { fail kitcore.Problem { message: "which worktree? Pass a name, or run this inside one" } }
+    choose_place(item, d)?
+}
+
+priv fn adopt(c: kitcore.Config, l: kitcore.Layout, name: Option<str>, o: kitcore.AdoptOptions, yes: bool, d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    // Master is offered by the picker, never taken from the current directory.
+    let here = l.containing(std.sys.cwd()?) ?? "master"
+    let who = if name is .Some(_) { wash_target(name, c, l)? } else if here != "master" { here.clone() } else {
+        let found = l.adopt_candidates(c)
+        if found.is_empty() { return say(p.ink(.Ok, "all worktrees are already adopted."))? }
+        if !interactive() { fail kitcore.Problem { message: "which worktree? Use `kit adopt <name>`" } }
+        let rows = [Choice { name: l.kit_name(k), row: [inked(fit(l.kit_name(k), 24), .Text), inked(" ${k.branch}", .Dim)] } for k in found]
+        let .Some(i) = pick_one("kit adopt · pick a worktree", move rows, d)? else { return }
+        l.kit_name(found[i])
+    }
+    // A record without a slot is what `play` adopts too, so it goes on.
+    // One whose removal stopped halfway goes on too, which keeps it.
+    if c.find(who) is .Some(w) && !w.cleanup_pending && (w.slot > 0 || who == "master") {
+        return say(p.ink(.Warn, "${who} is already adopted (slot ${w.slot})."))?
+    }
+    let k = l.checkout_of(who)?
+    say("${p.bold(.Accent, "kit adopt")}\n  name:   ${who}\n  branch: ${k.branch}\n  path:   ${k.path}\n")?
+    if !yes {
+        if !interactive() { fail kitcore.Problem { message: "add --yes to adopt ${who} without a terminal" } }
+        if !confirm("Adopt ${who} as a worktree that Kit manages?", [[inked("branch ${k.branch}", .Dim)], [inked(k.path, .Dim)]], "adopt", d)? { return }
+    }
+    let lines: Vec<str> = []
+    let done = kitcore.adopt(l, k, o, { line => lines.push(line.clone()) })?
+    for line in lines { say(p.ink(.Dim, "  ${line}"))? }
+    let ports = kitcore.Ports.for_slot(done.slot)
+    say("\n${p.ink(.Ok, "✓ adopted ${who}, slot ${done.slot}")}")?
+    say("  app:      http://localhost:${ports.app}\n  admin:    http://localhost:${ports.admin}\n  api:      http://localhost:${ports.api}/api\n  admin_be: http://localhost:${ports.admin_be}/api")?
+    if done.shared_frontend { say(p.ink(.Dim, "  symlinked frontend node_modules from master"))? }
+    if !done.tabs.is_empty() { say(p.ink(.Dim, "  wrote ${done.tabs}"))? }
+    if done.tracked { say(p.ink(.Dim, "  tracked in graphite"))? }
+    say("\n${p.ink(.Dim, "next: `kit play ${who}`")}")?
+}
+
+priv fn park(l: kitcore.Layout, name: str)
+    needs { Machine, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    kitcore.park(l, name)?
+    say("parked ${name}; files, branch, DB, and terminal panes kept")?
+}
+
+priv fn resume(l: kitcore.Layout, name: str)
+    needs { Machine, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    kitcore.resume_parked(l, name)?
+    say("resumed ${name}; use kit play ${name} to start services")?
+}
+
+priv fn submit(c: kitcore.Config, l: kitcore.Layout, name: str, stack: bool, draft: bool, no_edit: bool)
+    needs { Machine }
+    fails { kitcore.Problem }
+{
+    if name == "master" { fail kitcore.Problem { message: "nothing to submit: master is the trunk" } }
+    let path = l.path_of(c, name)?
+    // `gt` would set Graphite up in a repository that does not use it.
+    if !l.uses_graphite() { fail kitcore.Problem { message: "Graphite is not set up here; run `gt init` in ${l.master} first" } }
+    let argv: Vec<str> = ["gt", "submit"]
+    if stack { argv.push("--stack") }
+    if draft { argv.push("--draft") }
+    if no_edit { argv.push("--no-edit") }
+    kitcore.hand_over(path, argv)?
+}

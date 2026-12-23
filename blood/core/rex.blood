@@ -1,0 +1,455 @@
+/// Rex sessions. A session is Kit's only when the config records its ID; labels prove nothing.
+namespace kitcore
+
+priv const REX_MS: u64 = 5000
+
+/// Read-only. Listening to all sessions is required to read them, and joins none.
+priv const SNAPSHOT_LUA: str = """
+    local a = rex.args
+    local result = {sessions={}}
+    local list, err = rex.call("session.attach_all", {event_scope="session"})
+    if err then error(err, 0) end
+    for _, s in ipairs(list.sessions or {}) do
+      if not a.session_id or a.session_id == s.session_id then
+        local v, e = rex.session.view{session_id=s.session_id}
+        local b, be
+        if a.blocks and v then b, be = rex.session.list_blocks{session_id=s.session_id} end
+        -- Only a session that is gone may be left out: Kit makes a new one for what is missing here.
+        local bad = e or be
+        if bad and not tostring(bad):find("session_not_found", 1, true) then error(bad, 0) end
+        if not bad then
+          local session = {session_id=s.session_id, label=s.label, windows={}}
+          for _, w in ipairs(v.windows or {}) do
+            local blocks = {}
+            for _, block in ipairs(b and b.blocks or {}) do
+              if block.window_id == w.window_id then table.insert(blocks, {block_id=block.block_id}) end
+            end
+            table.insert(session.windows, {window_id=w.window_id, label=w.label, active=w.window_id == v.active_window_id, blocks=blocks})
+          end
+          table.insert(result.sessions, session)
+        end
+      end
+    end
+    return result
+    """
+
+/// One window per tab, published atomically, so that a failure leaves no half-built session.
+priv const CREATE_LUA: str = """
+    local a = rex.args
+    local windows = {}
+    for _, tab in ipairs(a.tabs or {}) do
+      local options = {cwd=a.cwd}
+      if tab.command and tab.command ~= "" then
+        options.command = {"sh", "-lc", tab.command}
+        options.shell = "none"
+      end
+      local window = {layout = rex.layout.block{flavor="com.superlogical.terminal.shell", options=options}}
+      if tab.label and tab.label ~= "" then window.window_label = tab.label end
+      table.insert(windows, window)
+    end
+    local session, err = rex.call("session.create", {label=a.name, initial_windows=windows})
+    if err then error(err, 0) end
+    return session
+    """
+
+/// The simple layout: a shell beside an agent. A failure after creation destroys the session, so
+/// none is left holding the label.
+priv const SIMPLE_LUA: str = """
+    local a=rex.args
+    local shell=rex.layout.block{flavor="com.superlogical.terminal.shell",options={cwd=a.cwd}}
+    local agent=rex.layout.block{flavor="com.superlogical.terminal.shell",options={cwd=a.cwd,command={"sh","-lc",a.command}}}
+    local session,err=rex.call("session.create",{label=a.name,initial_windows={{layout=rex.layout.horizontal(1/3,shell,agent)}}})
+    if err then error(err,0) end
+    local ok,focus_err=pcall(function()
+      local _,attach_err=rex.session.attach{session_id=session.session_id}
+      if attach_err then return attach_err end
+      local _,e=rex.session.focus_block{session_id=session.session_id,block_id=session.initial_windows[1].block_ids[2]}
+      return e
+    end)
+    if not ok or focus_err then
+      rex.call("session.destroy",{session_id=session.session_id})
+      error(ok and focus_err or tostring(focus_err),0)
+    end
+    return session
+    """
+
+/// Adds the missing tabs. Stops at the first failure; earlier tabs stay.
+priv const ENSURE_LUA: str = """
+    local a = rex.args
+    local _, attach_err = rex.session.attach{session_id=a.session_id}
+    if attach_err then error(attach_err, 0) end
+    for _, tab in ipairs(a.tabs or {}) do
+      local options = {cwd=a.cwd}
+      if tab.command and tab.command ~= "" then
+        options.command = {"sh", "-lc", tab.command}
+        options.shell = "none"
+      end
+      local request = {session_id=a.session_id, focus=false, layout=rex.layout.block{flavor="com.superlogical.terminal.shell", options=options}}
+      if tab.label and tab.label ~= "" then request.window_label = tab.label end
+      local _, err = rex.session.new_window(request)
+      local name = tab.label
+      if not name or name == "" then name = "default" end
+      if err then error("create " .. name .. " tab: " .. err, 0) end
+    end
+    return true
+    """
+
+/// `blocks` is only read when asked for.
+priv struct RexWindow { id: str, label: str, active: bool, blocks: Vec<str> = [] }
+
+priv struct RexSession { id: str, label: str, windows: Vec<RexWindow> }
+
+priv fn rex_apps(home: str) -> Vec<str> {
+    let apps: Vec<str> = []
+    if !home.is_empty() { apps.push("${home}/Applications/Rex.app"); apps.push("${home}/Applications/Rex Beta.app") }
+    apps.push("/Applications/Rex.app")
+    apps.push("/Applications/Rex Beta.app")
+    apps
+}
+
+/// Where app bundles keep the CLI. It has moved between Rex releases. `versions` are the installed
+/// server versions, newest first.
+priv fn rex_candidates(home: str, versions: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in rex_apps(home) {
+        out.push("${a}/Contents/Helpers/rex")
+        out.push("${a}/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")
+    }
+    if home.is_empty() { return out }
+    let server = "${home}/Library/Application Support/com.superlogical.rex/RexServer/Versions"
+    out.push("${server}/Current/Rex Server.app/Contents/MacOS/rex")
+    for v in versions { out.push("${server}/${v}/Rex Server.app/Contents/MacOS/rex") }
+    out
+}
+
+priv fn rex_cli() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.which("rex", .AllowScripts) is .Some(p) { return p.clone() }
+    let home = std.sys.home_dir() ?? ""
+    let dir = "${home}/Library/Application Support/com.superlogical.rex/RexServer/Versions"
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
+    let versions = [e.name.clone() for e in entries if e.name != "Current" && !e.name.starts_with(".")]
+    versions.sort_by { a, b => b.cmp(a) }
+    for p in rex_candidates(home, versions) { if std.sys.which(p, .AllowScripts).is_some() { return p.clone() } }
+    ""
+}
+
+pub fn rex_available() -> bool needs { std.sys.Env, std.sys.Fs } { !rex_cli().is_empty() }
+
+priv const NO_REX: str = "Rex is unavailable: `rex` was not found on PATH and no supported Rex app bundle was found"
+
+/// The installed Rex app whose program is missing, or nothing. Its sessions may be open.
+priv fn rex_without_program() -> str needs { std.sys.Env, std.sys.Fs } {
+    if rex_available() { return "" }
+    for a in rex_apps(std.sys.home_dir() ?? "") { if exists(a) { return a.clone() } }
+    ""
+}
+
+/// One bounded request. Without `autostart`, a read never starts a server as a side effect;
+/// cleanup allows it, so that a closed app does not block it.
+priv fn run_rex(args: Vec<str>, autostart: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let cli = rex_cli()
+    if cli.is_empty() { fail Problem { message: NO_REX.clone() } }
+    let argv: Vec<str> = [cli]
+    let flagged = autostart
+    for a in args {
+        if a == "--" && !flagged { argv.push("--autostart=false"); flagged = true }
+        argv.push(a.clone())
+    }
+    if !flagged { argv.push("--autostart=false") }
+    let out = bounded(argv, [], REX_MS, "Rex CLI")?
+    if !succeeded(out) { fail Problem { message: "Rex CLI failed: ${said(out)}" } }
+    out.stdout.clone()
+}
+
+priv fn parse_rex(text: str) -> Vec<RexSession> fails { Problem } {
+    let doc = parse_json(text, "Rex state")?
+    // An answer without the list proves nothing about which sessions exist.
+    if !has_key(doc, "sessions") && !(doc is .Object { keys, values: _ } && keys.len() == 0) { fail Problem { message: "parse Rex state: no sessions in the answer" } }
+    let out: Vec<RexSession> = []
+    for s in list_at(doc, "sessions")? {
+        let windows: Vec<RexWindow> = []
+        for w in list_at(s, "windows")? {
+            let active = if member(w, "active") is .Bool { value } { value } else { false }
+            let blocks = [text_at(b, "block_id") for b in list_at(w, "blocks")?]
+            windows.push(RexWindow { id: text_at(w, "window_id"), label: text_at(w, "label"), active, blocks })
+        }
+        out.push(RexSession { id: text_at(s, "session_id"), label: text_at(s, "label"), windows })
+    }
+    out
+}
+
+priv fn by_id(all: Vec<RexSession>, id: str) -> Option<u64> {
+    for i in 0..all.len() { if !id.is_empty() && all[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Identity and labels of every session, or of `only`. Nothing is created, closed or focused.
+priv fn read_rex(only: str, autostart: bool) -> Vec<RexSession> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    read_rex_with(only, false, autostart)?
+}
+
+priv fn read_rex_with(only: str, blocks: bool, autostart: bool) -> Vec<RexSession> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let args = "{\"blocks\":${blocks}${if only.is_empty() { "" } else { ",\"session_id\":${toml_text(only)}" }}}"
+    parse_rex(run_rex(["do", "-e", SNAPSHOT_LUA, "--args", args.clone()], autostart)?)?
+}
+
+/// The window title Kit asks for. The shell tab stays unlabeled, so that Rex can title it.
+priv fn tab_label(tab: str) -> str { if tab == "shell" { "" } else { tab.clone() } }
+
+priv fn tabs_json(name: str, tabs: Vec<str>, me: str) -> str needs { std.sys.Env } {
+    let items = ["{\"label\":${toml_text(tab_label(t))},\"command\":${toml_text(tab_command(name, t, me))}}" for t in tabs]
+    "[${std.text.join(items, ",")}]"
+}
+
+/// Creates or reuses the session of `name` and adds only the missing Kit tabs; tabs that the user
+/// made are never removed. Returns the session's ID, which the config then records.
+pub fn open_rex(name: str, path: str, layout: str) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let held = lock_workspace("rex:${name}")?
+    defer unlock(move held)
+    open_rex_locked(name, path, layout)?
+}
+
+priv fn rex_keys(name: str) -> (str, str) {
+    if name == "master" { return ("settings.rex_master_session_id", "settings.rex_master_shell_window_id") }
+    ("${worktree_key(name)}.rex_session_id", "${worktree_key(name)}.rex_shell_window_id")
+}
+
+priv fn open_rex_locked(name: str, path: str, layout: str) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    if !rex_available() { fail Problem { message: NO_REX.clone() } }
+    let resolved = resolve_layout(layout)?
+    let wanted = unique(resolved.tabs)
+    let simple = resolved.name == "simple"
+    let c = load_terminal_config()?
+    let master = name == "master"
+    let owner = if master { "" } else { name.clone() }
+    let saved = c.rex_id(name)
+    if !saved.is_empty() {
+        let other = c.other_owner(name, "rex_session_id", saved)
+        if !other.is_empty() { fail Problem { message: "${name} and ${other} both record Rex session ${saved}; remove the wrong rex_session_id from the config first" } }
+    }
+    let shell = if master { c.setting("rex_master_shell_window_id") } else { c.field(name, "rex_shell_window_id") }
+    let me = own_program()
+    let keys = rex_keys(name)
+    let all = read_rex("", false)?
+    let found = by_id(all, saved)
+    let id = saved.clone()
+    let labels: Vec<str> = []
+    let ids: Vec<str> = []
+    let changed = false
+    if found is .Some(i) {
+        for w in all[i].windows { labels.push(w.label.clone()); ids.push(w.id.clone()) }
+    } else {
+        for s in all {
+            if s.label == name { fail Problem { message: "Rex session label \"${name}\" is already in use by unrelated session ${s.id}; rename that session or explicitly map its ID" } }
+        }
+        if !master && !c.has_record(name) { fail Problem { message: "cannot create a Rex session for \"${name}\": no Kit worktree mapping exists" } }
+        // Every session has a shell tab, even when a custom layout leaves it out.
+        let made: Vec<str> = ["shell"]
+        for t in wanted { if t != "shell" { made.push(t.clone()) } }
+        let argv: Vec<str> = ["do", "-e"]
+        if simple {
+            made = ["shell"]
+            argv.push(SIMPLE_LUA.clone())
+            argv.push("--args")
+            argv.push("{\"name\":${toml_text(name)},\"cwd\":${toml_text(path)},\"command\":${toml_text(tab_command(name, "claude", me))}}")
+        } else {
+            argv.push(CREATE_LUA.clone())
+            argv.push("--args")
+            argv.push("{\"name\":${toml_text(name)},\"cwd\":${toml_text(path)},\"tabs\":${tabs_json(name, made, me)}}")
+        }
+        // Creation is server-wide, but Rex still wants a script context when sessions exist.
+        if !all.is_empty() { argv.push("-s"); argv.push(all[0].id.clone()) }
+        let out = try run_rex(argv, false)
+        let .Ok(said) = out else { fail Problem { message: "create Rex session \"${name}\": ${if out is .Err(e) { e.message.clone() } else { "" }}" } }
+        let created = parse_json(said, "Rex create response")?
+        id = text_at(created, "session_id")
+        if id.is_empty() { fail Problem { message: "parse Rex create response: missing session_id" } }
+        let changes: Vec<Change> = [set_text(keys.0, id)]
+        if !master { changes.push(set_text("${worktree_key(name)}.rex_layout", layout)) }
+        let kept = try edit_config(owner, changes)
+        if !(kept is .Ok(true)) {
+            // An unrecorded session would hold the label forever.
+            if (try run_rex(["kill", id.clone()], false)) is .Err(_) {}
+            fail Problem { message: "save new Rex session mapping: ${if kept is .Err(e) { e.message.clone() } else { "${name} is no longer in the config" }}" }
+        }
+        // Window IDs of a replaced session mean nothing.
+        shell = ""
+        let initial = list_at(created, "initial_windows")?
+        if !initial.is_empty() { shell = text_at(initial[0], "window_id") }
+        for t in made { labels.push(t.clone()); ids.push("") }
+        changed = true
+    }
+    // The simple layout's one tab is unlabeled, so its label says nothing.
+    let have_shell = simple || (!shell.is_empty() && ids.contains(shell))
+    let missing = [t.clone() for t in wanted if !labels.contains(t) && !(t == "shell" && have_shell)]
+    if !missing.is_empty() {
+        changed = true
+        let args = "{\"session_id\":${toml_text(id)},\"cwd\":${toml_text(path)},\"tabs\":${tabs_json(name, missing, me)}}"
+        let _ = run_rex(["do", "-s", id.clone(), "-e", ENSURE_LUA, "--args", args.clone()], false)?
+    }
+    let windows: Vec<RexWindow> = []
+    let now = if changed { read_rex(id, false)? } else { all }
+    let .Some(at) = by_id(now, id) else { fail Problem { message: "Rex created session \"${name}\" but it was not present in the state snapshot" } }
+    for w in now[at].windows { windows.push(RexWindow { id: w.id.clone(), label: w.label.clone(), active: w.active }) }
+    if shell.is_empty() {
+        for w in windows {
+            // Older sessions still carry the "shell" label.
+            if w.label == "shell" || w.label.is_empty() || simple { shell = w.id.clone(); break }
+        }
+    }
+    if master || c.has_record(name) {
+        let changes: Vec<Change> = [set_text(keys.0, id), set_text(keys.1, shell)]
+        // Without a layout asked for, the session keeps the one it has.
+        if !master && !layout.is_empty() { changes.push(set_text("${worktree_key(name)}.rex_layout", layout)) }
+        if !edit_config(owner, changes)? { fail Problem { message: "save Rex mapping: ${name} is no longer in the config" } }
+    }
+    id
+}
+
+/// Sessions that `migrate rex` made for the checkout at `path`, from its own record of them. Rex
+/// may have closed them long ago.
+priv fn imported_sessions(path: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    if path.is_empty() { return [] }
+    let m = load_import_map()?
+    let here = real_path(path)
+    let out: Vec<str> = []
+    for x in m.checkouts {
+        let id = entry(m.workspaces, x.0)
+        if !x.1.is_empty() && real_path(x.1) == here && !id.is_empty() && !out.contains(id) { out.push(id) }
+    }
+    out
+}
+
+/// Those that Rex still has and no other worktree records. Fails when that cannot be told. It never
+/// starts Rex, and does not ask it when there is nothing to ask about.
+priv fn live_imports(name: str, path: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let recorded = try imported_sessions(path)
+    let .Ok(ids) = recorded else { fail Problem { message: "cannot tell whether an imported Rex session is open: ${if recorded is .Err(e) { e.message.clone() } else { "" }}; repair or remove ${import_map_path()}" } }
+    if ids.is_empty() { return [] }
+    let app = rex_without_program()
+    // Without Rex, its sessions are gone too.
+    if app.is_empty() && !rex_available() { return [] }
+    let listed = try { parse_rex(run_rex(["ls", "--json"], false)?)? }
+    let .Ok(live) = listed else { fail Problem { message: "cannot tell whether the imported Rex session ${std.text.join(ids, ", ")} is open, because Rex did not answer; open the Rex app and close the session there" } }
+    let c = load_terminal_config()?
+    // A record of another worktree outweighs the import's.
+    [id.clone() for id in ids if by_id(live, id).is_some() && c.other_owner(name, "rex_session_id", id).is_empty()]
+}
+
+/// Why nobody can say whether an imported session of the checkout is still open, or nothing.
+pub fn import_doubt(name: str, path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let live = try live_imports(name, path)
+    if live is .Err(e) { e.message.clone() } else { "" }
+}
+
+/// Kills a session and makes sure that it is gone.
+priv fn kill_rex(id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let _ = run_rex(["kill", id.clone()], true)?
+    if by_id(parse_rex(run_rex(["ls", "--json"], true)?)?, id).is_some() { fail Problem { message: "Rex session ${id} is still there" } }
+}
+
+/// Closes every imported session that is known to be open, and says at the end which ones stayed.
+priv fn close_imported(name: str, path: str, keep: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
+    if (try live_imports(name, path)) is .Ok(ids) && ids.is_empty() { return }
+    let held = lock_workspace("rex:import")?
+    let failed: Vec<str> = []
+    // One that is in doubt keeps nothing from closing; `import_doubt` tells the user about it.
+    if (try live_imports(name, path)) is .Ok(ids) {
+        for id in ids {
+            let killed = try { if id == keep { close_other_panes()? } else { kill_rex(id)? } }
+            if killed is .Err(e) { failed.push(e.message.clone()) }
+        }
+    }
+    unlock(move held)
+    if !failed.is_empty() { fail Problem { message: std.text.join(failed, "\n") } }
+}
+
+/// Closes the session that the config records for `name`, and forgets it once it is gone. Without
+/// a record there is nothing to close: a label is no proof. The session `keep` is this process's
+/// own, so it and its record stay, and only its other panes close.
+pub fn close_rex(name: str, path: str, keep: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
+    let held = lock_workspace("rex:${name}")?
+    defer unlock(move held)
+    let app = rex_without_program()
+    if !app.is_empty() {
+        if load_terminal_config()?.rex_id(name).is_empty() { return }
+        fail Problem { message: "${app} is installed, but its `rex` program was not found; put `rex` on PATH, or remove the app if you no longer use it" }
+    }
+    // Sessions do not outlive Rex. Keeping the record would block `wash` for every worktree that
+    // once used it.
+    if !rex_available() { return forget_rex(name)? }
+    let own = try close_recorded(name, keep)
+    let imported = try close_imported(name, path, keep)
+    if own is .Err(e) { fail Problem { message: "${e.message}${if imported is .Err(i) { "\n${i.message}" } else { "" }}" } }
+    if imported is .Err(e) { fail Problem { message: e.message.clone() } }
+}
+
+priv fn close_recorded(name: str, keep: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
+    let c = load_terminal_config()?
+    let id = c.rex_id(name)
+    if id.is_empty() { return }
+    let other = c.other_owner(name, "rex_session_id", id)
+    if !other.is_empty() { fail Problem { message: "${name} and ${other} both record Rex session ${id}; remove the wrong rex_session_id from the config first" } }
+    if id == keep { return close_other_panes()? }
+    if by_id(read_rex(id, true)?, id).is_some() {
+        let killed = try kill_rex(id)
+        if killed is .Err(e) { fail Problem { message: "close Rex session \"${name}\": ${e.message}" } }
+    }
+    forget_rex(name)?
+}
+
+priv fn forget_rex(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Problem } {
+    let keys = rex_keys(name)
+    let changes: Vec<Change> = [set_text(keys.0, ""), set_text(keys.1, "")]
+    if name != "master" { changes.push(set_text("${worktree_key(name)}.rex_layout", "")) }
+    let _ = edit_config(if name == "master" { "" } else { name }, changes)?
+}
+
+/// Makes the Rex app show the session. A server focus does not switch what the app shows, so this
+/// asks the app itself.
+pub fn focus_rex(id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let all = read_rex(id, false)?
+    let .Some(i) = by_id(all, id) else { fail Problem { message: "Rex session \"${id}\" not found" } }
+    if all[i].windows.is_empty() { fail Problem { message: "Rex session \"${id}\" has no windows" } }
+    let window = all[i].windows[0].id.clone()
+    for w in all[i].windows { if w.active { window = w.id.clone(); break } }
+    show_in_rex(id, window)?
+}
+
+/// Selects one window of a session in the Rex app.
+priv fn show_in_rex(id: str, window: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let list = parse_json(run_rex(["client", "list", "--json"], false)?, "Rex clients")?
+    let app = ""
+    for client in list_at(list, "clients")? {
+        if text_at(member(client, "info"), "kind") != "app" { continue }
+        if !app.is_empty() { fail Problem { message: "multiple Rex app clients are connected; choose the workspace in the app" } }
+        app = text_at(client, "client_id")
+    }
+    if app.is_empty() { fail Problem { message: "Rex workspace is ready; open the Rex app to view it" } }
+    let went = try run_rex(["-C", app.clone(), "do", "session.select", "session_id=${id}", "window_id=${window}"], false)
+    if went is .Err(e) { fail Problem { message: "select Rex workspace in app (enable Remote Control in Rex settings): ${e.message}" } }
+}
+
+test "every known bundle layout is probed, the newest version last" {
+    let paths = rex_candidates("/h", ["1853"])
+    assert paths.contains("/h/Applications/Rex.app/Contents/Helpers/rex")
+    assert paths.contains("/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")
+    assert paths.contains("/h/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex")
+    assert paths.contains("/h/Library/Application Support/com.superlogical.rex/RexServer/Versions/1853/Rex Server.app/Contents/MacOS/rex")
+    assert rex_candidates("", []).len() == 4
+}
+
+test "a snapshot parses, with Lua's empty tables, and a shapeless answer is an error" {
+    let all = parse_rex("{\"sessions\":[{\"session_id\":\"s:1\",\"label\":\"a\",\"windows\":[{\"window_id\":\"w:1\",\"label\":\"shell\",\"active\":true}]},{\"session_id\":\"s:2\",\"windows\":{}}]}")?
+    assert all.len() == 2 && all[0].windows[0].active && all[1].windows.is_empty()
+    assert parse_rex("{\"sessions\":{}}")?.is_empty()
+    assert (try parse_rex("not json")) is .Err(_)
+    assert (try parse_rex("{\"ok\":true}")) is .Err(_)
+    assert (try parse_rex("{\"sessions\":{\"a\":1}}")) is .Err(_)
+}

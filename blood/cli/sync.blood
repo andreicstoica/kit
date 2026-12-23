@@ -1,0 +1,185 @@
+/// `kit sync`: the daily refresh of master, its database and the list of worktrees.
+namespace bkit
+
+priv enum Migrated { NotAsked, NotSynced, OtherBranch(str), AtHead, Upgraded, Failed(str) }
+
+priv fn sync(c: kitcore.Config, l: kitcore.Layout, no_tear: bool, no_migrate: bool, d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.Signals, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    if !kitcore.has_program("gt") { fail kitcore.Problem { message: "gt is not installed; run `brew install withgraphite/tap/graphite`" } }
+    if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
+    let problems: Vec<str> = []
+    let old = if l.master_branch() == l.main_branch { l.master_head() } else { "" }
+
+    let synced = try { refresh(l, p)?; true } catch {
+        kitcore.Problem { message } => { problems.push(message); false }
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+    }
+    // Looking for what has landed takes as long as asking about migrations, so do both at once.
+    let here = std.sys.cwd()?
+    let looked = std.sync.Channel.new<std.Result<kitcore.Finds, kitcore.Problem>>(0)
+    let migrating = scope {
+        let other = fork { if !no_tear { let _ = looked.try_send(try kitcore.find_finished(c, l, here)) } }
+        // Migrations of a master that is not what origin has must not reach the database.
+        let mine = try { if no_migrate { Migrated.NotAsked } else if !synced { Migrated.NotSynced } else { migrate(c, l, old, p)? } }
+        let _ = std.tasks.Task.join(move other)
+        mine
+    }
+    let scans = std.sync.Channel.into_vec(move looked)
+    let end = migrating?
+    if end is .Failed(why) { problems.push("master DB migration failed: ${why}") }
+    for finds in scans {
+        try { tidy(l, finds, d, p)? } catch {
+            kitcore.Problem { message } => problems.push(message)
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        }
+    }
+    say("")?
+    say(migrated_text(end, l, p))?
+    if !problems.is_empty() { fail kitcore.Problem { message: std.text.join(problems, "\n") } }
+}
+
+/// Runs `gt sync`. When it cannot run or fails, master still catches up with origin by itself.
+priv fn refresh(l: kitcore.Layout, p: Paint)
+    needs { Machine, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    if !l.uses_graphite() {
+        say(p.ink(.Warn, "! ${l.master} is not set up for Graphite, so only ${l.main_branch} is updated"))?
+        return catch_up(l, p)?
+    }
+    say(p.bold(.Accent, "kit sync · gt sync in ${l.main_branch}"))?
+    let found = l.own_commits()
+    // gt fetches by itself, so there is only something to wait for when master seems to have commits
+    // that origin lacks, which may have been pushed since the last fetch, or when nobody can say.
+    if !(found is .Some(n) && n == 0) {
+        if !kitcore.fetch_main(l)? {
+            fail kitcore.Problem { message: "gt sync was not run: origin/${l.main_branch} could not be fetched; check the connection and run `kit sync` again" }
+        }
+        found = l.own_commits()
+    }
+    let .Some(own) = found else {
+        fail kitcore.Problem { message: "gt sync was not run: git could not compare ${l.main_branch} with origin/${l.main_branch}; run `git status` in ${l.master}" }
+    }
+    if own > 0 {
+        fail kitcore.Problem { message: "gt sync was not run: ${l.main_branch} has ${kitcore.count(own, "commit")} that origin does not have, and gt could replace them; move them to a branch first" }
+    }
+    let before = l.tips()
+    let changes = l.changed_files()
+    let saved = l.save_changes()
+    let argv: Vec<str> = ["gt", "sync"]
+    if !interactive() { argv.push("--no-interactive") }
+    let went = try kitcore.run_here(l.master, argv, kitcore.environment([]))
+    let after = l.tips()
+    if l.thrown_back(l.main_branch, before, after) is .Some(old) {
+        say(p.ink(.Warn, "! ${l.main_branch} no longer has its commit ${old}; `git branch ${l.main_branch}-before-sync ${old}` in ${l.master} brings it back"))?
+    }
+    for t in kitcore.gone(before, after) { say(p.ink(.Dim, "  ${t.branch} was deleted; `git branch ${t.branch} ${t.id}` brings it back"))? }
+    if !saved.is_empty() && l.changed_files() != changes { say(p.ink(.Warn, "! uncommitted changes in ${l.master} are different now; `git stash apply ${saved}` there has the ones from before"))? }
+    if went is .Err(e) {
+        say(p.ink(.Warn, "! gt sync failed; updating only ${l.main_branch}"))?
+        let too = try { catch_up(l, p)?; "" } catch {
+            kitcore.Problem { message } => "\n${message}"
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        }
+        fail kitcore.Problem { message: "${e.message}${too}" }
+    }
+    // Origin may have dropped commits that master still has, and their migrations would be next.
+    if l.own_commits() is .Some(n) && n > 0 {
+        fail kitcore.Problem { message: "gt sync ended, but ${l.main_branch} still has ${kitcore.count(n, "commit")} that origin does not have; run `git status` in ${l.master}" }
+    }
+}
+
+priv fn catch_up(l: kitcore.Layout, p: Paint)
+    needs { Machine, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    if !kitcore.fetch_main(l)? { fail kitcore.Problem { message: "origin/${l.main_branch} could not be fetched; check the connection and run `kit sync` again" } }
+    let moved = try l.fast_forward()
+    match moved {
+        .Ok(true) => say(p.ink(.Dim, "  fast-forwarded ${l.main_branch} to origin/${l.main_branch}"))?
+        .Ok(false) => {}
+        .Err(e) => fail kitcore.Problem { message: "${l.main_branch} could not be fast-forwarded: ${e.message}" }
+    }
+}
+
+priv fn migrate(c: kitcore.Config, l: kitcore.Layout, old: str, p: Paint) -> Migrated
+    needs { Machine, std.tasks.Tasks, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let on = l.master_branch()
+    if on != l.main_branch { return .OtherBranch(if on.is_empty() { "no branch" } else { on }) }
+    let ready = try kitcore.alembic_at_head(c.settings, l)
+    match ready {
+        .Err(e) => { return .Failed(e.message.clone()) }
+        .Ok(true) => { return .AtHead }
+        .Ok(false) => {}
+    }
+    let fresh = l.new_migrations(old, l.master_head())
+    say("")?
+    say(p.bold(.Accent, if fresh.is_empty() { "master DB behind head · alembic upgrade head" } else { "${fresh.len()} new migration(s) on master · alembic upgrade head" }))?
+    for m in fresh { say(p.ink(.Dim, "  ${m}"))? }
+    let went = try kitcore.alembic_upgrade(c.settings, l)
+    if went is .Err(e) { .Failed(e.message.clone()) } else { .Upgraded }
+}
+
+priv fn migrated_text(m: Migrated, l: kitcore.Layout, p: Paint) -> str {
+    let rest = "\n${p.ink(.Dim, "  feature DBs were not migrated.")}"
+    match m {
+        .NotAsked => p.ink(.Dim, "⊘ master DB migration skipped (--no-migrate).")
+        .NotSynced => p.ink(.Dim, "⊘ master DB migration skipped (${l.main_branch} was not synced).")
+        .OtherBranch(on) => p.ink(.Dim, "⊘ master DB migration skipped (master on ${on}, want ${l.main_branch}).")
+        .AtHead => "${p.ink(.Ok, "✓ master DB (liftoff) already at head.")}${rest}"
+        .Upgraded => "${p.ink(.Ok, "✓ master DB (liftoff) upgraded to head.")}${rest}"
+        .Failed(why) => "${p.ink(.Err, "✗ master DB migration failed: ${why}")}${rest}"
+    }
+}
+
+/// Offers to wash what has landed and to clean the records of what is gone. Without a terminal it
+/// only says what there is.
+priv fn tidy(l: kitcore.Layout, finds: std.Result<kitcore.Finds, kitcore.Problem>, d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.Signals, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let problem = ""
+    match finds {
+        .Ok(f) => try { offer_wash(f, d, p)? } catch {
+            kitcore.Problem { message } => problem = message
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        }
+        .Err(e) => problem = e.message.clone()
+    }
+    try { offer_reconcile(l, p)? } catch {
+        kitcore.Problem { message } => { problem = if problem.is_empty() { message } else { "${problem}\n${message}" } }
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+    }
+    if !problem.is_empty() { fail kitcore.Problem { message: problem } }
+}
+
+priv fn offer_wash(finds: kitcore.Finds, d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    if interactive() && !finds.found.is_empty() { return run_sweep(d, .Some(finds.clone()), p)? }
+    print(printed(warning_lines(finds.warnings), p))?
+    let ready = [f.clone() for f in finds.found if f.scan.is_some()]
+    let stuck = [f.clone() for f in finds.found if f.scan.is_none()]
+    if finds.found.is_empty() && finds.warnings.is_empty() { say(p.ink(.Ok, "✓ no merged worktrees to wash."))? }
+    if !ready.is_empty() {
+        say(p.bold(.Accent, "found ${ready.len()} merged/closed worktree(s)"))?
+        for f in ready { say("  ${f.name}  ${p.ink(.Dim, "(${f.why})")}")? }
+        say("  run `kit wash --merged` to wash them")?
+    }
+    print(printed(stuck_lines(stuck), p))?
+}
+
+priv fn offer_reconcile(l: kitcore.Layout, p: Paint)
+    needs { Machine, Terminal, std.sys.Signals, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let now = kitcore.load_config()?
+    let orphans = kitcore.find_orphans(now, l)?
+    if orphans.is_empty() { return }
+    if interactive() { reconcile(now, l, false, p)? } else { say("found ${orphans.len()} orphaned kit record(s); run `kit reconcile` to look at them")? }
+}

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="t">
+  <title id="t">bkit: a white soccer jersey dripping with blood</title>
+  <defs>
+    <clipPath id="shirt"><path id="outline" d="M184 72 L92 112 Q76 119 69 135 L28 232 L104 272 L128 228 L128 424 Q128 440 144 440 L368 440 Q384 440 384 424 L384 228 L408 272 L484 232 L443 135 Q436 119 420 112 L328 72 Q314 120 256 120 Q198 120 184 72 Z"/></clipPath>
+  </defs>
+  <g clip-path="url(#shirt)">
+    <rect width="512" height="512" fill="#f7f3ee"/>
+    <path d="M128 200 V440 M384 200 V440" stroke="#d9d1c7" stroke-width="10"/>
+    <!-- blood soaking down from the shoulders -->
+    <path fill="#b3121d" d="M0 0 H512 V176 Q500 214 482 176 Q470 150 456 178 L456 226 Q446 250 436 226 L436 186 Q424 160 408 190 Q398 210 388 188 Q372 160 358 190 L358 268 Q346 296 334 268 L334 206 Q322 176 306 200 Q294 218 282 196 Q268 172 254 198 L254 238 Q242 262 230 238 L230 200 Q216 172 202 196 L202 312 Q188 344 174 312 L174 208 Q162 180 146 200 Q134 216 122 192 Q108 168 96 194 L96 236 Q86 258 76 236 L76 184 Q62 156 46 184 Q30 210 0 180 Z"/>
+    <path fill="#7d0a14" d="M184 72 Q198 120 256 120 Q314 120 328 72 L350 82 Q330 146 256 146 Q182 146 162 82 Z"/>
+    <path fill="none" stroke="#e8555f" stroke-width="7" stroke-linecap="round" d="M182 224 V292 M342 212 V250 M238 210 V228"/>
+    <text x="262" y="398" text-anchor="middle" font-family="Impact, 'Arial Narrow Bold', 'Helvetica Neue', sans-serif" font-size="150" font-weight="900" fill="#1c1a1a">10</text>
+    <path fill="#b3121d" d="M352 332 a13 13 0 0 0 26 0 q0 -11 -13 -30 q-13 19 -13 30 Z"/>
+  </g>
+  <use href="#outline" fill="none" stroke="#1c1a1a" stroke-width="14" stroke-linejoin="round"/>
+  <path fill="#b3121d" stroke="#1c1a1a" stroke-width="6" d="M174 474 a14 14 0 0 0 28 0 q0 -10 -14 -28 q-14 18 -14 28 Z"/>
+</svg>

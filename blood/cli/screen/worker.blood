@@ -1,0 +1,185 @@
+/// The work behind the screens. It runs on its own thread, so a slow command never freezes one.
+namespace bkit
+
+/// Work that a screen asks for.
+pub enum Ask {
+    /// Every worktree, and which one contains `dir`.
+    Survey { dir: str },
+    /// What the new-worktree form has to know.
+    Names,
+    Design(kitcore.DesignPlan),
+    /// What washing `name` would remove. `here` is the current directory.
+    Scan { name: str, here: str },
+    Wash(kitcore.WashScan),
+    /// Which worktrees are done with.
+    Find { here: str },
+    Sweep { chosen: Vec<kitcore.WashScan>, here: str },
+    /// Which services of a worktree run.
+    Look { name: str, slot: u64 },
+    /// Reserves ports for a worktree that Kit does not know.
+    Adopt { name: str },
+    Play { name: str, services: Vec<kitcore.Service> },
+    /// Stops the workers of `owner`, then starts them in `name`.
+    Move { owner: str, name: str },
+    Pause { name: str, slot: u64, services: Vec<kitcore.Service> },
+    Follow { name: str },
+    /// The `lineup` screen's facts, which `round` labels.
+    Lineup { round: u64, parked: bool, tree: bool },
+}
+
+/// What the worker reports back.
+pub enum News {
+    Surveyed(Survey),
+    Names { taken: Vec<str>, graphite: bool, postgres: bool },
+    Making(kitcore.DesignNews),
+    Made(u64),
+    Scanned(kitcore.WashScan),
+    Washing(kitcore.WashNews),
+    Washed(Vec<str>),
+    Found(kitcore.Finds),
+    /// The worktree that the steps reported next belong to.
+    Sweeping(str),
+    Swept(kitcore.Outcome),
+    SweepOver,
+    Live(Vec<kitcore.Service>),
+    Adopted(u64),
+    Steps(Vec<kitcore.Update>),
+    /// Another worktree's worker holds the shared broker.
+    Blocked { owner: str, pid: i32 },
+    Finished,
+    Lines(Vec<kitcore.LogLine>),
+    Trouble(str),
+    Lineup { round: u64, board: kitcore.Board },
+    Fact { round: u64, fact: kitcore.Fact },
+}
+
+priv const TICK_MS: i64 = 50
+
+/// Past lines that the log viewer opens with, per service.
+priv const PAST: u64 = 200
+
+/// Answers `asks` until `stop` is set.
+priv fn work(l: kitcore.Layout, asks: std.sync.Channel<Ask>, stop: std.sync.WaitFlag, tell: |move News| -> ())
+    needs { Machine, std.tasks.Tasks }
+{
+    while !stop.is_set() {
+        match asks.recv_timeout(50_000_000) {
+            .Ok(ask) => {
+                // A newer ask ends the lookups that `lineup` still waits for.
+                try { answer(l, ask, stop, { => stop.is_set() || std.sync.Channel.len(asks) > 0 }, tell)? } catch {
+                    kitcore.Problem { message } => tell(News.Trouble(message))
+                }
+            }
+            .Err(_) => {}
+        }
+    }
+}
+
+priv fn answer(l: kitcore.Layout, ask: Ask, stop: std.sync.WaitFlag, newer: || -> bool, tell: |move News| -> ())
+    needs { Machine, std.tasks.Tasks }
+    fails { kitcore.Problem }
+{
+    // Read again for each ask, because a new worktree changes it.
+    let c = kitcore.load_config()?
+    match ask {
+        .Names => tell(News.Names { taken: kitcore.taken_names(c, l), graphite: kitcore.has_program("gt"), postgres: kitcore.has_program("psql") })
+        .Design(plan) => tell(News.Made(kitcore.design(c, l, plan, stop, { move n => tell(News.Making(move n)) })?))
+        .Scan { name, here } => tell(News.Scanned(kitcore.scan_wash(c, l, name, here, true)?))
+        .Wash(seen) => tell(News.Washed(kitcore.wash(l, seen, { => stop.is_set() }, { move n => tell(News.Washing(move n)) })?))
+        .Find { here } => tell(News.Found(kitcore.find_finished(c, l, here)?))
+        .Sweep { chosen, here } => {
+            for seen in chosen {
+                tell(News.Sweeping(seen.name.clone()))
+                tell(News.Swept(kitcore.wash_again(l, seen, here, { => stop.is_set() }, { move n => tell(News.Washing(move n)) })))
+            }
+            tell(News.SweepOver)
+        }
+        .Survey { dir } => {
+            let problem = if l.master_is_repo() { "" } else { no_master(l) }
+            tell(News.Surveyed(Survey { places: kitcore.places(c, l), here: l.containing(dir) ?? "", problem }))
+        }
+        .Look { name, slot } => tell(News.Live(kitcore.live_services(name, kitcore.Ports.for_slot(slot), [])))
+        .Adopt { name } => {
+            let bare = kitcore.AdoptOptions { share_frontend: false, ghostty: false, graphite: false }
+            tell(News.Adopted(kitcore.adopt(l, l.checkout_of(name)?, bare, { _ => })?.slot))
+        }
+        .Play { name, services } => {
+            kitcore.touch_last_used(name)?
+            start_and_tell(c, l, name, services, stop, tell)?
+        }
+        .Move { owner, name } => {
+            // The pair has no ports, so the slot does not matter.
+            if stop_and_tell(owner, 0, [.Celery, .Beat], tell)? { fail kitcore.Problem { message: "the worker of ${owner} did not stop" } }
+            start_and_tell(c, l, name, [.Celery, .Beat], stop, tell)?
+        }
+        .Pause { name, slot, services } => {
+            let _ = stop_and_tell(name, slot, services, tell)?
+            tell(News.Finished)
+        }
+        .Follow { name } => follow(name, stop, tell)
+        .Lineup { round, parked, tree } => {
+            let board = kitcore.lineup(c, l, parked)?
+            tell(News.Lineup { round, board: board.clone() })
+            kitcore.ask_around(c, l, board, kitcore.Wanted { terminal: true, tree, github: true }, newer, { move f => tell(News.Fact { round, fact: move f }) })
+            kitcore.watch_agents(c, board, newer, { move f => tell(News.Fact { round, fact: move f }) })
+        }
+    }
+}
+
+priv fn start_and_tell(c: kitcore.Config, l: kitcore.Layout, name: str, services: Vec<kitcore.Service>, stop: std.sync.WaitFlag, tell: |move News| -> ())
+    needs { Machine }
+    fails { kitcore.Problem }
+{
+    let plan = kitcore.PlayPlan { name: name.clone(), path: l.path_of(c, name)?, ports: kitcore.Ports.for_slot(slot_of(c, name)?), services: services.clone() }
+    let run = kitcore.PlayRun.start(move plan, c)?
+    if run.blocked is .Some(b) { tell(News.Blocked { owner: b.0.clone(), pid: b.1 }) }
+    loop {
+        let news = run.poll()?
+        if !news.is_empty() { tell(News.Steps(news)) }
+        // What has been launched keeps running, exactly as if the screen had waited.
+        if run.done() || stop.is_set() { break }
+        std.sys.Clock.sleep(std.time.millis(TICK_MS))
+    }
+    // A start that the screen cut off has not finished.
+    if run.done() { tell(News.Finished) }
+}
+
+/// Runs to the end even when the screen closes, so that no process is left half stopped.
+/// Returns whether anything survived.
+priv fn stop_and_tell(name: str, slot: u64, services: Vec<kitcore.Service>, tell: |move News| -> ()) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock }
+    fails { kitcore.Problem }
+{
+    let run = kitcore.PauseRun.start(name, services, kitcore.Ports.for_slot(slot))?
+    let failed = false
+    loop {
+        let news = run.poll()?
+        for u in news { if u.step == .Failed { failed = true } }
+        if !news.is_empty() { tell(News.Steps(news)) }
+        if run.done() { break }
+        std.sys.Clock.sleep(std.time.millis(TICK_MS))
+    }
+    failed
+}
+
+/// Sends log lines until `stop`. A log that appears later joins in.
+priv fn follow(name: str, stop: std.sync.WaitFlag, tell: |move News| -> ()) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let tails = kitcore.open_tails(name, kitcore.all_services())
+    let round: u64 = 0
+    while !stop.is_set() {
+        round = round + 1
+        if round % 20 == 0 {
+            let have = [t.service for t in tails]
+            for t in kitcore.open_tails(name, [s for s in kitcore.all_services() if !have.contains(s)]) { tails.push(t.clone()) }
+        }
+        let fresh: Vec<kitcore.LogLine> = []
+        for t in mut tails {
+            let got = t.poll()
+            // Past lines carry no common clock, so a long history would push every other service off the screen.
+            let skip = if round == 1 && got.len() > PAST { got.len() - PAST } else { 0 }
+            for i in skip..got.len() { fresh.push(got[i].clone()) }
+        }
+        if !fresh.is_empty() { tell(News.Lines(fresh)) }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}

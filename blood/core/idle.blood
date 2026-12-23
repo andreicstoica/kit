@@ -1,0 +1,237 @@
+/// Pausing worktrees that nobody has used for a while. `since` and `observed` live in
+/// `idle-state.json`, which Go Kit reads and writes too.
+namespace kitcore
+
+/// A longer gap between two looks, such as sleep, starts the wait over: what nobody watched must
+/// not count as unused.
+priv const POLL_GAP_NS: i64 = 600_000_000_000
+
+pub const SHORTEST_IDLE_NS: i64 = 900_000_000_000
+
+priv struct Watched { name: str, fingerprint: str, since: i64, observed: i64 }
+
+pub struct IdleResult {
+    seen: Seen
+    eligible: bool = false
+    /// Unused since then, in nanoseconds since 1970. Zero when it is not being watched.
+    since: i64 = 0
+}
+
+pub struct IdleReport {
+    results: Vec<IdleResult>
+    failures: Vec<str>
+}
+
+/// Updates the record of one worktree and returns whether nobody used it for `after`.
+priv fn watch(mut all: Vec<Watched>, s: Seen, now: i64, after: i64) -> bool {
+    let old: Option<Watched> = .None
+    let rest: Vec<Watched> = []
+    for w in all { if w.name == s.name { old = .Some(w.clone()) } else { rest.push(w.clone()) } }
+    all = rest
+    if !s.blocked.is_empty() { return false }
+    let since = now
+    if old is .Some(w) && w.fingerprint == s.fingerprint && now >= w.observed && now - w.observed <= POLL_GAP_NS { since = w.since }
+    if s.activity > since { since = s.activity }
+    all.push(Watched { name: s.name.clone(), fingerprint: s.fingerprint.clone(), since, observed: now })
+    now >= since && now - since >= after
+}
+
+priv fn parse_watched(text: str, path: str) -> Vec<Watched> fails { Problem } {
+    let doc = parse_json(text, "idle state")?
+    let out: Vec<Watched> = []
+    match doc {
+        .Null => {}
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let v = values.get(i)
+                let since = time_at(v, "since")
+                let observed = time_at(v, "observed")
+                let fingerprint = text_at(v, "fingerprint")
+                if since == 0 || observed == 0 || fingerprint.is_empty() { fail Problem { message: "parse idle state: ${keys.get(i)} is incomplete; delete ${path} to start over" } }
+                out.push(Watched { name: keys.get(i).clone(), fingerprint, since, observed })
+            }
+        }
+        _ => fail Problem { message: "parse idle state: not an object" }
+    }
+    out
+}
+
+priv fn watched_json(all: Vec<Watched>) -> str {
+    let items = ["  ${std.json.encode(w.name)}: {\"fingerprint\": ${std.json.encode(w.fingerprint)}, \"since\": \"${stamp(w.since)}\", \"observed\": \"${stamp(w.observed)}\"}" for w in all]
+    if items.is_empty() { "{}\n" } else { "{\n${std.text.join(items, ",\n")}\n}\n" }
+}
+
+pub fn stamp(ns: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns }) }
+
+priv fn idle_state_path() -> str needs { std.sys.Env } { std.path.join(state_dir(), "idle-state.json") }
+
+priv fn save_watched(all: Vec<Watched>) needs { std.sys.Env, std.os.Libc } fails { Problem } {
+    let path = idle_state_path()
+    try { replace_private(path, watched_json(all))? } catch {
+        std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
+    }
+}
+
+pub fn check_after(after: i64) fails { Problem } {
+    if after < SHORTEST_IDLE_NS { fail Problem { message: "idle timeout must be at least 15 minutes" } }
+}
+
+/// Looks at every worktree. Only `apply` remembers what it saw and stops services.
+pub fn idle_sweep(l: Layout, after: i64, apply: bool) -> IdleReport
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    check_after(after)?
+    let held = lock_workspace("idle-sweep")?
+    defer unlock(move held)
+    if apply { rotate_idle_log()? }
+    let path = idle_state_path()
+    let watched = if exists(path) { parse_watched(read_file(path)?, path)? } else { [] }
+    let all = observe(l)?
+    let report = IdleReport { results: [], failures: [] }
+    let now = std.sys.Clock.wall().ns
+    for s in all {
+        let r = IdleResult { seen: s.clone(), eligible: watch(mut watched, s, now, after) }
+        for w in watched { if w.name == s.name { r.since = w.since } }
+        if r.eligible && apply {
+            let end = try pause_unused(l, s)
+            match end {
+                .Ok(_) => r.seen.blocked = "paused"
+                .Err(e) => { r.seen.blocked = e.message.clone(); if !e.message.starts_with("activity changed") { report.failures.push("${s.name}: ${e.message}") } }
+            }
+            // Whatever came of it, the wait starts over.
+            watched = [w.clone() for w in watched if w.name != s.name]
+        }
+        report.results.push(r)
+    }
+    let names = [s.name.clone() for s in all]
+    if apply { save_watched([w.clone() for w in watched if names.contains(w.name)])? }
+    report
+}
+
+/// Looks once more, because stopping others may have taken a while, and then stops the services.
+priv fn pause_unused(l: Layout, before: Seen)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let fresh = try observe(l)
+    let now: Option<Seen> = .None
+    match fresh {
+        .Err(e) => fail Problem { message: "recheck failed: ${e.message}" }
+        .Ok(all) => { for s in all { if s.name == before.name { now = .Some(s.clone()) } } }
+    }
+    let .Some(s) = now else { fail Problem { message: "workspace disappeared before pause" } }
+    if !s.blocked.is_empty() || s.fingerprint != before.fingerprint || s.activity > before.activity { fail Problem { message: "activity changed before pause" } }
+    let problems: Vec<str> = []
+    let all = s.services.clone()
+    all.sort_by { a, b => a.service.id().cmp(b.service.id()) }
+    for r in all {
+        let end = try stop_unused(s.name, r)
+        if end is .Err(e) { problems.push(e.message.clone()) }
+    }
+    if !problems.is_empty() { fail Problem { message: "pause incomplete: ${std.text.join(problems, "; ")}" } }
+}
+
+/// Asks one service to stop. Never forces it, because work that nobody saw may be in progress.
+priv fn stop_unused(name: str, r: Recorded)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let held = lock_workspace("start:${name}:${r.service.id()}")?
+    defer unlock(move held)
+    let what = r.service.id()
+    if read_pid(name, r.service) != .Some(r.pid) { fail Problem { message: "${what} changed since idle observation" } }
+    let table = Procs.read()?
+    let tag = service_tag(name, r.service)
+    let .Some(root) = table.find(r.pid) else { return forget_pid(name, r.service)? }
+    if root.pgid != r.pid || !table.tagged(r.pid, tag) { fail Problem { message: "${what} process ownership is unknown" } }
+    let tree = table.tree(.Some(r.pid), tag)
+    // A worker finishes its tasks when only its parent is told.
+    if r.service == .Celery { demand(r.pid, 15)? } else {
+        for g in tree.groups { demand(0 - g, 15)? }
+        for p in tree.pids { demand(p, 15)? }
+    }
+    let t0 = std.sys.Clock.now()
+    while !running(tree.pids).is_empty() {
+        if ms_since(t0) >= GRACE_MS { fail Problem { message: "${what} is still draining; no SIGKILL sent" } }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    forget_pid(name, r.service)?
+}
+
+/// A hundred years. Nanoseconds in 64 bits hold less than three hundred.
+priv const LONGEST_SPAN_S: i64 = 3_153_600_000
+
+/// Reads `2h`, `90m` or `1h30m`, as nanoseconds.
+pub fn parse_span(text: str) -> i64 fails { Problem } {
+    let total: i64 = 0
+    let digits = ""
+    for c in text.chars() {
+        if c >= '0' && c <= '9' && digits.len() < 7 { std.text.push_scalar(mut digits, c); continue }
+        let unit: i64 = if c == 'h' { 3600 } else if c == 'm' { 60 } else if c == 's' { 1 } else { 0 }
+        if unit == 0 || digits.is_empty() { fail Problem { message: "\"${text}\" is not a time; use something like 2h, 90m or 1h30m" } }
+        total = total + (std.num.parse_i64(digits) ?? 0) * unit
+        if total > LONGEST_SPAN_S { fail Problem { message: "\"${text}\" is too long" } }
+        digits = ""
+    }
+    if text.is_empty() || !digits.is_empty() { fail Problem { message: "\"${text}\" is not a time; use something like 2h, 90m or 1h30m" } }
+    total * 1_000_000_000
+}
+
+/// `2h0m0s`, as Go writes it.
+pub fn span_text(ns: i64) -> str {
+    let s = ns / 1_000_000_000
+    if s >= 3600 { "${s / 3600}h${s % 3600 / 60}m${s % 60}s" } else if s >= 60 { "${s / 60}m${s % 60}s" } else { "${s}s" }
+}
+
+priv fn unused(name: str, print: str) -> Seen { Seen { name: name.clone(), fingerprint: print.clone(), activity: 0 } }
+
+test "a pause needs an unbroken wait, and any activity starts it over" {
+    let hour: i64 = 3_600_000_000_000
+    let minute: i64 = 60_000_000_000
+    let all: Vec<Watched> = []
+    let now = 1000 * hour
+    assert !watch(mut all, unused("a", "x"), now, 2 * hour)
+    for _ in 0..23 { now = now + 5 * minute; assert !watch(mut all, unused("a", "x"), now, 2 * hour) }
+    now = now + 5 * minute
+    assert watch(mut all, unused("a", "x"), now, 2 * hour)
+    // An edit.
+    assert !watch(mut all, unused("a", "y"), now + minute, 2 * hour)
+    // Sleep: nobody looked for longer than the gap.
+    all = [Watched { name: "a", fingerprint: "y", since: now - 3 * hour, observed: now - 11 * minute }]
+    assert !watch(mut all, unused("a", "y"), now, 2 * hour)
+    // The clock went back.
+    all = [Watched { name: "a", fingerprint: "y", since: now - 3 * hour, observed: now + minute }]
+    assert !watch(mut all, unused("a", "y"), now, 2 * hour)
+}
+
+test "unknown activity and recent use never qualify" {
+    let hour: i64 = 3_600_000_000_000
+    let now = 1000 * hour
+    let all: Vec<Watched> = [Watched { name: "a", fingerprint: "x", since: now - 3 * hour, observed: now - 1 }]
+    let blocked = unused("a", "x")
+    blocked.blocked = "terminal activity unavailable"
+    assert !watch(mut all, blocked, now, 2 * hour) && all.is_empty()
+    all = [Watched { name: "a", fingerprint: "x", since: now - 3 * hour, observed: now - 1 }]
+    let used = unused("a", "x")
+    used.activity = now - hour
+    assert !watch(mut all, used, now, 2 * hour) && all[0].since == now - hour
+}
+
+test "the record of what was seen survives, and a broken one is an error" {
+    let all: Vec<Watched> = [Watched { name: "a\"b", fingerprint: "f/1", since: 1_000_000_000_000_000_001, observed: 1_000_000_001_000_000_000 }]
+    let back = parse_watched(watched_json(all), "")?
+    assert back.len() == 1 && back[0].name == "a\"b" && back[0].fingerprint == "f/1" && back[0].since == all[0].since && back[0].observed == all[0].observed
+    assert parse_watched(watched_json([]), "")?.is_empty() && parse_watched("null", "")?.is_empty()
+    assert (try parse_watched("[1]", "")) is .Err(_) && (try parse_watched("{", "")) is .Err(_)
+    let good = "\"2026-01-02T03:04:05Z\""
+    for v in ["1", "{}", "{\"fingerprint\":\"f\",\"since\":\"soon\",\"observed\":${good}}", "{\"fingerprint\":\"f\",\"since\":${good},\"observed\":5}", "{\"fingerprint\":7,\"since\":${good},\"observed\":${good}}"] {
+        assert (try parse_watched("{\"a\":${v}}", "")) is .Err(_)
+    }
+}
+
+test "spans" {
+    assert span_text(parse_span("2h")?) == "2h0m0s" && span_text(parse_span("90m")?) == "1h30m0s" && span_text(parse_span("1h30m5s")?) == "1h30m5s"
+    assert span_text(59_999_999_999) == "59s" && span_text(900_000_000_000) == "15m0s" && span_text(0) == "0s"
+    for bad in ["", "2", "h", "-2h", "2h3", "2 h", "99999999999999h", "2562048h", "9999999h", "876000h1s"] { assert (try parse_span(bad)) is .Err(_) }
+}

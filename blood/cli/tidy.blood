@@ -1,0 +1,45 @@
+/// `tidy`: remove old logs and the databases that test runs leave behind.
+namespace bkit
+
+priv fn tidy_up(c: kitcore.Config, l: kitcore.Layout, yes: bool, p: Paint)
+    needs { Machine, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let found = l.leftovers(c)?
+    if !found.problem.is_empty() { say(p.ink(.Warn, "Databases were not looked at: ${found.problem}"))? }
+    if found.is_empty() { return say(p.ink(.Ok, "✓ nothing to tidy"))? }
+    if !found.logs.is_empty() {
+        say(p.bold(.Accent, "logs that did not change for 30 days"))?
+        for n in found.logs { say("  $n")? }
+    }
+    if !found.databases.is_empty() {
+        let total: u64 = 0
+        for d in found.databases { total = total + d.bytes }
+        say(p.bold(.Accent, "test databases that did not change for a day, ${kitcore.size_text(total)}"))?
+        for d in found.databases { say("  ${d.name}  ${p.ink(.Dim, kitcore.size_text(d.bytes))}")? }
+    }
+    if !yes {
+        if !interactive() { fail kitcore.Problem { message: "nothing was changed; add --yes to remove these" } }
+        if !yes_to("Remove these for good?")? { return }
+    }
+    tidy_now(l, found)?
+}
+
+priv fn tidy_now(l: kitcore.Layout, found: kitcore.Leftovers) needs { Machine, std.sys.Stdio } fails { kitcore.Problem } {
+    let failures = kitcore.tidy(l, found, { line => if (try say(line)) is .Err(_) {} })?
+    if !failures.is_empty() { fail kitcore.Problem { message: std.text.join(failures, "\n") } }
+}
+
+/// What the idle monitor does once a day. Its log says what went, and what went wrong, which is no
+/// reason not to look for unused worktrees.
+priv fn tidy_daily(l: kitcore.Layout) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    try {
+        if !kitcore.tidy_is_due()? { return }
+        let found = l.leftovers(kitcore.load_config()?)?
+        if !found.problem.is_empty() { say("test databases were not looked at: ${found.problem}")? }
+        tidy_now(l, found)?
+    } catch {
+        kitcore.Problem { message } => say("tidy: ${message}")?
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+    }
+}

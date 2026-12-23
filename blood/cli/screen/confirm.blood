@@ -1,0 +1,45 @@
+/// A yes or no question under what it is about.
+namespace bkit
+
+pub struct Confirm { heading: str, body: Vec<Vec<Bit>>, does: str, yes: bool = false }
+
+pub fn Confirm.key(mut q: Confirm, k: Key) -> Reply {
+    if k.code == terminal.KEY_ENTER || k.code == 'y' { q.yes = true; return .Quit }
+    if k.code == 'n' || k.code == 'q' || k.code == terminal.KEY_ESCAPE || k.is_interrupt() { return .Quit }
+    .Nothing
+}
+
+pub fn Confirm.lines(q: Confirm, width: u64) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = [[strong(q.heading, .Accent)], []]
+    for l in q.body { out.push([b.clone() for b in l]) }
+    out.push([])
+    for l in footer([hint("enter", q.does), hint("esc", "cancel")], width) { out.push([b.clone() for b in l]) }
+    out
+}
+
+/// Asks on a screen of its own and returns whether the answer was yes.
+priv fn confirm(heading: str, body: Vec<Vec<Bit>>, does: str, d: Desk) -> bool
+    needs { Machine, Terminal }
+    fails { kitcore.Problem }
+{
+    let q = Confirm { heading: heading.clone(), body: [[b.clone() for b in l] for l in body], does: does.clone() }
+    let end = session(mut q, d, .None, 0,
+        { st, v, dark => let a = area(mut v); show(mut v, st.lines(a.0), dark) },
+        { _, _ => Reply.Nothing },
+        { st, k => st.key(k) })
+    end.check()?
+    q.yes
+}
+
+test "only enter and y agree" {
+    let no: Vec<u32> = ['n', 'q', terminal.KEY_ESCAPE]
+    for c in no {
+        let q = Confirm { heading: "h", body: [], does: "go" }
+        assert q.key(Key { code: c }) is .Quit
+        assert !q.yes
+    }
+    let q = Confirm { heading: "h", body: [], does: "go" }
+    assert q.key(Key { code: 'x' }) is .Nothing
+    assert q.key(Key { code: terminal.KEY_ENTER }) is .Quit
+    assert q.yes
+}

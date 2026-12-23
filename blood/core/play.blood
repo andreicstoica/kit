@@ -1,0 +1,309 @@
+/// Starting services.
+namespace kitcore
+
+pub struct PlayPlan {
+    name: str
+    path: str
+    ports: Ports
+    services: Vec<Service>
+}
+
+priv struct Launch { cwd: str, argv: Vec<str>, env: Vec<str> }
+
+priv struct Waiting { service: Service, pid: i32, title: str, since: u64 }
+
+/// A start in progress. Call [[PlayRun.poll]] until [[PlayRun.done]].
+pub struct PlayRun {
+    plan: PlayPlan
+    waiting: Vec<Waiting>
+    news: Vec<Update>
+    /// The worktree and PID of a worker on a shared broker, which kept Celery from starting here.
+    blocked: Option<(str, i32)> = .None
+}
+
+priv const PORT_MS: u64 = 30000
+priv const STEADY_MS: u64 = 2000
+
+/// `KIT_PY_VENV`, else the `py_venv` setting, else `~/.envs/py314`.
+priv fn venv(s: Settings) -> str needs { std.sys.Env } {
+    pick("KIT_PY_VENV", s.py_venv, std.path.join(std.sys.home_dir() ?? "/", ".envs/py314"))
+}
+
+/// `s` inside bash double quotes.
+priv fn quoted(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        if c == '"' || c == '\\' || c == '$' || c == '`' { out.push("\\") }
+        std.text.push_scalar(mut out, c)
+    }
+    out.push("\"")
+    out
+}
+
+/// Backend commands run inside the Python environment.
+priv fn in_venv(s: Settings, cmd: str) -> Vec<str> needs { std.sys.Env } {
+    ["bash", "-lc", "source ${quoted(venv(s))}/bin/activate >/dev/null 2>&1 || true; exec ${cmd}"]
+}
+
+/// Without a limit, Celery keeps one child per CPU core resident in every worktree.
+priv fn worker_cmd(s: Settings, queue_list: str) -> str {
+    let cmd = "celery -A common.celery worker --loglevel=INFO"
+    if !queue_list.is_empty() { cmd.push(" -Q ${queue_list}") }
+    if s.celery_concurrency > 0 { cmd.push(" --concurrency=${s.celery_concurrency}") }
+    if s.celery_max_tasks > 0 { cmd.push(" --max-tasks-per-child=${s.celery_max_tasks}") }
+    cmd
+}
+
+priv fn yarn(path: str, dir: str, port: u16, move env: Vec<str>) -> Launch {
+    Launch { cwd: std.path.join(path, dir), argv: ["yarn", "dev", "--port", "${port}", "--strictPort"], env }
+}
+
+priv fn launch_for(plan: PlayPlan, s: Service, b: Broker, set: Settings) -> Launch needs { std.sys.Env, std.sys.Fs } {
+    let p = plan.ports
+    let factory = match s {
+        .App => {
+            return yarn(plan.path, "frontend/app", p.app, [
+                "VITE_APP_API_URL=http://localhost:${p.api}/api",
+                "VITE_APP_BASE_URL=http://localhost:${p.app}",
+                "VITE_APP_SHORT_BASE_URL=localhost:${p.app}",
+            ])
+        }
+        .Admin => {
+            return yarn(plan.path, "frontend/admin", p.admin, [
+                "VITE_APP_API_URL=http://localhost:${p.admin_be}/api",
+                "VITE_APP_BASE_URL=http://localhost:${p.admin}",
+                "VITE_APP_LIFTOFF_BASE_URL=http://localhost:${p.app}",
+                "VITE_APP_SHORT_BASE_URL=localhost:${p.admin}",
+            ])
+        }
+        .Api => "api.app:create_app"
+        .AdminBe => "admin.admin_app:create_admin_app"
+        .Mcp => "mcp_server.app:create_app"
+        // On a shared broker these queues hold every worktree's tasks, so only an isolated
+        // worker asks for them.
+        .Celery => if b.vhost is .None { worker_cmd(set, "") } else { worker_cmd(set, queues(plan.path)) }
+        // Beat writes its schedule beside itself by default, which would dirty the checkout.
+        .Beat => "celery -A common.celery beat --loglevel=INFO --schedule ${quoted(std.path.join(run_dir(plan.name), "celerybeat-schedule"))}"
+    }
+    let cmd = if s.port(p) is .Some(port) { "uvicorn ${factory} --factory --host 127.0.0.1 --port ${port} --reload" } else { factory }
+    Launch { cwd: std.path.join(plan.path, "backend"), argv: in_venv(set, cmd), env: broker_env(b) }
+}
+
+/// This process's environment with `extra` on top.
+pub fn environment(extra: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let keys: Vec<str> = []
+    for kv in extra { keys.push(kv[0..(std.text.find(kv, "=") ?? kv.len())].clone()) }
+    let out: Vec<str> = []
+    for e in std.sys.Env.snapshot().entries_bytes() {
+        let k = std.text.from_utf8_lossy(e.key.view_of())
+        if !keys.contains(k) { out.push("${k}=${std.text.from_utf8_lossy(e.value.view_of())}") }
+    }
+    for kv in extra { out.push(kv.clone()) }
+    out
+}
+
+/// Starts the service unless its recorded process already runs. Go Kit takes the same lock, so
+/// two starts never race.
+priv fn start_service(name: str, s: Service, l: Launch) -> i32
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let held = lock_workspace("start:${name}:${s.id()}")?
+    defer unlock(move held)
+    if read_pid(name, s) is .Some(pid) && pid_alive(pid) { return pid }
+    make_private_dirs(run_dir(name))?
+    let log = run_path(name, s, "log")
+    let now = std.time.Timestamp { ns: std.sys.Clock.wall().ns / 1_000_000_000 * 1_000_000_000 }
+    let record = "cwd: ${l.cwd}\nargv: ${std.text.join(l.argv, " ")}\nenv: ${std.text.join(l.env, " ")}\nstarted: ${std.time.format_rfc3339(now)}\n"
+    let cmd = std.sys.command(l.argv[0])
+    for a in l.argv[1..l.argv.len()] { std.sys.arg(mut cmd, a) }
+    cmd.cwd = l.cwd.clone()
+    let extra = l.env.clone()
+    extra.push(service_tag(name, s))
+    cmd.env = .Some(environment(extra))
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = std.sys.StdinMode.Null
+    opts.stdout = std.sys.Stream.File { path: log.clone(), append: true }
+    opts.stderr = std.sys.Stream.File { path: log.clone(), append: true }
+    opts.detached = true
+    write_private(log, "")?
+    write_private(run_path(name, s, "cmd"), record)?
+    try {
+        let child = std.sys.spawn_io(cmd, opts)?
+        let pid = child.pid().to_i32()
+        // Without a PID file nobody could stop it again.
+        let saved = try std.sys.write_text(run_path(name, s, "pid"), "${pid}\n")
+        if saved is .Err(e) {
+            child.abort()
+            fail e
+        }
+        match move child.detach() {
+            .Ok(_) => {}
+            .Err(e) => {
+                let std.sys.IoDetachError { child: back, error } = move e
+                back.abort()
+                fail error
+            }
+        }
+        pid
+    } catch {
+        std.sys.IoError { kind, path } => fail Problem { message: "start ${s.id()}: ${path}: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+/// A live worker of another worktree that shares a broker with others, and so would take
+/// their tasks. A worker on its own Kit vhost cannot.
+pub fn shared_worker(own: str, c: Config) -> Option<(str, i32)> needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys } {
+    let names: Vec<str> = [w.name.clone() for w in c.worktrees]
+    let dirs = try { std.sys.Fs.list(run_dir(""))? } catch { std.sys.IoError { .. } => [] }
+    for d in dirs { if !names.contains(d.name) { names.push(d.name.clone()) } }
+    for n in names {
+        if n == own || recorded_broker(n, .Celery).starts_with("${LOCAL_BROKER}/kit-") { continue }
+        if read_pid(n, .Celery) is .Some(pid) && pid_alive(pid) { return .Some((n.clone(), pid)) }
+    }
+    .None
+}
+
+/// Worktrees with a live worker that the config does not mention.
+pub fn orphan_workers(c: Config) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys } {
+    let out: Vec<str> = []
+    let dirs = try { std.sys.Fs.list(run_dir(""))? } catch { std.sys.IoError { .. } => [] }
+    for d in dirs {
+        if d.name == "master" || c.find(d.name).is_some() { continue }
+        if recorded_alive(d.name, .Celery) || recorded_alive(d.name, .Beat) { out.push(d.name.clone()) }
+    }
+    out
+}
+
+/// Backend services need a database that Kit has finished creating.
+priv fn check_database(c: Config, plan: PlayPlan) needs { std.sys.Env } fails { Problem } {
+    if ![s for s in plan.services if s.is_backend()].is_empty() && c.find(plan.name) is .Some(w) {
+        let why = unready(w)
+        if !why.is_empty() { fail Problem { message: why } }
+    }
+}
+
+/// Launches everything and returns without waiting for ports.
+pub fn PlayRun.start(move plan: PlayPlan, c: Config) -> PlayRun
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    check_database(c, plan)?
+    let front = [s for s in plan.services if !s.is_backend()]
+    let back = [s for s in plan.services if s.is_backend()]
+    let run = PlayRun { plan: move plan, waiting: [], news: [] }
+    for s in front { run.launch(s, Broker { vhost: .None }, c.settings) }
+    if back.is_empty() { return run }
+
+    let planned = plan_broker(run.plan.name, run.plan.path)
+    let broker = planned.broker
+    let line = note(.Done, planned.note)
+    let name = run.plan.name.clone()
+    let down = [s for s in back if !service_up(name, s, run.plan.ports)]
+    // rabbitmqctl takes seconds, so skip it when nothing has to start.
+    if broker.vhost is .Some(v) && !down.is_empty() {
+        let made = try ensure_vhost(v)
+        if made is .Err(e) {
+            line = note(.Skipped, "celery broker: not isolated by kit, tasks may leak across worktrees (${e.message})")
+            broker = Broker { vhost: .None }
+        }
+    }
+    run.news.push(line)
+
+    let elsewhere: Vec<str> = []
+    for s in all_services() {
+        if s.is_backend() && service_up(name, s, run.plan.ports) && recorded_broker(name, s) != broker_url(broker) { elsewhere.push(s.label()) }
+    }
+    if !elsewhere.is_empty() {
+        run.news.push(note(.Skipped, "${std.text.join(elsewhere, ", ")} still on another celery broker; run `kit restart ${name}`"))
+    }
+
+    let skip_celery = false
+    if broker.vhost is .None && (back.contains(.Celery) || back.contains(.Beat)) && shared_worker(name, c) is .Some(w) {
+        skip_celery = true
+        run.blocked = .Some((w.0.clone(), w.1))
+        run.news.push(note(.Skipped, "celery skipped: ${w.0} runs the worker (pid ${w.1}) on a shared broker; run `kit pause ${w.0} --only celery` first"))
+    }
+    for s in back {
+        if skip_celery && (s == .Celery || s == .Beat) {
+            run.news.push(Update { service: .Some(s), step: .Skipped, title: "${s.label()} skipped (shared broker)" })
+        } else {
+            run.launch(s, broker, c.settings)
+        }
+    }
+    run
+}
+
+priv fn PlayRun.launch(mut r: PlayRun, s: Service, b: Broker, set: Settings)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
+{
+    if service_up(r.plan.name, s, r.plan.ports) {
+        r.news.push(Update { service: .Some(s), step: .Done, title: "${s.label()} already running", url: url_of(s, r.plan.ports) })
+        return
+    }
+    let title = if s.port(r.plan.ports) is .Some(port) { "start ${s.label()} on :${port}" } else { "start ${s.label()}" }
+    r.news.push(Update { service: .Some(s), step: .Running, title: title.clone() })
+    let began = try start_service(r.plan.name, s, launch_for(r.plan, s, b, set))
+    match began {
+        .Ok(pid) => r.waiting.push(Waiting { service: s, pid, title, since: std.sys.Clock.now() })
+        .Err(e) => r.news.push(Update { service: .Some(s), step: .Failed, title, reason: e.message.clone() })
+    }
+}
+
+priv fn url_of(s: Service, p: Ports) -> str {
+    if s.port(p) is .Some(port) { "http://localhost:${port}" } else { "" }
+}
+
+pub fn PlayRun.done(r: PlayRun) -> bool { r.waiting.is_empty() }
+
+/// Checks what is still starting and returns what is new. A service that dies is reported at
+/// once instead of after the whole wait for its port.
+pub fn PlayRun.poll(mut r: PlayRun) -> Vec<Update>
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock }
+    fails { Problem }
+{
+    let news = std.mem.take(mut r.news)
+    if r.waiting.is_empty() { return news }
+    let live = running([w.pid for w in r.waiting])
+    let rest: Vec<Waiting> = []
+    for w in std.mem.take(mut r.waiting) {
+        let waited = ms_since(w.since)
+        let port = w.service.port(r.plan.ports)
+        let up = match port { .Some(p) => port_listening(p), .None => waited >= STEADY_MS && live.contains(w.pid) }
+        let reason = if !live.contains(w.pid) { "process died during startup" } else if waited >= PORT_MS { "port did not come up in time" } else { "" }
+        if up {
+            news.push(Update { service: .Some(w.service), step: .Done, title: w.title.clone(), url: url_of(w.service, r.plan.ports) })
+        } else if !reason.is_empty() {
+            news.push(Update { service: .Some(w.service), step: .Failed, title: w.title.clone(), reason })
+        } else {
+            rest.push(w.clone())
+        }
+    }
+    r.waiting = rest
+    news
+}
+
+/// Deletes a frontend's Vite cache, which can keep hot reload broken across a restart. Every
+/// worktree shares it through master's `node_modules`. Returns whether there was one.
+pub fn clear_vite_cache(path: str, s: Service) -> bool needs { std.sys.Fs } fails { Problem } {
+    let dir = match s { .App => "frontend/app", .Admin => "frontend/admin", _ => { return false } }
+    let cache = std.path.join(std.path.join(path, dir), "node_modules/.vite")
+    if !exists(cache) { return false }
+    try { std.sys.Fs.remove_tree(cache)? } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "clear ${s.label()} vite cache: ${std.sys.IoKind.message(kind)}" }
+    }
+    true
+}
+
+test "paths are safe inside bash double quotes" {
+    assert quoted("/a b/$$x`\"") == "\"/a b/\\$$x\\`\\\"\""
+}
+
+test "worker limits" {
+    assert worker_cmd(Settings { celery_concurrency: 2, celery_max_tasks: 50 }, "q") == "celery -A common.celery worker --loglevel=INFO -Q q --concurrency=2 --max-tasks-per-child=50"
+    assert worker_cmd(Settings {}, "") == "celery -A common.celery worker --loglevel=INFO"
+}
+
+test "celery brings beat along" {
+    assert ordered([.Celery, .App]) == [.App, .Celery, .Beat]
+}

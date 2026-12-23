@@ -1,0 +1,26 @@
+/// Doctor reads one Rex snapshot, because a Rex update can change its output without notice and
+/// break workspace selection in `open`.
+namespace kitcore
+
+priv fn check_rex() -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !rex_available() {
+        let backend = try workspace_backend()
+        if backend is .Ok(b) && b == .Herdr { return Finding { health: .Skip, name: "rex", detail: "not installed" } }
+        let app = rex_without_program()
+        if !app.is_empty() { return warn("rex", "${app} has not set up its `rex` command", "open the Rex app") }
+        return casked(warn("rex", "not installed; `kit open` and `kit focus` need Rex", "brew install --cask rex-app"), "rex-app")
+    }
+    let got = try read_rex("", false)
+    match got {
+        .Err(e) => warn("rex", "cannot read Rex state: ${first_line(e.message)}", "open the Rex app")
+        .Ok(sessions) => {
+            for s in sessions {
+                let active = [w.id.clone() for w in s.windows if w.active].len()
+                if !s.windows.is_empty() && active != 1 {
+                    return warn("rex", "session \"${s.label}\" reports ${active} active tabs, want 1; Rex output may have changed", "KIT_TEST_REX=1 go test -run Live ./internal/liftoff")
+                }
+            }
+            ok("rex", "${sessions.len()} sessions")
+        }
+    }
+}

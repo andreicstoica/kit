@@ -1,0 +1,404 @@
+/// What `kit idle` looks at to tell whether anyone uses a worktree. Whatever cannot be read, or
+/// is not understood, counts as use.
+namespace kitcore
+
+priv const PROBE_MS: u64 = 10_000
+
+@derive(Copy)
+pub struct Recorded { service: Service, pid: i32 }
+
+/// One worktree as it is now.
+pub struct Seen {
+    name: str
+    path: str = ""
+    /// The last sign of use, in nanoseconds since 1970. Zero when there is none.
+    activity: i64
+    /// What speaks against a pause. Empty when nothing does.
+    blocked: str = ""
+    services: Vec<Recorded> = []
+    /// Changes with every edit, commit and restart. Go Kit computes the same one.
+    fingerprint: str = ""
+}
+
+priv struct Cwd { pid: i32, dir: str }
+
+priv struct Program { pid: i32, name: str, cwd: str }
+
+priv struct Report { state: str, at: i64, owner: Option<Program> }
+
+/// A pane of a Rex session.
+priv struct Block { session: str, terminal: bool, front: Option<Program>, child: Option<Program>, reports: Vec<Report> }
+
+priv struct Terminals {
+    blocks: Vec<Block>
+    /// Sessions that exist but could not be read.
+    unread: Vec<str>
+}
+
+priv const PROCESSES_LUA: str = """
+    local result = {blocks={}, unread={}}
+    local list, err = rex.call("session.attach_all", {event_scope="session"})
+    if err then error(err, 0) end
+    for _, s in ipairs(list.sessions or {}) do
+      local b, be = rex.session.list_blocks{session_id=s.session_id}
+      if be then
+        table.insert(result.unread, s.session_id)
+      else
+        for _, block in ipairs(b.blocks or {}) do
+          local out = {session_id=s.session_id, creator_name=block.creator_name}
+          if block.creator_name == "com.superlogical.terminal" then
+            local at = {session_id=s.session_id, block_id=block.block_id}
+            out.process = rex.block.call(block.creator_name, "process", at)
+            out.program_status = rex.block.call(block.creator_name, "program_status", at)
+          end
+          table.insert(result.blocks, out)
+        end
+      end
+    end
+    return result
+    """
+
+priv fn int_at(v: std.json.Value, key: str) -> i64 { std.num.parse_i64(std.json.encode(member(v, key))) ?? 0 }
+
+priv fn program_at(v: std.json.Value, key: str) -> Option<Program> {
+    let p = member(v, key)
+    let pid = int_at(p, "pid")
+    if pid > 0 && pid <= 2147483647 { .Some(Program { pid: pid.to_i32(), name: text_at(p, "name"), cwd: text_at(p, "cwd") }) } else { .None }
+}
+
+/// A time in nanoseconds since 1970, or zero.
+priv fn time_at(v: std.json.Value, key: str) -> i64 {
+    let at: Option<std.time.Timestamp> = try std.time.parse_rfc3339(text_at(v, key))
+    if at is .Some(t) && t.ns > 0 { t.ns } else { 0 }
+}
+
+priv fn parse_terminals(text: str) -> Terminals fails { Problem } {
+    let doc = parse_json(text, "Rex state")?
+    // Lua writes an empty table as `{}`. Anything else would hide what is there.
+    for key in ["blocks", "unread"] {
+        let v = member(doc, key)
+        if !(v is .List { .. }) && !(v is .Object { .. }) { fail Problem { message: "parse Rex state: no list of ${key} in the answer" } }
+    }
+    let out = Terminals { blocks: [], unread: [] }
+    for b in list_at(doc, "blocks")? {
+        let process = member(b, "process")
+        let reports: Vec<Report> = []
+        for r in list_at(member(b, "program_status"), "records")? {
+            reports.push(Report { state: text_at(r, "state"), at: time_at(r, "updated_at"), owner: program_at(r, "owner") })
+        }
+        out.blocks.push(Block {
+            session: text_at(b, "session_id"), terminal: text_at(b, "creator_name") == "com.superlogical.terminal"
+            front: program_at(process, "foreground"), child: program_at(process, "child"), reports
+        })
+    }
+    for id in list_at(doc, "unread")? { if id is .Str { value } { out.unread.push(value.clone()) } }
+    out
+}
+
+priv fn read_terminals() -> Terminals needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    parse_terminals(run_rex(["do", "-e", PROCESSES_LUA], false)?)?
+}
+
+priv fn is_shell(p: Option<Program>) -> bool {
+    let .Some(q) = p else { return false }
+    let name = base_name(q.name)
+    let bare = if name.starts_with("-") { name[1..name.len()].clone() } else { name }
+    bare == "zsh" || bare == "bash" || bare == "sh" || bare == "fish" || bare == "login"
+}
+
+/// Adds what may run in the panes of a worktree to `allowed`, and returns what must not.
+priv fn terminal_use(t: Terminals, session: str, path: str, mut allowed: Vec<i32>, mut activity: i64) -> str needs { std.sys.Fs } {
+    if !session.is_empty() && t.unread.contains(session) { return "terminal activity unavailable" }
+    for b in t.blocks {
+        let here = if b.front is .Some(p) { inside(p.cwd, path) } else { false }
+        if b.session != session && !here { continue }
+        let .Some(front) = b.front else { return "unknown terminal activity" }
+        if !b.terminal { return "unknown terminal activity" }
+        if is_shell(b.child) && b.child is .Some(c) { allowed.push(c.pid) }
+        if is_shell(b.front) { allowed.push(front.pid); continue }
+        let known = false
+        for r in b.reports {
+            let .Some(owner) = r.owner else { continue }
+            if owner.pid != front.pid || owner.name != front.name { continue }
+            if r.at == 0 { return "unknown agent activity" }
+            if r.state != "idle" && r.state != "done" { return "agent is ${r.state}" }
+            known = true
+            if r.at > activity { activity = r.at }
+        }
+        if !known { return "unknown agent or foreground job activity" }
+        allowed.push(front.pid)
+    }
+    ""
+}
+
+/// A login shell can sit between a terminal and a known idle agent. Lets in the processes that
+/// connect two allowed ones, and never their other children.
+priv fn allow_between(table: Procs, mut allowed: Vec<i32>) {
+    for start in allowed.clone() {
+        let chain: Vec<i32> = []
+        let at = start
+        while chain.len() < 64 {
+            let .Some(p) = table.find(at) else { break }
+            if p.ppid <= 1 || p.ppid == at { break }
+            if allowed.contains(p.ppid) { for c in chain { allowed.push(c) }; break }
+            chain.push(p.ppid)
+            at = p.ppid
+        }
+    }
+}
+
+priv fn lsof(args: Vec<str>) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    let argv: Vec<str> = ["/usr/sbin/lsof", "-nP"]
+    for a in args { argv.push(a.clone()) }
+    // Not in this directory, where lsof would find itself at work.
+    bounded_in("/", argv, [], PROBE_MS, "lsof")?
+}
+
+/// std has no `getuid`.
+priv fn user_id() -> str needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    let out = bounded(["/usr/bin/id", "-u"], [], PROBE_MS, "id")?
+    let id = out.stdout.trim().clone()
+    if !succeeded(out) || number(id).is_none() { fail Problem { message: "cannot tell which user this is" } }
+    id
+}
+
+priv fn parse_cwds(text: str) -> Vec<Cwd> {
+    let out: Vec<Cwd> = []
+    let pid: i32 = 0
+    for line in text.lines() {
+        if line.starts_with("p") { pid = number(line[1..line.len()]) ?? 0 }
+        else if line.starts_with("n") && pid > 0 { out.push(Cwd { pid, dir: line[1..line.len()].clone() }) }
+    }
+    out
+}
+
+/// Where each of the user's processes works.
+priv fn read_cwds() -> Vec<Cwd> needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    let out = lsof(["-a", "-u", user_id()?, "-d", "cwd", "-Fpn"])?
+    if !succeeded(out) { fail Problem { message: "lsof failed: ${said(out)}" } }
+    parse_cwds(out.stdout)
+}
+
+/// Who is connected to `port`. `lsof` says "nobody" by failing without a word.
+priv fn clients(port: u16) -> str needs { std.sys.Env, std.sys.Process } {
+    let got = try lsof(["-iTCP:${port}", "-sTCP:ESTABLISHED", "-t"])
+    let .Ok(out) = got else { return "client activity unavailable" }
+    if !out.stdout.is_empty() { return "open client connection" }
+    if succeeded(out) || (out.status == std.sys.Exit.Code { code: 1 } && out.stderr.is_empty()) { "" } else { "client activity unavailable" }
+}
+
+/// Whether the worktree's own Celery worker has something to do.
+priv fn worker_use(c: Config, name: str, path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
+    let broker = plan_broker(name, path).broker
+    if broker.vhost.is_none() { return "shared or unmanaged worker" }
+    // One that sends its tasks to another broker is not seen by asking this one.
+    for s in all_services() {
+        if s.is_backend() && recorded_alive(name, s) && recorded_broker(name, s) != broker_url(broker) { return "worker broker ownership changed" }
+    }
+    let extra = broker_env(broker)
+    extra.push("environment=dev")
+    let celery = std.path.join(venv(c.settings), "bin/celery")
+    let got = try bounded_in(std.path.join(path, "backend"), [celery, "-A", "common.celery", "inspect", "active", "--json", "--timeout", "2"], extra, PROBE_MS, "celery")
+    let .Ok(out) = got else { return "worker task activity unavailable" }
+    if !succeeded(out) { return "worker task activity unavailable" }
+    active_tasks(out.stdout)
+}
+
+priv fn active_tasks(text: str) -> str {
+    let got = try parse_json(text, "Celery's answer")
+    let .Ok(.Object { keys, values }) = got else { return "worker task activity unknown" }
+    if keys.len() == 0 { return "worker task activity unknown" }
+    for i in 0..values.len() {
+        let .List { items } = values.get(i) else { return "worker task activity unknown" }
+        if items.len() > 0 { return "worker has active tasks" }
+    }
+    ""
+}
+
+/// A digest of the commit and of every changed file's size and time.
+priv fn code_print(path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let status = bounded_in(path, ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"], ["GIT_OPTIONAL_LOCKS=0"], PROBE_MS, "git status")?
+    if !succeeded(status) { fail Problem { message: "git status: ${said(status)}" } }
+    let head = bounded_in(path, ["git", "rev-parse", "HEAD"], [], PROBE_MS, "git rev-parse")?
+    if !succeeded(head) { fail Problem { message: "git rev-parse: ${said(head)}" } }
+    let add = "${head.stdout}${status.stdout}"
+    let entries = status.stdout.split("\0")
+    let i: u64 = 0
+    while i < entries.len() {
+        let entry = entries[i]
+        i = i + 1
+        if entry.len() < 4 { continue }
+        // A rename is followed by the old name.
+        if entry[0..2].contains("R") || entry[0..2].contains("C") { i = i + 1 }
+        let file = entry[3..entry.len()].clone()
+        if file.starts_with("/") || file.split("/").contains("..") { fail Problem { message: "git returned a path outside the worktree" } }
+        let full = std.path.join(path, file)
+        try {
+            let st = std.sys.Fs.lstat(full)?
+            add.push("${file}:${st.len}:${st.modified.ns}\0")
+        } catch {
+            std.sys.IoError { kind, path: _ } => { if kind != std.sys.IoKind.NotFound { fail Problem { message: "${full}: ${std.sys.IoKind.message(kind)}" } } }
+        }
+    }
+    sha256_of(add)
+}
+
+/// What everything on this machine is doing, read once for all worktrees.
+priv struct Scene {
+    table: Result<Procs, Problem>
+    cwds: Result<Vec<Cwd>, Problem>
+    terminals: Result<Terminals, Problem>
+}
+
+/// Every worktree in the config, by name.
+pub fn observe(l: Layout) -> Vec<Seen>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys }
+    fails { Problem }
+{
+    let c = load_config()?
+    let scene = Scene { terminals: try read_terminals(), cwds: try read_cwds(), table: try Procs.read() }
+    let all = [w.clone() for w in c.worktrees]
+    all.sort_by { a, b => a.name.cmp(b.name) }
+    [look(c, l, w, scene) for w in all]
+}
+
+priv fn look(c: Config, l: Layout, w: Worktree, scene: Scene) -> Seen needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
+    let o = Seen { name: w.name.clone(), activity: w.last_used }
+    o.blocked = why_not(c, l, w, scene, mut o)
+    o
+}
+
+/// Fills in `o` and returns what speaks against a pause.
+priv fn why_not(c: Config, l: Layout, w: Worktree, scene: Scene, mut o: Seen) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
+    if w.name == "master" || w.cleanup_pending || w.parked { return "protected workspace" }
+    let found = try l.path_of(c, w.name)
+    let .Ok(path) = found else { return "workspace path is unknown or protected" }
+    if real_path(path) == real_path(l.master) { return "workspace path is unknown or protected" }
+    o.path = path.clone()
+    let .Ok(table) = scene.table else { return "process activity unavailable" }
+    for s in all_services() {
+        if read_pid(w.name, s) is .Some(pid) && table.find(pid).is_some() { o.services.push(Recorded { service: s, pid }) }
+    }
+    if o.services.is_empty() { return "no recorded services running" }
+    let .Ok(terminals) = scene.terminals else { return "terminal activity unavailable" }
+    let .Ok(cwds) = scene.cwds else { return "job activity unavailable" }
+
+    let allowed: Vec<i32> = [table.own_pid]
+    for r in o.services {
+        let tag = service_tag(w.name, r.service)
+        if !owns(table, cwds, r.pid, tag, path) { return "service ownership is unknown" }
+        for p in table.tree(.Some(r.pid), tag).pids { allowed.push(p) }
+        if recorded_start(w.name, r.service) is .Some(at) && at.ns > o.activity { o.activity = at.ns }
+    }
+    let use = terminal_use(terminals, w.rex_session, path, mut allowed, mut o.activity)
+    if !use.is_empty() { return use }
+    allow_between(table, mut allowed)
+    for d in cwds {
+        if !allowed.contains(d.pid) && inside(d.dir, path) { return "job or editor process ${d.pid} is present" }
+    }
+    // The ports of slot 0 are master's.
+    if w.slot == 0 { return "client activity unavailable" }
+    let ports = Ports.for_slot(w.slot)
+    for r in o.services {
+        if r.service.port(ports) is .Some(port) {
+            let who = clients(port)
+            if !who.is_empty() { return who }
+        }
+    }
+    if [r.pid for r in o.services if r.service == .Celery || r.service == .Beat].len() > 0 {
+        let busy = worker_use(c, w.name, path)
+        if !busy.is_empty() { return busy }
+    }
+    let code = try code_print(path)
+    match code {
+        .Err(e) => "code activity unavailable: ${e.message}"
+        .Ok(print) => {
+            let ids = ["${r.service.id()}:${r.pid}" for r in o.services]
+            ids.sort()
+            o.fingerprint = "${print}/${path}/${std.text.join(ids, ",")}/${w.rex_session}"
+            ""
+        }
+    }
+}
+
+/// Whether `pid` is the service that Kit started for the worktree at `path`. Stricter than `pause`:
+/// it must carry the tag, lead its own group and work inside the worktree. The tag names only the
+/// worktree, so a process elsewhere with the same tag belongs to another setup, and then nothing
+/// is certain.
+priv fn owns(table: Procs, cwds: Vec<Cwd>, pid: i32, tag: str, path: str) -> bool needs { std.sys.Fs } {
+    let .Some(p) = table.find(pid) else { return false }
+    if p.pgid != pid || !table.tagged(pid, tag) { return false }
+    let seen = false
+    for d in cwds {
+        if d.pid != pid && !table.tagged(d.pid, tag) { continue }
+        if !inside(d.dir, path) { return false }
+        if d.pid == pid { seen = true }
+    }
+    seen
+}
+
+test "working directories pair with the process before them" {
+    let all = parse_cwds("p10\nfcwd\nn/a b\np11\nfcwd\nn/c\n")
+    assert all.len() == 2 && all[0].pid == 10 && all[0].dir == "/a b" && all[1].pid == 11
+}
+
+test "tasks count as use, and so does an answer that is not understood" {
+    assert active_tasks("{\"w@1\": []}") == ""
+    assert active_tasks("{\"w@1\": [], \"w@2\": [{\"id\": \"x\"}]}") == "worker has active tasks"
+    for bad in ["", "{}", "[]", "{\"w\": {}}", "{\"w\": null}", "Error: no nodes"] { assert active_tasks(bad) == "worker task activity unknown" }
+}
+
+priv fn pane_json(front: str, records: str) -> str {
+    "{\"blocks\":[{\"session_id\":\"s:1\",\"creator_name\":\"com.superlogical.terminal\",\"process\":{\"child\":{\"pid\":4,\"name\":\"-zsh\"},\"foreground\":${front}},\"program_status\":{\"records\":${records}}}],\"unread\":{}}"
+}
+
+priv fn record_json(state: str, owner: str) -> str { "[{\"state\":\"${state}\",\"updated_at\":\"2026-01-02T03:04:05Z\",\"owner\":${owner}}]" }
+
+priv fn use_of(text: str, mut allowed: Vec<i32>, mut at: i64) -> str needs { std.sys.Fs } fails { Problem } {
+    terminal_use(parse_terminals(text)?, "s:1", "/w", mut allowed, mut at)
+}
+
+test "a terminal's status must come from the program in front" {
+    provide { std.sys.MemFs } {
+        let agent = "{\"pid\":7,\"name\":\"claude\",\"cwd\":\"/w\"}"
+        let allowed: Vec<i32> = []
+        let at: i64 = 0
+        assert use_of(pane_json(agent, record_json("idle", agent)), mut allowed, mut at)? == ""
+        assert allowed == [4, 7] && at > 0
+        assert use_of(pane_json(agent, record_json("working", agent)), mut allowed, mut at)? == "agent is working"
+        assert use_of(pane_json(agent, record_json("idle", "{\"pid\":8,\"name\":\"claude\"}")), mut allowed, mut at)? == "unknown agent or foreground job activity"
+        assert use_of(pane_json(agent, record_json("idle", "{\"pid\":7,\"name\":\"vim\"}")), mut allowed, mut at)? == "unknown agent or foreground job activity"
+        assert use_of(pane_json(agent, "{}"), mut allowed, mut at)? == "unknown agent or foreground job activity"
+        assert use_of(pane_json("null", "{}"), mut allowed, mut at)? == "unknown terminal activity"
+        assert use_of(pane_json("{\"pid\":4,\"name\":\"/bin/zsh\"}", "{}"), mut allowed, mut at)? == ""
+        // A session that Rex lists but cannot show.
+        assert use_of("{\"blocks\":{},\"unread\":[\"s:1\"]}", mut allowed, mut at)? == "terminal activity unavailable"
+        assert use_of("{\"blocks\":{},\"unread\":[\"s:2\"]}", mut allowed, mut at)? == ""
+        for bad in ["{}", "[]", "{\"blocks\":null,\"unread\":{}}", "{\"blocks\":123,\"unread\":{}}", "{\"blocks\":{\"a\":1},\"unread\":{}}", "{\"blocks\":[]}"] { assert (try parse_terminals(bad)) is .Err(_) }
+    }
+}
+
+test "only the ancestors between two known processes are let in" {
+    // 10 terminal shell, 11 login shell, 12 agent, 13 a job beside it, 14 a job below the agent.
+    let t = table("10 1 10 S 01:00\n11 10 11 S 01:00\n12 11 11 S 01:00\n13 11 11 S 01:00\n14 12 11 S 01:00\n", "")
+    let allowed: Vec<i32> = [10, 12]
+    allow_between(t, mut allowed)
+    allowed.sort()
+    assert allowed == [10, 11, 12]
+    // Without a known ancestor nothing is added.
+    let alone: Vec<i32> = [12]
+    allow_between(t, mut alone)
+    assert alone == [12]
+}
+
+test "a service is ours only with its tag, its own group and a place in the worktree" {
+    provide { std.sys.MemFs } {
+        let t = table("10 1 10 S 01:00\n11 10 10 S 01:00\n20 1 20 S 01:00\n", "10 node KIT_SERVICE=a/api\n20 node KIT_SERVICE=a/api\n")
+        assert owns(t, [Cwd { pid: 10, dir: "/w/backend" }], 10, "KIT_SERVICE=a/api", "/w")
+        assert !owns(t, [Cwd { pid: 10, dir: "/other" }], 10, "KIT_SERVICE=a/api", "/w")
+        assert !owns(t, [], 10, "KIT_SERVICE=a/api", "/w")
+        assert !owns(t, [Cwd { pid: 11, dir: "/w" }], 11, "KIT_SERVICE=a/api", "/w")
+        // Another setup has a worktree of the same name.
+        assert !owns(t, [Cwd { pid: 10, dir: "/w/backend" }, Cwd { pid: 20, dir: "/elsewhere/a" }], 10, "KIT_SERVICE=a/api", "/w")
+    }
+}

@@ -1,0 +1,113 @@
+/// Records whose worktree is gone. Cleaning one never deletes its branch, because the folder may
+/// have been removed by hand while its commits are still wanted.
+namespace kitcore
+
+pub struct Orphan {
+    name: str
+    pending: bool = false
+    /// What goes, in Go Kit's words.
+    resources: Vec<str>
+    /// Git's entry for the missing folder, when it still has one.
+    git_path: str = ""
+    /// The database of its own that is dropped.
+    database: Option<OwnDatabase> = .None
+    /// Why it is left alone. Empty when it can be cleaned.
+    kept: str = ""
+}
+
+/// Whether nothing is at `path`. Fails when that cannot be told, which is not the same.
+priv fn absent(path: str) -> bool needs { std.sys.Fs } fails { Problem } {
+    try { !std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "check ${path}: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+/// Configured worktrees that Git no longer has. A moved one is found by its branch or path, and a
+/// locked one may be on a disk that is not mounted, so neither counts.
+pub fn find_orphans(c: Config, l: Layout) -> Vec<Orphan>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { Problem }
+{
+    if !l.master_is_repo() { fail Problem { message: "master repo not found at ${l.master}" } }
+    let all = l.checkouts()
+    // Without the list, every record would look left behind.
+    if all.is_empty() { fail Problem { message: "git cannot list the worktrees of ${l.master}" } }
+    let master = real_path(l.master)
+    let live: Vec<Checkout> = []
+    let gone: Vec<Checkout> = []
+    for k in all {
+        if k.bare || real_path(k.path) == master { continue }
+        if absent(k.path)? && !k.locked { gone.push(k.clone()) } else { live.push(k.clone()) }
+    }
+    let out: Vec<Orphan> = []
+    for w in c.worktrees {
+        if w.name == "master" { continue }
+        if ![k.path.clone() for k in live if matches(k, w)].is_empty() { continue }
+        if [p.clone() for p in [w.path.clone(), l.new_path(w.name), std.path.join(l.root, "liftoff-${w.name}")] if !p.is_empty() && !absent(p)?].len() > 0 { continue }
+        let o = Orphan { name: w.name.clone(), pending: w.cleanup_pending, resources: ["config"] }
+        for k in gone {
+            // One that was moved before it was deleted has only its branch in common.
+            if matches(k, w) && (o.git_path.is_empty() || k.name() == w.name) { o.git_path = k.path.clone() }
+        }
+        if !o.git_path.is_empty() { o.resources.push("Git record") }
+        let path = if w.path.is_empty() { l.new_path(w.name) } else { w.path.clone() }
+        let fate = try l.database_fate(c, w, path)
+        match fate {
+            .Ok(f) => if f.drops is .Some(d) {
+                o.database = .Some(d.clone())
+                o.resources.push("db")
+                // There is no settings file left to look at, and no screen to ask on.
+                if !d.proven { o.kept = "only its name says that database ${d.name} is its own; use `kit wash ${w.name}` to decide" }
+            }
+            .Err(e) => o.kept = e.message.clone()
+        }
+        if (w.cleanup_removes_tabs ?? true) && !l.tab_files(c, w.name).is_empty() { o.resources.push("gtab") }
+        if exists(run_dir(w.name)) { o.resources.push("run state") }
+        if has_session(w, if w.path.is_empty() { l.new_path(w.name) } else { w.path.clone() }) { o.resources.push("terminal session") }
+        out.push(o)
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+priv fn matches(k: Checkout, w: Worktree) -> bool needs { std.sys.Fs } {
+    k.name() == w.name || (!w.branch.is_empty() && k.branch == w.branch) || (!w.path.is_empty() && real_path(k.path) == real_path(w.path))
+}
+
+/// Cleans what is left of `name`, after looking again under its lock.
+/// `halt` takes effect between two steps.
+pub fn reconcile(l: Layout, name: str, halt: || -> bool, hear: |str| -> ())
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let held = lock_database(name)?
+    defer held.release()
+    let c = load_config()?
+    let found: Option<Orphan> = .None
+    for o in find_orphans(c, l)? { if o.name == name { found = .Some(o.clone()) } }
+    let .Some(o) = found else { fail Problem { message: "${name} has a worktree again, or its record is already gone" } }
+    if !o.kept.is_empty() { fail Problem { message: o.kept.clone() } }
+    let w = c.find(name) ?? Worktree { name: name.clone() }
+    go_on(halt)?
+    // First, because a session that cannot be closed must keep its record.
+    let path = if w.path.is_empty() { l.new_path(name) } else { w.path.clone() }
+    if o.resources.contains("terminal session") { close_workspaces(name, path, "")? }
+    let doubt = import_doubt(name, path)
+    if !doubt.is_empty() { hear(doubt) }
+    go_on(halt)?
+    if !o.git_path.is_empty() {
+        run_logged(wash_log()?, l.master, ["git", "worktree", "remove", "--force", o.git_path.clone()], { => false }, hear)?
+    }
+    go_on(halt)?
+    stop_everything(name, w.slot, hear)?
+    go_on(halt)?
+    remove_run_dir(name)?
+    if o.resources.contains("gtab") { for f in l.tab_files(c, name) { remove_file(f)? } }
+    go_on(halt)?
+    if o.database is .Some(d) { drop_database(l, name, path, d, wash_log()?, hear)? }
+    forget_worktree(name)?
+}
+
+priv fn go_on(halt: || -> bool) fails { Problem } {
+    if halt() { fail Problem { message: "stopped; run `kit reconcile` again to finish" } }
+}

@@ -1,0 +1,6 @@
+/// Kit's behavior without any user interface. Both `kit` and the GUI build on it.
+Package {
+    name: "kitcore"
+    ffi: Ffi {}
+    deps: [Dep { name: "toml", source: .Blood }]
+}

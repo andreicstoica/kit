@@ -1,0 +1,163 @@
+/// `open`, `swap`, `focus` and `close`.
+namespace bkit
+
+/// How the user lands in the terminal session once it exists.
+@derive(Copy, Eq)
+pub enum Connect { Ghostty, Attach, Stay }
+
+/// What to do with a chosen place.
+priv struct OpenWith {
+    command: str
+    layout: str = ""
+    detailed: bool = false
+    connect: Connect = .Attach
+}
+
+/// Runs one page until it is answered.
+priv fn ask_page(mut o: Opener, d: Desk) needs { Machine, Terminal } fails { kitcore.Problem } {
+    let end = session(mut o, d, .None, 100,
+        { st, v, dark => let a = area(mut v); show(mut v, st.picker.lines(a.0, a.1), dark) },
+        { _, _ => Reply.Nothing },
+        { st, k => st.key(k) })
+    end.check()?
+}
+
+/// The layout for a first Herdr workspace, asked only when nobody chose one and there is a
+/// terminal to ask in. Nothing when the user leaves the question.
+priv fn herdr_layout(name: str, path: str, asked: str, command: str, d: Desk) -> Option<str>
+    needs { Machine, Terminal, std.sys.Stdio }
+    fails { kitcore.Problem }
+{
+    if !asked.is_empty() || !interactive() || kitcore.herdr_has_workspace(name, path)? { return .Some(asked.clone()) }
+    let o = Opener.layouts(command, name)
+    ask_page(mut o, d)?
+    if !o.answered { return .None }
+    .Some(if o.detailed { "detailed" } else { "simple" })
+}
+
+priv fn connect_herdr(name: str, id: str, connect: Connect)
+    needs { Machine, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    match connect {
+        .Attach => { say("opened ${name} in Herdr (${id})")?; kitcore.attach_herdr()? }
+        .Stay => say("focused ${name} in Herdr (${id})")?
+        .Ghostty => {
+            let went = try kitcore.herdr_in_ghostty()
+            say(if went is .Ok(_) { "opened ${name} in Herdr (${id})" } else { "opened ${name} in Herdr (${id}); attach with `kit open --herdr ${name}`" })?
+        }
+    }
+}
+
+priv fn open_rex_for(name: str, path: str, layout: str, focus: bool)
+    needs { Machine, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let id = kitcore.open_rex(name, path, layout)?
+    if focus {
+        let went = try kitcore.focus_rex(id)
+        if went is .Err(e) { fail kitcore.Problem { message: "Rex workspace ${id} is ready; automatic selection failed (select it manually in Rex): ${e.message}" } }
+    }
+    say("opened ${name} in Rex (${id})")?
+}
+
+priv fn open_in(name: str, t: kitcore.OpenTarget, how: OpenWith, d: Desk)
+    needs { Machine, Terminal, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let path = d.layout.path_of(d.config, name)?
+    match t.kind {
+        .Editor => {
+            kitcore.launch_editor(t, path)?
+            if (try kitcore.touch_last_used(name)) is .Err(_) {}
+            say("opened ${path} in ${t.name}")?
+        }
+        .Ghostty => {
+            kitcore.open_ghostty(name, path, how.detailed)?
+            say("opened ${name} workspace (ghostty)")?
+        }
+        .Rex => open_rex_for(name, path, how.layout, true)?
+        .Herdr => {
+            let .Some(layout) = herdr_layout(name, path, how.layout, how.command, d)? else { return }
+            connect_herdr(name, kitcore.open_herdr(name, path, layout)?, how.connect)?
+        }
+    }
+}
+
+priv fn editor_named(name: str) -> kitcore.OpenTarget needs { std.sys.Env, std.sys.Fs } fails { kitcore.Problem } {
+    let .Some(t) = kitcore.resolve_editor(name) else { fail kitcore.Problem { message: "editor \"${name}\" not on PATH or in /Applications" } }
+    t
+}
+
+/// `open` and `swap`: the flags name a place; without one, a page offers them all.
+priv fn open(name: Option<str>, how: OpenWith, editor: Option<str>, rex: bool, herdr: bool, workspace: bool, d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let flags = [x for x in [editor.is_some(), rex, herdr, workspace] if x].len()
+    if flags > 1 { fail kitcore.Problem { message: "choose one open target: editor (--editor), Rex (--rex), Herdr (--herdr), or Ghostty workspace (--workspace)" } }
+    let all = kitcore.open_targets()
+    let lone = kitcore.lone_editor(all)
+    if flags == 0 && lone.is_none() {
+        if !interactive() { fail kitcore.Problem { message: "where? Use --editor or, with `kit open`, --rex or --herdr" } }
+        let named = if name.is_some() { wash_target(name, d.config, d.layout)? } else { d.layout.containing(std.sys.cwd()?) ?? "" }
+        if !named.is_empty() { let _ = d.layout.path_of(d.config, named)? }
+        return run_home(how.command, [], named, how.layout, d, p)?
+    }
+    let .Some(who) = named(name, how.command, d)? else { return }
+    let t = if editor is .Some(e) { editor_named(e)? }
+        else if rex { kitcore.OpenTarget { name: "Rex", desc: "", kind: .Rex } }
+        else if herdr { kitcore.OpenTarget { name: "Herdr", desc: "", kind: .Herdr } }
+        else if workspace { kitcore.OpenTarget { name: "Ghostty", desc: "", kind: .Ghostty } }
+        else if lone is .Some(one) { one.clone() }
+        else { return };
+    open_in(who, t, how, d)?
+}
+
+/// Makes a worktree the active one: its configured terminal session, and an editor if asked.
+priv fn focus(name: Option<str>, editor: str, ghostty: bool, no_attach: bool, layout: str, backend: str, d: Desk)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let .Some(who) = named(name, "focus", d)? else { return }
+    let path = d.layout.path_of(d.config, who)?
+    let picked = if backend.is_empty() { kitcore.workspace_backend()? } else { kitcore.parse_backend(backend)? }
+    if picked == .Rex {
+        if ghostty { fail kitcore.Problem { message: "--ghostty requires the herdr backend; choose --backend herdr" } }
+        if !editor.is_empty() { kitcore.launch_editor(editor_named(editor)?, path)? }
+        return open_rex_for(who, path, layout, !no_attach)?
+    }
+    let .Some(tabs) = herdr_layout(who, path, layout, "focus", d)? else { return }
+    let id = kitcore.open_herdr(who, path, tabs)?
+    if !editor.is_empty() { kitcore.launch_editor(editor_named(editor)?, path)? }
+    connect_herdr(who, id, if ghostty { .Ghostty } else if no_attach { .Stay } else { .Attach })?
+}
+
+priv fn close(name: Option<str>, backend: str, d: Desk)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let .Some(who) = named(name, "close", d)? else { return }
+    // A session outlives a removed folder, so a recorded worktree can be closed without one.
+    let found = try d.layout.path_of(d.config, who)
+    let path = match found {
+        .Ok(p) => p.clone()
+        .Err(e) => {
+            let .Some(w) = d.config.find(who) else { fail kitcore.Problem { message: e.message.clone() } }
+            if w.path.is_empty() { d.layout.new_path(who) } else { w.path.clone() }
+        }
+    }
+    if backend.is_empty() {
+        kitcore.close_workspaces(who, path, "")?
+        let doubt = kitcore.import_doubt(who, path)
+        if !doubt.is_empty() { fail kitcore.Problem { message: doubt } }
+        return say("closed managed terminal workspaces for ${who}")?
+    }
+    let picked = kitcore.parse_backend(backend)?
+    if picked == .Rex {
+        kitcore.close_rex(who, path, "")?
+        let doubt = kitcore.import_doubt(who, path)
+        if !doubt.is_empty() { fail kitcore.Problem { message: doubt } }
+    } else { kitcore.close_herdr(who, path)? }
+    say("closed ${picked.id()} workspace for ${who}")?
+}

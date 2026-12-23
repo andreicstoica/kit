@@ -1,0 +1,53 @@
+namespace kitcore
+
+/// A message meant for the person running the command.
+@derive(Eq)
+pub struct Problem { message: str }
+
+/// Trims, lowercases and drops a leading `liftoff-`.
+pub fn normalize(input: str) -> str {
+    let s = std.text.ascii_lower_str(input.trim())
+    if s.starts_with("liftoff-") { s["liftoff-".len()..s.len()].clone() } else { s }
+}
+
+priv fn is_kebab(name: str) -> bool {
+    let dash = true
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '-' {
+            if dash { return false }
+            dash = true
+        } else {
+            if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) { return false }
+            dash = false
+        }
+    }
+    !dash
+}
+
+pub fn validate(name: str) fails { Problem } {
+    if name.is_empty() { fail Problem { message: "name is empty" } }
+    if name == "master" || name == "main" { fail Problem { message: "name conflicts with main branch" } }
+    if name.len() > 60 { fail Problem { message: "name too long (max 60 chars)" } }
+    if !is_kebab(name) {
+        fail Problem { message: "name must be kebab-case: lowercase letters, digits, single dashes" }
+    }
+}
+
+priv fn problem_with(name: str) -> str {
+    try { validate(name)?; "" } catch { Problem { message } => message }
+}
+
+test "normalize strips the prefix in any case" {
+    assert normalize("  Liftoff-Login-Fix ") == "login-fix"
+    assert normalize("plain") == "plain"
+}
+
+test "validate accepts kebab-case only" {
+    assert problem_with("login-fix2") == ""
+    for bad in ["-a", "a-", "a--b", "A", "a_b", "é"] {
+        assert problem_with(bad).starts_with("name must be kebab-case")
+    }
+    assert problem_with("") == "name is empty"
+    assert problem_with("main") == "name conflicts with main branch"
+}

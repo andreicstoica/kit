@@ -1,0 +1,386 @@
+/// Rebuilds Herdr workspaces as Rex sessions. Only shells are made: programs that run in Herdr stay
+/// there. Every ID is saved before the next step, so that a second run goes on where one stopped.
+namespace kitcore
+
+priv const IMPORT_WINDOW_LUA: str = """
+    local a = rex.args
+    local w, err = rex.session.new_window{layout=rex.layout.block{flavor="com.superlogical.terminal.shell", options={cwd=a.cwd}}, window_label=a.marker, focus=false}
+    if err then error(err, 0) end
+    return {window_id=w.window_id, block_ids=w.block_ids or {}}
+    """
+
+priv const IMPORT_SPLIT_LUA: str = """
+    local a = rex.args
+    local s, err = rex.session.new_split{anchor_id=a.anchor, direction="horizontal", side="after", focus=false, layout=rex.layout.block{flavor="com.superlogical.terminal.shell", options={cwd=a.cwd}}}
+    if err then error(err, 0) end
+    local id = s.block_ids and s.block_ids[1]
+    if not id then error("split returned no block id", 0) end
+    return {block_id=id}
+    """
+
+priv const IMPORT_LABEL_LUA: str = """
+    local a = rex.args
+    local _, e = rex.session.set_window_label{window_id=a.window_id, label=a.label}
+    if e then error(e, 0) end
+    return true
+    """
+
+/// Which Rex ID each Herdr ID became, and the checkout of each workspace. Go Kit shares the file.
+/// It holds no text of any terminal.
+priv struct ImportMap {
+    workspaces: Vec<(str, str)> = []
+    tabs: Vec<(str, str)> = []
+    panes: Vec<(str, str)> = []
+    checkouts: Vec<(str, str)> = []
+}
+
+priv fn entry(all: Vec<(str, str)>, key: str) -> str {
+    for x in all { if x.0 == key { return x.1.clone() } }
+    ""
+}
+
+/// Whether any key leads to `value`.
+priv fn leads_to(all: Vec<(str, str)>, value: str) -> bool {
+    for x in all { if x.1 == value { return true } }
+    false
+}
+
+priv fn put(mut all: Vec<(str, str)>, key: str, value: str) {
+    for i in 0..all.len() { if all[i].0 == key { all[i] = (key.clone(), value.clone()); return } }
+    all.push((key.clone(), value.clone()))
+}
+
+priv fn entries_at(doc: std.json.Value, key: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if member(doc, key) is .Object { keys, values } {
+        for i in 0..keys.len() { if values.get(i) is .Str { value } { out.push((keys.get(i).clone(), value.clone())) } }
+    }
+    out
+}
+
+priv fn import_map_path() -> str needs { std.sys.Env } { std.path.join(state_dir(), "rex-import.json") }
+
+priv fn load_import_map() -> ImportMap needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let path = import_map_path()
+    if !exists(path) { return ImportMap {} }
+    let doc = parse_json(read_file(path)?, "Rex import map")?
+    ImportMap { workspaces: entries_at(doc, "workspaces"), tabs: entries_at(doc, "tabs"), panes: entries_at(doc, "panes"), checkouts: entries_at(doc, "checkouts") }
+}
+
+priv fn entries_json(all: Vec<(str, str)>) -> str {
+    if all.is_empty() { return "{}" }
+    let rows = ["    ${toml_text(x.0)}: ${toml_text(x.1)}" for x in all]
+    rows.sort_by { a, b => a.cmp(b) }
+    "{\n${std.text.join(rows, ",\n")}\n  }"
+}
+
+priv fn ImportMap.save(m: ImportMap) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    let path = import_map_path()
+    make_private_dirs(state_dir())?
+    let text = "{\n  \"workspaces\": ${entries_json(m.workspaces)},\n  \"tabs\": ${entries_json(m.tabs)},\n  \"panes\": ${entries_json(m.panes)},\n  \"checkouts\": ${entries_json(m.checkouts)}\n}\n"
+    try { replace_private(path, text)? } catch {
+        std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
+    }
+}
+
+pub struct ImportPane { id: str, cwd: str, agent: str }
+
+pub struct ImportTab { id: str, label: str, panes: Vec<ImportPane> }
+
+/// What becomes of one Herdr workspace.
+pub struct ImportItem {
+    id: str
+    label: str
+    cwd: str
+    tabs: Vec<ImportTab> = []
+    warnings: Vec<str> = []
+    note: str = ""
+    /// Whether applying must refuse it. The note only explains.
+    blocked: bool = false
+}
+
+pub struct ImportPlan {
+    items: Vec<ImportItem>
+    /// False when Rex could not be asked about sessions that are in the way.
+    checked: bool
+}
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    let got = try std.sys.Fs.stat(real_path(path))
+    if got is .Ok(s) { s.kind == std.sys.FileKind.Dir } else { false }
+}
+
+/// Only the workspace whose ID or label is `asked`, or all of them.
+priv fn only_space(h: Herd, asked: str) -> Herd fails { Problem } {
+    let spaces = [s.clone() for s in h.spaces if asked.is_empty() || s.id == asked || s.label == asked]
+    if spaces.is_empty() && !asked.is_empty() { fail Problem { message: "Herdr workspace \"${asked}\" not found" } }
+    let ids = [s.id.clone() for s in spaces]
+    let tabs = [t.clone() for t in h.tabs if ids.contains(t.space)]
+    let shown = [t.id.clone() for t in tabs]
+    Herd { spaces, tabs, panes: [p.clone() for p in h.panes if ids.contains(p.space) || shown.contains(p.tab)] }
+}
+
+/// The checkout that Herdr names, else the first folder that one of its panes is in.
+priv fn root_of(h: Herd, s: Space) -> str needs { std.sys.Fs } {
+    if is_dir(s.checkout) { return s.checkout.clone() }
+    for p in h.panes { if p.space == s.id && is_dir(p.cwd) { return p.cwd.clone() } }
+    ""
+}
+
+/// Plans without changing anything. `live` are the sessions that Rex has now.
+priv fn plan_import(h: Herd, m: ImportMap, live: Vec<RexSession>) -> Vec<ImportItem> needs { std.sys.Fs } {
+    let known: Vec<str> = ["claude", "codex", "gemini", "opencode"]
+    let out: Vec<ImportItem> = []
+    for s in h.spaces {
+        let item = ImportItem { id: s.id.clone(), label: s.label.clone(), cwd: root_of(h, s) }
+        if item.cwd.is_empty() { item.warnings.push("its checkout folder is gone; restore it before you apply") }
+        for t in h.tabs {
+            if t.space != s.id { continue }
+            let tab = ImportTab { id: t.id.clone(), label: t.label.clone(), panes: [] }
+            for p in h.panes {
+                if p.tab != t.id { continue }
+                let cwd = item.cwd.clone()
+                if is_dir(p.cwd) && !item.cwd.is_empty() {
+                    if inside(p.cwd, item.cwd) { cwd = p.cwd.clone() } else { item.warnings.push("pane ${p.id} is in ${p.cwd}, outside the checkout; its shell starts in the checkout") }
+                }
+                let agent = p.agent.trim().clone()
+                if !agent.is_empty() && !known.contains(std.text.ascii_lower_str(agent)) { item.warnings.push("pane ${p.id} runs the unknown agent \"${agent}\"; it becomes a shell") }
+                tab.panes.push(ImportPane { id: p.id.clone(), cwd, agent })
+            }
+            item.tabs.push(move tab)
+        }
+        let saved = entry(m.workspaces, s.id)
+        let refuse = ""
+        if s.id.is_empty() || !([t.id.clone() for t in item.tabs if t.id.is_empty() || !([p.id.clone() for p in t.panes if p.id.is_empty()]).is_empty()]).is_empty() { refuse = "Herdr gave no ID for it or for something in it" }
+        else if !saved.is_empty() {
+            if by_id(live, saved).is_none() { refuse = "its Rex session ${saved} is gone; it is not made again automatically" }
+            else { item.note = "already in Rex; only missing tabs and panes are added" }
+        }
+        else if by_id(live, s.id).is_some() { refuse = "a Rex session already has its ID" }
+        else if [x.id.clone() for x in h.spaces if x.label == s.label].len() > 1 { refuse = "several Herdr workspaces have this label; rename one first" }
+        else if ([x.id.clone() for x in live if x.label == s.label]).len() > 0 { refuse = "an unrelated Rex session already has this label; rename that session first" }
+        if !refuse.is_empty() { item.blocked = true; item.note = refuse.clone() }
+        out.push(move item)
+    }
+    out
+}
+
+/// The worktrees that a workspace belongs to: those that record it, else those whose recorded
+/// folder it is. A label is never a reason.
+priv fn import_owners(c: Config, i: ImportItem) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let here = real_path(i.cwd)
+    let owners = [w.name.clone() for w in c.worktrees if w.herdr_workspace == i.id]
+    if owners.is_empty() { owners = [w.name.clone() for w in c.worktrees if w.herdr_workspace.is_empty() && !w.path.is_empty() && real_path(w.path) == here] }
+    if here == real_path(Layout.resolve(c.settings).master) { owners.push("master") }
+    owners
+}
+
+/// The plan, with every worktree that already has a session of its own refused: the import would
+/// take its place in the config, and nothing would then close it.
+priv fn checked_plan(h: Herd, m: ImportMap, live: Vec<RexSession>) -> Vec<ImportItem> needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let c = load_config()?
+    let t = load_terminal_config()?
+    let items = plan_import(h, m, live)
+    for n in 0..items.len() {
+        if items[n].blocked || !entry(m.workspaces, items[n].id).is_empty() { continue }
+        for name in import_owners(c, items[n]) {
+            if by_id(live, t.rex_id(name)).is_some() { items[n].blocked = true; items[n].note = "${name} already has Rex session ${t.rex_id(name)}" }
+        }
+    }
+    items
+}
+
+/// What `migrate rex` would do. Starts and changes nothing.
+pub fn read_import_plan(asked: str) -> ImportPlan needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let h = only_space(read_herd()?, asked)?
+    let m = load_import_map()?
+    let checked = rex_available()
+    let live: Vec<RexSession> = if checked { read_rex("", false)? } else { [] }
+    ImportPlan { items: checked_plan(h, m, live)?, checked }
+}
+
+pub fn apply_import(asked: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let held = lock_workspace("rex:import")?
+    defer unlock(move held)
+    if !rex_available() { fail Problem { message: "cannot apply: Rex is unavailable" } }
+    let h = only_space(read_herd()?, asked)?
+    if h.spaces.is_empty() { fail Problem { message: "there are no Herdr workspaces to import" } }
+    let m = load_import_map()?
+    // Planned again under the lock, because the plan that was printed may be out of date.
+    let items = checked_plan(h, m, read_rex("", false)?)?
+    for i in items {
+        if i.blocked { fail Problem { message: "cannot apply \"${i.label}\": ${i.note}" } }
+        if i.cwd.is_empty() { fail Problem { message: "cannot apply \"${i.label}\": its checkout folder is gone" } }
+    }
+    for i in items { import_space(i, mut m)? }
+}
+
+/// Makes the session if there is none, then every tab that has no window yet.
+priv fn import_space(i: ImportItem, mut m: ImportMap)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let session = entry(m.workspaces, i.id)
+    let noted = entry(m.checkouts, i.id) == i.cwd
+    put(mut m.checkouts, i.id, i.cwd)
+    // An import from before Kit noted checkouts lacks this one.
+    if !session.is_empty() && !noted { m.save()? }
+    if session.is_empty() {
+        let cwd = i.cwd.clone()
+        for t in i.tabs { if !t.panes.is_empty() { cwd = t.panes[0].cwd.clone(); break } }
+        let made = parse_json(run_rex(["new", i.label.clone(), "--cwd", cwd.clone(), "--window", "shell", "--json"], false)?, "Rex create response")?
+        session = text_at(made, "session_id")
+        if session.is_empty() { fail Problem { message: "Rex did not say which session it made for \"${i.label}\"; check the Rex app before you try again" } }
+        put(mut m.workspaces, i.id, session)
+        m.save()?
+        record_import(i, session, "")?
+    }
+    let now = read_rex_with(session, true, false)?
+    let .Some(at) = by_id(now, session) else { fail Problem { message: "Rex session ${session} for \"${i.label}\" is not in Rex's list" } }
+    if now[at].windows.is_empty() { fail Problem { message: "Rex session ${session} for \"${i.label}\" has no tabs; check it in the Rex app" } }
+    for n in 0..i.tabs.len() { import_tab(i.tabs[n], n == 0, i.cwd, now[at], mut m)? }
+    record_import(i, session, if i.tabs.is_empty() { "" } else { entry(m.tabs, i.tabs[0].id) })?
+}
+
+priv fn import_tab(t: ImportTab, first: bool, root: str, s: RexSession, mut m: ImportMap)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc }
+    fails { Problem }
+{
+    let panes = [p.clone() for p in t.panes]
+    // A tab without panes still becomes a window with a shell, which needs a name in the map.
+    if panes.is_empty() { panes.push(ImportPane { id: "kit-empty-tab:${t.id}", cwd: root.clone(), agent: "" }) }
+    let window = entry(m.tabs, t.id)
+    let label = ""
+    let anchor = ""
+    if !window.is_empty() {
+        let found = [w.clone() for w in s.windows if w.id == window]
+        if found.is_empty() { fail Problem { message: "the Rex tab made for \"${t.label}\" is gone; it is not made again automatically" } }
+        label = found[0].label.clone()
+        for p in panes {
+            let block = entry(m.panes, p.id)
+            if !block.is_empty() && !found[0].blocks.contains(block) { fail Problem { message: "the Rex pane made for Herdr pane ${p.id} is gone; it is not made again automatically" } }
+        }
+        // It can be a split whose answer was lost, and its place in the tab does not say which.
+        for b in found[0].blocks {
+            if ([p.id.clone() for p in panes if entry(m.panes, p.id) == b]).is_empty() { fail Problem { message: "the Rex tab \"${t.label}\" has a pane that the import did not record (${b}); close that pane, or finish by hand" } }
+        }
+        if !found[0].blocks.is_empty() { anchor = found[0].blocks[0].clone() }
+        if !entry(m.panes, panes[0].id).is_empty() { anchor = entry(m.panes, panes[0].id) }
+    } else if first && !s.windows.is_empty() && !leads_to(m.tabs, s.windows[0].id) {
+        // The shell that every new session starts with.
+        window = s.windows[0].id.clone()
+        label = s.windows[0].label.clone()
+        if s.windows[0].blocks.is_empty() { fail Problem { message: "the first tab of Rex session ${s.id} has no shell" } }
+        anchor = s.windows[0].blocks[0].clone()
+        put(mut m.tabs, t.id, window)
+        put(mut m.panes, panes[0].id, anchor)
+        m.save()?
+    } else {
+        let marker = "kit-import:${t.id}"
+        for w in s.windows {
+            if (w.label == t.label || w.label == marker) && !leads_to(m.tabs, w.id) { fail Problem { message: "Rex already has a tab \"${w.label}\" that the import did not record; close or rename it first" } }
+        }
+        label = marker.clone()
+        let args = "{\"cwd\":${toml_text(panes[0].cwd)},\"marker\":${toml_text(marker)}}"
+        let made = import_step("make the Rex tab \"${t.label}\"", s.id, IMPORT_WINDOW_LUA, args)?
+        window = text_at(made, "window_id")
+        if window.is_empty() { fail Problem { message: "Rex did not say which tab it made for \"${t.label}\"" } }
+        put(mut m.tabs, t.id, window)
+        let blocks = member(made, "block_ids")
+        if blocks is .List { items } && items.len() == 1 && items.get(0) is .Str { value } { anchor = value.clone(); put(mut m.panes, panes[0].id, value) }
+        m.save()?
+        if anchor.is_empty() { fail Problem { message: "Rex did not say which pane it made in the tab \"${t.label}\"" } }
+    }
+    for p in panes {
+        if !entry(m.panes, p.id).is_empty() { continue }
+        if anchor.is_empty() { fail Problem { message: "the Rex tab \"${t.label}\" has no pane left to split" } }
+        let made = import_step("make a Rex pane for Herdr pane ${p.id}", s.id, IMPORT_SPLIT_LUA, "{\"anchor\":${toml_text(anchor)},\"cwd\":${toml_text(p.cwd)}}")?
+        let block = text_at(made, "block_id")
+        if block.is_empty() { fail Problem { message: "Rex did not say which pane it made for Herdr pane ${p.id}" } }
+        put(mut m.panes, p.id, block)
+        m.save()?
+    }
+    if label != t.label { let _ = import_step("name the Rex tab \"${t.label}\"", s.id, IMPORT_LABEL_LUA, "{\"window_id\":${toml_text(window)},\"label\":${toml_text(t.label)}}")? }
+}
+
+priv fn import_step(what: str, session: str, script: str, args: str) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { Problem }
+{
+    let out = try run_rex(["do", "-s", session.clone(), "-e", script.clone(), "--args", args.clone()], false)
+    match out {
+        .Ok(said) => parse_json(said, "Rex answer")?
+        .Err(e) => fail Problem { message: "${what}: ${e.message}" }
+    }
+}
+
+/// Tells the config which session belongs to the worktree.
+priv fn record_import(i: ImportItem, session: str, window: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let t = load_terminal_config()?
+    for name in import_owners(load_config()?, i) {
+        let keys = rex_keys(name)
+        let changes: Vec<Change> = [set_text(keys.0, session)]
+        if !window.is_empty() { changes.push(set_text(keys.1, window)) }
+        if name != "master" && t.field(name, "rex_layout").is_empty() && !t.field(name, "layout").is_empty() { changes.push(set_text("${worktree_key(name)}.rex_layout", t.field(name, "layout"))) }
+        let _ = edit_config(if name == "master" { "" } else { name }, changes)?
+    }
+}
+
+priv fn herd_of(spaces: Vec<Space>) -> Herd { Herd { spaces: spaces.clone(), tabs: [], panes: [] } }
+
+priv fn live_as(id: str, label: str) -> RexSession { RexSession { id: id.clone(), label: label.clone(), windows: [] } }
+
+test "a plan keeps every tab and pane, and starts no agent" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/a/nested")?
+        std.sys.Fs.make_dir_all("/elsewhere")?
+        let h = Herd {
+            spaces: [Space { id: "w1", label: "a", checkout: "/w/a" }, Space { id: "w2", label: "gone", checkout: "/w/gone" }]
+            tabs: [HerdTab { id: "t1", space: "w1", label: "agent tab" }]
+            panes: [
+                HerdPane { id: "p1", tab: "t1", space: "w1", cwd: "/w/gone", agent: "claude" }
+                HerdPane { id: "p2", tab: "t1", space: "w1", cwd: "/elsewhere", agent: "mystery" }
+                HerdPane { id: "p3", tab: "t1", space: "w1", cwd: "/w/a/nested" }
+            ]
+        }
+        let items = plan_import(h, ImportMap { workspaces: [("w1", "s1")] }, [live_as("s1", "a")])
+        assert items.len() == 2 && !items[0].blocked && items[0].note.contains("already in Rex")
+        assert [p.cwd.clone() for p in items[0].tabs[0].panes] == ["/w/a", "/w/a", "/w/a/nested"]
+        assert items[0].warnings.len() == 2 && items[0].warnings[0].contains("outside the checkout") && items[0].warnings[1].contains("mystery")
+        assert items[1].cwd.is_empty() && items[1].warnings.len() == 1
+    }
+}
+
+test "a pane's folder stands in for a missing checkout" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/a")?
+        let h = herd_of([Space { id: "w1", label: "a", checkout: "" }])
+        h.panes.push(HerdPane { id: "p1", tab: "t1", space: "w1", cwd: "/w/a" })
+        assert plan_import(h, ImportMap {}, [])[0].cwd == "/w/a"
+    }
+}
+
+test "what is in the way is refused, whatever the note says" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/a")?
+        let spaces: Vec<Space> = []
+        for x in [("retry", "retry"), ("missing", "missing"), ("same-id", "id"), ("w4", "taken"), ("w5", "twin"), ("w6", "twin"), ("", "nameless"), ("w8", "free")] {
+            spaces.push(Space { id: x.0.clone(), label: x.1.clone(), checkout: "/w/a" })
+        }
+        let m = ImportMap { workspaces: [("retry", "owned"), ("missing", "gone")] }
+        let items = plan_import(herd_of(spaces), m, [live_as("owned", "retry"), live_as("same-id", "x"), live_as("other", "taken")])
+        assert [i.label.clone() for i in items if !i.blocked] == ["retry", "free"]
+    }
+}
+
+test "the import map is written the way Go Kit writes it" {
+    assert entries_json([]) == "{}"
+    assert entries_json([("b", "2"), ("a", "1")]) == "{\n    \"a\": \"1\",\n    \"b\": \"2\"\n  }"
+}

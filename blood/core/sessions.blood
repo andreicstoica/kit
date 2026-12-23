@@ -1,0 +1,157 @@
+/// What runs in each worktree's terminal session, as Rex or Herdr tell it. Nothing here opens,
+/// closes or types into a window.
+namespace kitcore
+
+/// One OSC 7501 report from a program in a pane.
+pub struct AgentRecord { state: str, kind: str, app: str, message: str }
+
+pub struct Pane { records: Vec<AgentRecord> }
+
+pub struct Tab { label: str, panes: Vec<Pane> }
+
+pub struct Session {
+    id: str
+    label: str
+    tabs: Vec<Tab>
+    /// Panes that no tab shows.
+    loose: Vec<Pane>
+}
+
+/// Counts of the reported states, or `unknown` when nothing reports.
+pub fn Session.status(s: Session) -> str {
+    let states: Vec<str> = []
+    for p in s.loose { for r in p.records { states.push(r.state.clone()) } }
+    for t in s.tabs { for p in t.panes { for r in p.records { states.push(r.state.clone()) } } }
+    let order: Vec<str> = ["blocked", "error", "done", "working", "idle"]
+    let parts: Vec<str> = []
+    for word in order {
+        let n = [x.clone() for x in states if x == word].len()
+        if n > 0 { parts.push("${n} ${word}") }
+    }
+    if parts.is_empty() { "unknown" } else { std.text.join(parts, " · ") }
+}
+
+pub fn Session.summary(s: Session) -> str {
+    let panes: u64 = 0
+    for t in s.tabs { panes = panes + t.panes.len() }
+    "${count(s.tabs.len(), "tab")} · ${count(panes, "pane")} · ${s.status()}"
+}
+
+/// Every session with its panes and what their programs report. It only reads: `attach_all` listens
+/// without joining a session. With `wait` it first gives an agent that many seconds to change state.
+priv const AGENTS_LUA: str = """
+    local a = rex.args
+    local all, err = rex.call("session.attach_all", {event_scope="session"})
+    if err then error(err, 0) end
+    -- What a wait misses, such as a new session, the next round sees.
+    if a.wait then rex.wait("terminal.program_status_changed", a.wait) end
+    local result = {sessions={}}
+    for _, s in ipairs(all.sessions or {}) do
+      local v, e = rex.session.view{session_id=s.session_id}
+      local b, be
+      if v then b, be = rex.session.list_blocks{session_id=s.session_id} end
+      local bad = e or be
+      if bad and not tostring(bad):find("session_not_found", 1, true) then error(bad, 0) end
+      if not bad then
+        local session = {session_id=s.session_id, label=s.label, windows={}, detached_blocks={}}
+        local by_window = {}
+        for _, block in ipairs(b.blocks or {}) do
+          if block.creator_name == "com.superlogical.terminal" then
+            block.program_status = rex.block.call(block.creator_name, "program_status", {session_id=s.session_id, block_id=block.block_id})
+          end
+          if block.window_id then
+            by_window[block.window_id] = by_window[block.window_id] or {}
+            table.insert(by_window[block.window_id], block)
+          else
+            table.insert(session.detached_blocks, block)
+          end
+        end
+        for _, w in ipairs(v.windows or {}) do
+          table.insert(session.windows, {window_id=w.window_id, label=w.label, blocks=by_window[w.window_id] or {}})
+        end
+        table.insert(result.sessions, session)
+      end
+    end
+    return result
+    """
+
+/// Asks for [[AGENTS_LUA]]'s answer, which must never start a server.
+priv fn agents_job(rex: str, wait: u64) -> Job {
+    let argv: Vec<str> = [rex.clone(), "do", "-e", AGENTS_LUA.clone(), "--autostart=false"]
+    if wait > 0 {
+        // Only `--all` lets a script hear of every session.
+        for w in ["--all", "--timeout", "${wait + 5}s", "--args", "{\"wait\":${wait}}"] { argv.push(w.clone()) }
+    }
+    Job { argv, env: [], seconds: wait + 5 }
+}
+
+priv fn members(v: std.json.Value, key: str) -> Vec<std.json.Value> { items_of(member(v, key)) }
+
+priv fn pane_of(v: std.json.Value) -> Pane {
+    let records: Vec<AgentRecord> = []
+    if (try v.get("program_status")) is .Ok(status) {
+        for r in members(status, "records") {
+            let app = text_at(r, "effective_app")
+            if app.is_empty() { app = text_at(r, "app") }
+            records.push(AgentRecord { state: text_at(r, "state"), kind: text_at(r, "kind"), app, message: text_at(r, "msg") })
+        }
+    }
+    Pane { records }
+}
+
+/// Lua writes an empty list as `{}`, which counts as no items.
+priv fn parse_sessions(text: str) -> Vec<Session> fails { Problem } {
+    let got = try json_of(text)
+    let .Ok(root) = got else { fail Problem { message: "could not read what Rex said" } }
+    // An answer without the list, such as an error, says nothing about which sessions exist.
+    if !has_key(root, "sessions") && !(root is .Object { keys, values: _ } && keys.len() == 0) { fail Problem { message: "Rex did not list its sessions${if text_at(root, "error").is_empty() { "" } else { ": ${text_at(root, "error")}" }}" } }
+    let out: Vec<Session> = []
+    for s in members(root, "sessions") {
+        let tabs: Vec<Tab> = []
+        for w in members(s, "windows") {
+            tabs.push(Tab { label: text_at(w, "label"), panes: [pane_of(b) for b in members(w, "blocks")] })
+        }
+        out.push(Session { id: text_at(s, "session_id"), label: text_at(s, "label"), tabs, loose: [pane_of(b) for b in members(s, "detached_blocks")] })
+    }
+    out
+}
+
+/// Every Rex session with what its programs report.
+pub fn read_agents() -> Vec<Session> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let rex = rex_cli()
+    if rex.is_empty() { fail Problem { message: "Rex is unavailable: `rex` was not found on PATH and no Rex app has it" } }
+    let answer = Answer { tag: 0, ok: false }
+    gather([agents_job(rex, 0)], { => false }, { a => answer = a.clone(); [] })
+    if !answer.ok { fail Problem { message: "Rex did not answer: ${answer.err}" } }
+    parse_sessions(answer.out)?
+}
+
+priv fn herdr_job(s: Settings) -> Job needs { std.sys.Env } {
+    let session = std.sys.Env.var_non_empty("HERDR_SESSION") ?? std.sys.Env.var_non_empty("KIT_HERDR_SESSION") ?? ""
+    if session.is_empty() { session = if s.herdr_session.is_empty() { "default" } else { s.herdr_session.clone() } }
+    Job { argv: ["herdr", "api", "snapshot"], env: ["HERDR_SESSION=${session}"], seconds: 5 }
+}
+
+/// `s` cut to `max` characters, the last of them `…`.
+pub fn clip(s: str, max: u64) -> str {
+    let out = ""
+    let cut = ""
+    let n: u64 = 0
+    for c in s.chars() {
+        n = n + 1
+        if n < max { std.text.push_scalar(mut cut, c) }
+        if n <= max { std.text.push_scalar(mut out, c) }
+    }
+    if n <= max { out } else { "${cut}…" }
+}
+
+test "a session sums up what its panes report" {
+    let s = parse_sessions("{\"sessions\":[{\"session_id\":\"a\",\"windows\":[{\"blocks\":[{\"program_status\":{\"records\":[{\"state\":\"working\"},{\"state\":\"blocked\"}]}},{}]}],\"detached_blocks\":{}}]}")?
+    assert s[0].summary() == "1 tab · 2 panes · 1 blocked · 1 working"
+    assert parse_sessions("{}")?.is_empty() && parse_sessions("{\"sessions\":{}}")?.is_empty()
+    assert (try parse_sessions("{\"error\":\"daemon crashed\"}")) is .Err(_)
+}
+
+test "text is cut by characters" {
+    assert clip("abcdef", 4) == "abc…" && clip("ab·d", 4) == "ab·d"
+}
