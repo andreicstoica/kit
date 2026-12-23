@@ -234,7 +234,7 @@ pub fn open_herdr(name: str, path: str, layout: str) -> str
         id = herd.spaces[i].id.clone()
         // Spaces from before the emoji take it on; a name that the user chose stays.
         if herd.spaces[i].label != label && label_matches(herd.spaces[i].label, name) {
-            try { let _ = run_herdr(["workspace", "rename", id.clone(), label.clone()])? } catch { Problem { .. } => {} }
+            if (try run_herdr(["workspace", "rename", id.clone(), label.clone()])) is .Err(_) {}
         }
     } else {
         let made = try run_herdr(["workspace", "create", "--cwd", path.clone(), "--label", label.clone(), "--no-focus"])
@@ -357,7 +357,7 @@ pub fn close_herdr(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sy
     forget_herdr(name)?
 }
 
-priv fn forget_herdr(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
+priv fn forget_herdr(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Problem } {
     let k = worktree_key(name)
     let keys = ["space", "herdr_workspace_id", "layout", "last_opened", "preferred_agents"]
     let _ = edit_config(name, [Change { key: "${k}.${x}", value: .None } for x in keys])?

@@ -18,7 +18,7 @@ priv struct DesignResult {
     ports: Option<PortList>
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct PortList { slot: u64, app: u64, admin: u64, api: u64, admin_be: u64, mcp: u64 }
 
 priv fn design(c: kitcore.Config, l: kitcore.Layout, plan: kitcore.DesignPlan, mode: str, dry_run: bool, json: bool)

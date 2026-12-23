@@ -53,10 +53,29 @@ priv fn highest_release(listed: str, betas: bool) -> Option<str> {
 }
 
 /// The newest released version, or nothing when there is no release.
-pub fn latest_release(betas: bool) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { Problem } {
-    let out = bounded(["git", "ls-remote", "--tags", "--refs", RELEASES, "bkit-v*"], ["GIT_TERMINAL_PROMPT=0"], 30_000, "look for releases")?
+pub fn latest_release(betas: bool) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { Problem } { ask_for_releases(betas, 30_000)? }
+
+priv fn ask_for_releases(betas: bool, limit_ms: u64) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    let out = bounded(["git", "ls-remote", "--tags", "--refs", RELEASES, "bkit-v*"], ["GIT_TERMINAL_PROMPT=0"], limit_ms, "look for releases")?
     if !succeeded(out) { fail Problem { message: "look for releases: ${said(out)}" } }
     highest_release(out.stdout, betas)
+}
+
+/// A release above `current`, for a hint. Asks GitHub at most once a day and only briefly, and counts
+/// a day without an answer too, so that nobody waits for it again and again.
+pub fn update_waiting(current: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } {
+    if std.sys.Env.var_non_empty("KIT_NO_UPDATE_CHECK").is_some() { return .None }
+    // Go Kit keeps its own answer in update-check.json.
+    let path = std.path.join(state_dir(), "bkit-update-check")
+    let known = if (try read_file(path)) is .Ok(text) { text.trim().clone() } else { "" }
+    let asked = try std.sys.Fs.stat(path)
+    let fresh = asked is .Ok(st) && std.sys.Clock.wall().ns - st.modified.ns < DAY_NS
+    if !fresh {
+        if (try ask_for_releases(is_beta(current), 1500)) is .Ok(found) { known = found ?? "" }
+        // Without the note the next command asks again.
+        if (try write_private(path, known)) is .Err(_) {}
+    }
+    if newer_version(known, current) && (is_beta(current) || !is_beta(known)) { .Some(known) } else { .None }
 }
 
 /// The file that runs, with links followed.
@@ -67,10 +86,11 @@ pub fn running_binary() -> str needs { std.sys.Fs, std.sys.Process } fails { Pro
     real_path(path)
 }
 
-/// The running file, which has to be called `bkit` to be replaced, so that nothing else ever is.
+/// The running file, which has to be called `bkit` or `kit` to be replaced. It is always a Blood
+/// version, because it is the one that runs.
 pub fn replaceable_binary() -> str needs { std.sys.Fs, std.sys.Process } fails { Problem } {
     let path = running_binary()?
-    if base_name(path) != "bkit" { fail Problem { message: "${path} is not named bkit, so update leaves it alone" } }
+    if base_name(path) != "bkit" && base_name(path) != "kit" { fail Problem { message: "${path} is not named bkit or kit, so update leaves it alone" } }
     path
 }
 
@@ -95,7 +115,7 @@ priv fn make_stage(binary: str) -> str needs { std.sys.Fs, std.sys.Process } fai
 
 priv fn drop_stage(dir: str) needs { std.sys.Fs } {
     // What stays behind takes space and nothing else.
-    try { std.sys.Fs.remove_tree(dir)? } catch { std.sys.IoError { .. } => {} }
+    if (try std.sys.Fs.remove_tree(dir)) is .Err(_) {}
 }
 
 /// Puts `new` where `path` is, keeping what was there as `keep`. Each step is atomic, and `path`

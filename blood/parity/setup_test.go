@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // The tests here install nothing: brew, yarn, blood and codesign are scripts in the fixture, and
@@ -494,7 +495,7 @@ func TestUpdateTakesBetasOnlyWhenAsked(t *testing.T) {
 	f.tidy(t, "install/bkit install/bkit.previous install/kit")
 }
 
-// Started through a link, update replaces what the link leads to, and only when that is a bkit.
+// Started through a link, update replaces what the link leads to, and only when that is a bkit or a kit.
 func TestUpdateFollowsALinkToBkitOnly(t *testing.T) {
 	t.Parallel()
 	f := releases(t, newBkit, "bkit-v9.2.0")
@@ -514,18 +515,73 @@ func TestUpdateFollowsALinkToBkitOnly(t *testing.T) {
 	}
 
 	f = releases(t, newBkit, "bkit-v9.2.0")
-	f.copyBkit(t, "install/kit")
+	f.copyBkit(t, "install/tool")
 	other := filepath.Join(f.dir, "install/other-bkit")
-	if err := os.Symlink("kit", other); err != nil {
+	if err := os.Symlink("tool", other); err != nil {
 		t.Fatal(err)
 	}
-	old := f.read(t, "install/kit")
-	for _, bin := range []string{other, filepath.Join(f.dir, "install/kit")} {
+	old := f.read(t, "install/tool")
+	for _, bin := range []string{other, filepath.Join(f.dir, "install/tool")} {
 		r := f.detached(t, bin, "update")
-		if r.code != 1 || f.read(t, "install/kit") != old || f.exists("curl.log") {
-			t.Errorf("a file named kit was not left alone, exit %d\n%s", r.code, r.out)
+		if r.code != 1 || f.read(t, "install/tool") != old || f.exists("curl.log") {
+			t.Errorf("a file named tool was not left alone, exit %d\n%s", r.code, r.out)
 		}
-		mustContain(t, r.out, "not named bkit")
+		mustContain(t, r.out, "not named bkit or kit")
+	}
+
+	// The Blood version is going to be called kit one day.
+	f = releases(t, newBkit, "bkit-v9.2.0")
+	f.copyBkit(t, "install/kit")
+	if r := f.detached(t, filepath.Join(f.dir, "install/kit"), "update"); r.code != 0 || f.read(t, "install/kit") != newBkit {
+		t.Errorf("exit %d\n%s", r.code, r.out)
+	}
+	f.tidy(t, "install/bkit install/kit install/kit.previous")
+}
+
+func TestLineupTellsAboutAnUpdateOnceItKnows(t *testing.T) {
+	t.Parallel()
+	const hint = "bkit 9.2.0 is out"
+	f := lineupFixture(t)
+	f.rexAgent(t, "working")
+	f.remote(t, kitRepo, map[string]string{"README.md": "Kit\n"}, "bkit-v9.2.0")
+	lineup := func(env ...string) string {
+		t.Helper()
+		g := f
+		g.env = append(append([]string{}, f.env...), env...)
+		s := g.open(t, "lineup")
+		s.wait("1 working")
+		s.press("\x1b")
+		s.end(0)
+		return s.text()
+	}
+	if out := lineup(); strings.Contains(out, hint) || f.exists("state/bkit-update-check") {
+		t.Errorf("it looked although KIT_NO_UPDATE_CHECK is set\n%s", out)
+	}
+	mustContain(t, lineup("KIT_NO_UPDATE_CHECK="), hint)
+	if got := f.read(t, "state/bkit-update-check"); got != "9.2.0" {
+		t.Errorf("noted %q", got)
+	}
+
+	// The same day it does not ask again, and later no answer is no trouble.
+	f.remove(t, "remote")
+	mustContain(t, lineup("KIT_NO_UPDATE_CHECK="), hint)
+	old := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(filepath.Join(f.dir, "state/bkit-update-check"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, lineup("KIT_NO_UPDATE_CHECK="), hint)
+	if st, err := os.Stat(filepath.Join(f.dir, "state/bkit-update-check")); err != nil || time.Since(st.ModTime()) > time.Hour {
+		t.Error("a day without an answer does not count as asked")
+	}
+
+	g := f
+	g.env = append(append([]string{}, f.env...), "KIT_NO_UPDATE_CHECK=")
+	if r := g.run(t, g.bkit, "root", "lineup"); strings.Contains(r.out+r.err, hint) {
+		t.Error("a script saw the hint")
+	}
+	f.write(t, "state/bkit-update-check", current(t), 0o600)
+	if out := lineup("KIT_NO_UPDATE_CHECK="); strings.Contains(out, "is out") {
+		t.Errorf("a hint about the version that runs\n%s", out)
 	}
 }
 

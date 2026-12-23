@@ -69,7 +69,7 @@ priv fn open_in(name: str, t: kitcore.OpenTarget, how: OpenWith, d: Desk)
     match t.kind {
         .Editor => {
             kitcore.launch_editor(t, path)?
-            try { kitcore.touch_last_used(name)? } catch { kitcore.Problem { .. } => {} }
+            if (try kitcore.touch_last_used(name)) is .Err(_) {}
             say("opened ${path} in ${t.name}")?
         }
         .Ghostty => {

@@ -1,4 +1,4 @@
-/// `bkit update`. Nothing else looks for releases.
+/// `bkit update`, and the hint that there is something to update to.
 namespace bkit
 
 priv fn update(check: bool, beta: bool, rollback: bool, p: Paint)
@@ -26,4 +26,16 @@ priv fn update(check: bool, beta: bool, rollback: bool, p: Paint)
     say(p.ink(.Ok, "✓ updated ${current} → ${latest}"))?
     let kept = kitcore.previous_binary(binary)
     say(p.ink(.Dim, "the old one is at ${kept}; `bkit update --rollback` goes back, or `mv ${kept} ${binary}` if the new one cannot"))?
+}
+
+/// After the commands that people run every day. Scripts never see it.
+priv fn announce_update(p: Paint)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, std.sys.Stdio }
+    fails { kitcore.Problem }
+{
+    if !std.sys.Stdio.is_tty(1) || !std.sys.Stdio.is_tty(2) { return }
+    let current = kitcore.version_of(kitcore.running_binary()?)?
+    if kitcore.update_waiting(current) is .Some(latest) {
+        std.sys.Stdio.eprintln(p.ink(.Warn, "\nbkit ${latest} is out, and you have ${current}; run `bkit update`"))
+    }
 }

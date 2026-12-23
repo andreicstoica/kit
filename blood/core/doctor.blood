@@ -241,7 +241,7 @@ priv fn check_master(l: Layout) -> Finding needs { std.sys.Fs } {
 }
 
 /// The branches Graphite keeps a record of, whether or not Git still has them.
-priv fn graphite_branches(l: Layout) -> Option<Vec<str>> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn graphite_branches(l: Layout) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process } {
     let all: Vec<str> = []
     let db = std.path.join(l.master, ".git/.graphite_metadata.db")
     if exists(db) {

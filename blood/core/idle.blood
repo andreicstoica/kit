@@ -65,7 +65,7 @@ pub fn stamp(ns: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns }
 
 priv fn idle_state_path() -> str needs { std.sys.Env } { std.path.join(state_dir(), "idle-state.json") }
 
-priv fn save_watched(all: Vec<Watched>) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+priv fn save_watched(all: Vec<Watched>) needs { std.sys.Env, std.os.Libc } fails { Problem } {
     let path = idle_state_path()
     try { replace_private(path, watched_json(all))? } catch {
         std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }

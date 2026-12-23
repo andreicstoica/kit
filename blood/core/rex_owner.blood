@@ -107,7 +107,7 @@ pub fn leave_rex(session: str, name: str) needs { std.sys.Env, std.sys.Fs, std.s
 pub fn close_own_rex_tab() needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     // Rex sets only this in a pane, and works out the session from it.
     if std.sys.Env.var_non_empty("REX_BLOCK").is_none() { return }
-    try { let _ = run_rex(["do", "-e", CLOSE_TAB_LUA], false)? } catch { Problem { .. } => {} }
+    if (try run_rex(["do", "-e", CLOSE_TAB_LUA], false)) is .Err(_) {}
 }
 
 /// What the last action from Rex's palette printed.
@@ -133,5 +133,5 @@ pub fn append_line(path: str, line: str) needs { std.sys.Fs } fails { Problem } 
 /// A macOS notification. One that does not appear is no reason to fail.
 pub fn notify(text: str) needs { std.sys.Env, std.sys.Process } {
     let script = "on run argv\ndisplay notification (item 1 of argv) with title \"Kit\"\nend run"
-    try { let _ = bounded(["osascript", "-e", script, text.clone()], [], 5000, "osascript")? } catch { Problem { .. } => {} }
+    if (try bounded(["osascript", "-e", script, text.clone()], [], 5000, "osascript")) is .Err(_) {}
 }

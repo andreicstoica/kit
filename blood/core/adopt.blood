@@ -2,6 +2,7 @@
 namespace kitcore
 
 /// What adopting may do besides reserving the ports.
+@derive(Copy)
 pub struct AdoptOptions {
     share_frontend: bool
     ghostty: bool

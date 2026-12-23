@@ -224,7 +224,7 @@ pub fn fetch_main(l: Layout) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Pr
 }
 
 /// How much of the branch main already has, and so what washing would lose.
-pub fn Layout.weigh(l: Layout, mut s: WashScan) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+pub fn Layout.weigh(l: Layout, mut s: WashScan) needs { std.sys.Env, std.sys.Process } fails { Problem } {
     let mains = l.trunks()
     s.commits = l.count_commits(s.head, mains)?
     let anywhere = [m.clone() for m in mains]
@@ -543,7 +543,7 @@ priv fn Layout.main_is_current(l: Layout, log: str, hear: |str| -> ()) -> bool n
     let theirs = "refs/remotes/origin/${l.main_branch}"
     // Git refuses this when main is checked out, or has commits of its own. The question below
     // answers for every case.
-    try { run_logged(log, l.master, ["git", "fetch", ".", "${theirs}:refs/heads/${l.main_branch}"], { => false }, hear)? } catch { Problem { .. } => {} }
+    if (try run_logged(log, l.master, ["git", "fetch", ".", "${theirs}:refs/heads/${l.main_branch}"], { => false }, hear)) is .Err(_) {}
     output_of(l.master, ["git", "merge-base", "--is-ancestor", theirs, "refs/heads/${l.main_branch}"]).is_some()
 }
 

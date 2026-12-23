@@ -26,7 +26,7 @@ printf 'building %s from %s in %s\n' "$tag" "${commit:0:7}" "$work"
 # A clone holds the commit and nothing else.
 git clone --quiet --no-local . "$work/kit"
 git -C "$work/kit" -c advice.detachedHead=false checkout --quiet "$commit"
-(cd "$work/kit/blood" && blood pkg fetch && blood check && blood test && blood build bkit.main -o "$work/$program")
+(cd "$work/kit/blood" && blood pkg fetch && blood check && blood lint && blood test && blood build bkit.main -o "$work/$program")
 codesign --force --sign - "$work/$program"
 
 [ "$("$work/$program" --version)" = "$version" ] || fail "the build calls itself $("$work/$program" --version); set the version in cli/main.blood and cli/package.blood"

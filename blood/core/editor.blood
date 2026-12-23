@@ -82,7 +82,7 @@ pub fn resolve_editor(name: str) -> Option<OpenTarget> needs { std.sys.Env, std.
 }
 
 /// Starts a program that opens a window, and leaves it running. A quick failure is reported.
-priv fn launch(argv: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { Problem } {
+priv fn launch(argv: Vec<str>) needs { std.sys.Process } fails { Problem } {
     let cmd = std.sys.command(argv[0])
     for a in argv[1..argv.len()] { std.sys.arg(mut cmd, a) }
     let opts = std.sys.SpawnOptions.piped()
@@ -164,7 +164,7 @@ pub fn open_ghostty(name: str, path: str, detailed: bool)
 {
     let file = write_gtab(name, path, if detailed { "detailed" } else { "default" })?
     if has_program("gtab") { launch(["gtab", name.clone()])? } else { launch(["osascript", file.clone()])? }
-    try { touch_last_used(name)? } catch { Problem { .. } => {} }
+    if (try touch_last_used(name)) is .Err(_) {}
 }
 
 test "one editor alone needs no choice" {

@@ -25,8 +25,8 @@ priv fn tidy_up(c: kitcore.Config, l: kitcore.Layout, yes: bool, p: Paint)
     tidy_now(l, found)?
 }
 
-priv fn tidy_now(l: kitcore.Layout, found: kitcore.Leftovers) needs { Machine, std.sys.Stdio } fails { kitcore.Problem, std.sys.IoError } {
-    let failures = kitcore.tidy(l, found, { line => try { say(line)? } catch { std.sys.IoError { .. } => {} } })?
+priv fn tidy_now(l: kitcore.Layout, found: kitcore.Leftovers) needs { Machine, std.sys.Stdio } fails { kitcore.Problem } {
+    let failures = kitcore.tidy(l, found, { line => if (try say(line)) is .Err(_) {} })?
     if !failures.is_empty() { fail kitcore.Problem { message: std.text.join(failures, "\n") } }
 }
 

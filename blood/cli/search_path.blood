@@ -14,7 +14,7 @@ priv fn search_absolute_paths() needs { std.sys.Env, PathSys } {
     if kept == path { return }
     provide { std.mem.Arena } {
         // The system never hands out a value with a NUL in it.
-        try { let _ = PathSys.setenv(c"PATH", std.ffi.CStr.from_str(kept)?, 1) } catch { std.Malformed { .. } => {} }
+        if (try std.ffi.CStr.from_str(kept)) is .Ok(value) { let _ = PathSys.setenv(c"PATH", value, 1) }
     }
 }
 

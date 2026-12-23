@@ -4,6 +4,7 @@ namespace kitcore
 
 priv const PROBE_MS: u64 = 10_000
 
+@derive(Copy)
 pub struct Recorded { service: Service, pid: i32 }
 
 /// One worktree as it is now.

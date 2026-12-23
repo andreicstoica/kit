@@ -4,6 +4,7 @@ namespace kitcore
 
 pub struct StackLine { glyph: str, branch: str, hint: str, current: bool }
 
+@derive(Copy)
 pub struct ServiceState { service: Service, port: Option<u16>, live: bool }
 
 /// Whose database a worktree uses. `Asking` until Postgres has answered, `Unknown` when it did not.
@@ -197,6 +198,7 @@ pub fn lineup(c: Config, l: Layout, parked: bool) -> Board
 }
 
 /// What [[ask_around]] looks up beside Git's answers.
+@derive(Copy)
 pub struct Wanted { terminal: bool = false, tree: bool = false, github: bool = false }
 
 priv enum Query { Status(u64), Distance(u64), Stack(u64), Databases, Agents, Snapshot, Repo, Pulls(str, str) }

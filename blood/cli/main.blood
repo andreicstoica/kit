@@ -7,17 +7,17 @@ pub bundle Machine = { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys
 /// What a screen needs on top of [[Machine]].
 pub bundle Terminal = { std.os.ExitCleanup, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys }
 
-@derive(cli.Value)
+@derive(cli.Value, Copy)
 pub enum SlotsAction { Renumber }
 
-@derive(cli.Value)
+@derive(cli.Value, Copy)
 pub enum CompletionShell { Zsh, Bash, Fish }
 
-@derive(cli.Value)
+@derive(cli.Value, Copy)
 pub enum IdleAction { Enable, Disable }
 
 @derive(cli.Command)
-@cli.Command(name: "bkit", about: "Run every Liftoff branch at once", version: "1.0.0-beta.2")
+@cli.Command(name: "bkit", about: "Run every Liftoff branch at once", version: "1.0.0-beta.3")
 pub enum Command {
     @cli.Command(help: "Choose from a menu; the same as no command at all")
     Menu,
@@ -338,7 +338,7 @@ priv fn no_master(l: kitcore.Layout) -> str { "master repo not found at ${l.mast
 
 /// The `play` and `pause` screens.
 priv fn flow(job: Job, name: Option<str>, only: str, no_celery: bool, d: Desk, p: Paint)
-    needs { Machine, Terminal, std.sys.Signals, std.sys.FsSys, std.sys.Stdio }
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
     let asked = kitcore.parse_services(only)?
@@ -515,7 +515,10 @@ priv fn run(cmd: Command) -> u8
             return 0
         }
         offer_setup(cmd, dark, p)?
+        let daily = cmd is .Lineup { .. } || cmd is .Sync { .. }
         dispatch(cmd, p, dark)?
+        // The command has done its work, whatever becomes of the hint.
+        if daily { if (try announce_update(p)) is .Err(_) {} }
         0
     } catch {
         kitcore.Problem { message } => complain(message)

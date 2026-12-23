@@ -58,7 +58,7 @@ priv fn rex(what: RexCommand)
 
 /// Tells Rex what the panel does, which it shows in its sidebar.
 priv fn rex_status(state: str, message: str) needs { std.sys.Stdio } {
-    try { print("\u{1b}]7501;state=${state}:app=kit:msg=${std.enc.base64_str(std.bytes.of_str(message).view_of(), .Standard)}\u{1b}\\")? } catch { std.sys.IoError { .. } => {} }
+    if (try print("\u{1b}]7501;state=${state}:app=kit:msg=${std.enc.base64_str(std.bytes.of_str(message).view_of(), .Standard)}\u{1b}\\")) is .Err(_) {}
 }
 
 /// The panel closes with the command, so everything it prints also goes to a log.
@@ -85,7 +85,7 @@ priv fn rex_action(action: str, session: str, name: str, notify: bool)
 /// A panel that was closed early is no reason to stop halfway.
 priv fn tell(log: str, line: str) needs { std.sys.Fs, std.sys.Stdio } fails { kitcore.Problem } {
     kitcore.append_line(log, line)?
-    try { say(line)? } catch { std.sys.IoError { .. } => {} }
+    if (try say(line)) is .Err(_) {}
 }
 
 /// [[report]] for a panel: the lines go to the log as well. Returns whether any step failed.

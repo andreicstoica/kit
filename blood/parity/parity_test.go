@@ -162,6 +162,7 @@ func newFixture(t *testing.T) fixture {
 		"PGHOST=" + filepath.Join(dir, "no-postgres"), "PGPORT=1",
 		"TERM=xterm-256color",
 		"GIT_CONFIG_GLOBAL=/dev/null",
+		"KIT_NO_UPDATE_CHECK=1",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
 		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com",
 	}
