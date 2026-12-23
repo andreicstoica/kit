@@ -134,7 +134,7 @@ priv fn database_reason(w: Worktree, path: str) -> str needs { std.sys.Env, std.
 }
 
 priv fn Layout.tab_files(l: Layout, c: Config, name: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    let dir = pick("KIT_GTAB_DIR", c.settings.gtab_dir, std.path.join(std.sys.home_dir() ?? "/", ".config/gtab"))
+    let dir = gtab_dir(c.settings)
     [f.clone() for f in [std.path.join(dir, "${name}.applescript"), std.path.join(dir, "liftoff-${name}.applescript")] if exists(f)]
 }
 
