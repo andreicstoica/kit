@@ -204,7 +204,7 @@ func TestAgentSkillNamesRealFlags(t *testing.T) {
 	f := newFixture(t)
 	skill := f.run(t, f.bkit, "root", "agent").out
 	design := f.ok(t, f.bkit, "design", "--help")
-	for _, flag := range []string{"--non-interactive", "--json", "--db", "--no-symlink-frontend", "--no-graphite", "--backend-deps"} {
+	for _, flag := range []string{"--non-interactive", "--json", "--db", "--no-symlink-frontend", "--no-graphite", "--backend-deps", "--allow-pg-dump"} {
 		mustContain(t, skill, flag)
 		mustContain(t, design, flag)
 	}
@@ -217,7 +217,7 @@ func TestAgentSkillNamesRealFlags(t *testing.T) {
 		if m[1] == "or" {
 			continue
 		}
-		if r := f.run(t, f.bkit, "root", m[1], "--help"); r.code != 0 && m[1] != "db" {
+		if r := f.run(t, f.bkit, "root", m[1], "--help"); r.code != 0 {
 			t.Errorf("the skill uses %q, which does not exist", m[1])
 		}
 	}
