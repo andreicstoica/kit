@@ -225,7 +225,7 @@ pub fn scan_wash(c: Config, l: Layout, name: str, here: str) -> WashScan
 }
 
 /// `gt` sets Graphite up in any repository it is asked about, so ask only where it already is.
-priv fn Layout.uses_graphite(l: Layout) -> bool needs { std.sys.Env, std.sys.Fs } {
+pub fn Layout.uses_graphite(l: Layout) -> bool needs { std.sys.Env, std.sys.Fs } {
     has_program("gt") && exists(std.path.join(l.master, ".git/.graphite_repo_config"))
 }
 

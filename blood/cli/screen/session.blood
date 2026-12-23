@@ -104,6 +104,17 @@ priv fn printed(lines: Vec<Vec<Bit>>, p: Paint) -> str {
     out
 }
 
+/// `lineup` in a terminal, starting as its flags say.
+priv fn run_lineup(tree: bool, remote: bool, parked: bool, d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let h = Home.new("lineup", [], kitcore.run_dir(""), std.sys.cwd()?, d.layout.root)
+    h.roster.tree = tree
+    h.roster.parked = parked
+    run_screen(mut h, "", remote, d, p)?
+}
+
 /// Opens the menu, or the page of `item`, and does what the user settles on.
 priv fn run_home(item: str, only: Vec<kitcore.Service>, name: str, d: Desk, p: Paint)
     needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
@@ -111,6 +122,14 @@ priv fn run_home(item: str, only: Vec<kitcore.Service>, name: str, d: Desk, p: P
 {
     let h = Home.new(item, only, kitcore.run_dir(""), std.sys.cwd()?, d.layout.root)
     if item == "design" { let _ = h.wizard.name.paste(name) }
+    run_screen(mut h, name, false, d, p)?
+}
+
+/// Runs `h` to its end, then leaves what matters below the prompt.
+priv fn run_screen(mut h: Home, name: str, remote: bool, d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
     let opening = h.opening(name)
     let end = session(mut h, d, opening, 100,
         { st, v, dark => let a = area(mut v); let now = v.now(); show(mut v, st.lines(now, a.0, a.1), dark) },
@@ -130,6 +149,14 @@ priv fn run_home(item: str, only: Vec<kitcore.Service>, name: str, d: Desk, p: P
         return
     }
     if !h.problem.is_empty() { fail kitcore.Problem { message: h.problem.clone() } }
+    // The list stays on screen, as Go Kit leaves it.
+    if h.item == "lineup" {
+        if h.roster.board is .Some(b) {
+            print(printed(if h.roster.tree { tree_lines(b) } else { table_lines(b) }, ink))?
+            if remote { print(printed(remote_lines(b), ink))? }
+        }
+        return
+    }
     match h.item {
         "slots" => print(slots_text(d.config, ink))?
         "links" => { if !h.name.is_empty() { print(links(d.config, h.name, ink))? } }

@@ -91,6 +91,17 @@ pub enum Command {
         @cli.Command(help: "Do it without asking, but only when no work would be lost")
         yes: bool,
     },
+    @cli.Command(help: "List every worktree and what it is doing", alias: "ls list")
+    Lineup {
+        @cli.Command(help: "Draw a tree from master, with each worktree's stack, setup and services")
+        tree: bool,
+        @cli.Command(help: "Add GitHub pull request status, including saved worktrees with no folder")
+        remote: bool,
+        @cli.Command(help: "Show what programs report in every Rex session")
+        agents: bool,
+        @cli.Command(help: "Show only parked worktrees")
+        parked: bool,
+    },
     @cli.Command(help: "List worktree names, one per line", hidden: true)
     Names,
     @cli.Command(help: "Show the animations", hidden: true)
@@ -188,6 +199,15 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
             }
             if name is .None { fail kitcore.Problem { message: "which worktree? Use `bkit wash <name>`" } }
             wash(c, l, wash_target(name, c, l)?, yes, p)?
+        }
+        .Lineup { tree, remote, agents, parked } => {
+            if agents {
+                if tree || remote || parked { fail kitcore.Problem { message: "--agents takes no --tree, --remote or --parked" } }
+                return print(agent_table(kitcore.read_rex()?))?
+            }
+            if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
+            if interactive() { return run_lineup(tree, remote, parked, d, p)? }
+            lineup_text(c, l, tree, remote, parked, p)?
         }
         .Names => say(std.text.join(kitcore.known_names(c, l), "\n"))?
         .Gallery => run_gallery(d)
