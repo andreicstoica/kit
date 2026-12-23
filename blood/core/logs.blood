@@ -29,13 +29,10 @@ pub fn open_tails(name: str, services: Vec<Service>) -> Vec<Tail> needs { std.sy
 
 /// Creates the logs that a first `play` will write, so that readers can open them before it. Lines
 /// that are already there stay.
-pub fn prepare_logs(name: str) needs { std.sys.Env, std.sys.Fs } fails { Problem } {
-    make_dirs(run_dir(name))?
+pub fn prepare_logs(name: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    make_private_dirs(run_dir(name))?
     for s in all_services() {
-        let path = run_path(name, s, "log")
-        try { std.sys.Fs.close_quiet(move std.sys.Fs.open(path, .Append)?) } catch {
-            std.sys.IoError { kind, path: _ } => fail Problem { message: "create ${path}: ${std.sys.IoKind.message(kind)}" }
-        }
+        keep_private(run_path(name, s, "log"))?
     }
 }
 
@@ -67,12 +64,10 @@ priv fn read_from(path: str, mut at: u64) -> std.bytes.Bytes needs { std.sys.Fs 
 
 /// Empties every log of `name` and returns how many there were. The files stay, because running
 /// services still write to them.
-pub fn clear_logs(name: str) -> u64 needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+pub fn clear_logs(name: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
     let n: u64 = 0
     for t in open_tails(name, all_services()) {
-        try { std.sys.write_text(t.path, "")? } catch {
-            std.sys.IoError { kind, path } => fail Problem { message: "clear ${path}: ${std.sys.IoKind.message(kind)}" }
-        }
+        write_private(t.path, "")?
         n = n + 1
     }
     n

@@ -1,0 +1,62 @@
+/// Files that only the user can read: settings hold passwords, and logs repeat them.
+namespace kitcore
+
+/// Opens `path` for writing, readable by the user alone even when it was not before. What it holds
+/// stays. A link there is replaced, so that nothing is written to the file it leads to.
+priv fn open_private(path: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_NONBLOCK | std.os.o_nofollow()
+    let got = try std.os.open(path, flags, 384)
+    let fd = match move got {
+        .Ok(fd) => fd
+        .Err(e) => {
+            if e.code != std.os.ELOOP { fail e }
+            std.os.unlink(path)?
+            std.os.open(path, flags, 384)?
+        }
+    }
+    let set = try std.os.fchmod(fd.borrow().raw_fd(), 384)
+    if set is .Err(e) {
+        std.os.close_quiet(move fd)
+        fail std.os.Errno { code: e.code }
+    }
+    fd
+}
+
+/// Makes `path` hold `text`. The file itself stays, so that a program which has it open keeps
+/// writing to it.
+priv fn write_private(path: str, text: str) needs { std.os.Libc } fails { Problem } {
+    try {
+        let fd = open_private(path)?
+        defer std.os.close_quiet(move fd)
+        std.os.ftruncate(mut fd, 0)?
+        std.os.write_all(fd, std.bytes.of_str(text).view_of())?
+    } catch {
+        std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
+    }
+}
+
+/// Makes sure that `path` is there and private. What it holds stays.
+priv fn keep_private(path: str) needs { std.os.Libc } fails { Problem } {
+    try { std.os.close_quiet(move open_private(path)?) } catch {
+        std.os.Errno { code } => fail Problem { message: "create ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
+    }
+}
+
+/// Replaces `path` in one step, so that a reader never sees half of it.
+priv fn replace_private(path: str, text: str) needs { std.os.Libc } fails { std.os.Errno } {
+    // The replacement takes over the mode of the file that is there. A link has none to take over,
+    // and is replaced itself. 61440 masks the file type, and 32768 is a regular file.
+    let there = try std.os.lstat(path)
+    if there is .Ok(s) && std.sys.stat_mode(s) & 61440 == 32768 { std.os.close_quiet(move open_private(path)?) }
+    std.os.replace_file(path, std.bytes.of_str(text).view_of(), .Synced)?
+}
+
+/// Makes the folder `path` and those above it, for the user alone. One that is there stays as it is.
+priv fn make_private_dirs(path: str) needs { std.sys.Fs, std.os.Libc } fails { Problem } {
+    if exists(path) { return }
+    let above = std.path.parent(path) ?? ""
+    if !above.is_empty() && above != path { make_private_dirs(above)? }
+    try { std.os.mkdir(path, 448)? } catch {
+        std.os.Errno { code } => { if code != std.os.EEXIST { fail Problem { message: "create ${path}: ${std.os.Errno.message(std.os.Errno { code })}" } } }
+    }
+}

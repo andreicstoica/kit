@@ -28,8 +28,8 @@ priv const CLOSE_TAB_LUA: str = """
 pub fn rex_owner(session: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
     if session.is_empty() { fail Problem { message: "select a Kit workspace in Rex first" } }
     let c = load_config()?
-    if c.settings.rex_master_session == session { return "master" }
-    let owners = [w.name.clone() for w in c.worktrees if w.rex_session == session]
+    let owners = [w.name.clone() for w in c.worktrees if w.rex_session == session && w.name != "master"]
+    if c.settings.rex_master_session == session { owners.push("master") }
     if owners.len() > 1 { fail Problem { message: "Rex session ${session} is recorded for ${std.text.join(owners, " and ")}; remove the wrong rex_session_id from the config first" } }
     if owners.is_empty() {
         let m = load_import_map()?
@@ -61,8 +61,8 @@ pub fn close_own_rex_tab() needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
 pub fn rex_log(name: str) -> str needs { std.sys.Env } { std.path.join(run_dir(name), "rex-operation.log") }
 
 /// Starts it anew and returns its path.
-pub fn start_rex_log(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
-    make_dirs(run_dir(name))?
+pub fn start_rex_log(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    make_private_dirs(run_dir(name))?
     write_private(rex_log(name), "")?
     rex_log(name)
 }

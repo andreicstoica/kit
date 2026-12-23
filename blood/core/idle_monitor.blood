@@ -61,7 +61,9 @@ priv fn enable_locked(program: str, after: i64)
     let path = agent_path(IDLE_LABEL)
     let domain = "gui/${user_id()?}"
     make_dirs(parent_of(path))?
-    make_dirs(run_dir("idle-monitor"))?
+    make_private_dirs(run_dir("idle-monitor"))?
+    // launchd would create it for everyone to read.
+    keep_private(idle_log())?
     unload(domain)?
     write_private(path, idle_plist(program, after))?
     // The wait starts now, whatever an earlier monitor saw.

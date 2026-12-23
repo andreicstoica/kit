@@ -75,7 +75,7 @@ priv fn record_locked_all(values: Vec<(str, str)>) needs { std.sys.Env, std.sys.
     try {
         let text = read_file(path)?
         for v in values { text = toml.set_value(text, v.0, v.1)? }
-        std.os.replace_file(path, std.bytes.of_str(text).view_of(), .Synced)?
+        replace_private(path, text)?
     } catch {
         std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
         Problem { message } => fail Problem { message }

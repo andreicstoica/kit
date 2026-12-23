@@ -115,11 +115,11 @@ priv fn start_service(name: str, s: Service, l: Launch) -> i32
 }
 
 priv fn start_locked(name: str, s: Service, l: Launch) -> i32
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
     if read_pid(name, s) is .Some(pid) && pid_alive(pid) { return pid }
-    make_dirs(run_dir(name))?
+    make_private_dirs(run_dir(name))?
     let log = run_path(name, s, "log")
     let now = std.time.Timestamp { ns: std.sys.Clock.wall().ns / 1_000_000_000 * 1_000_000_000 }
     let record = "cwd: ${l.cwd}\nargv: ${std.text.join(l.argv, " ")}\nenv: ${std.text.join(l.env, " ")}\nstarted: ${std.time.format_rfc3339(now)}\n"
@@ -134,9 +134,9 @@ priv fn start_locked(name: str, s: Service, l: Launch) -> i32
     opts.stdout = std.sys.Stream.File { path: log.clone(), append: true }
     opts.stderr = std.sys.Stream.File { path: log.clone(), append: true }
     opts.detached = true
+    write_private(log, "")?
+    write_private(run_path(name, s, "cmd"), record)?
     try {
-        std.sys.write_text(log, "")?
-        std.sys.write_text(run_path(name, s, "cmd"), record)?
         let child = std.sys.spawn_io(cmd, opts)?
         let pid = child.pid().to_i32()
         // Without a PID file nobody could stop it again.

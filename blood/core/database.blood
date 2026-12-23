@@ -208,7 +208,7 @@ priv fn change_locked(was: Worktree, facts: Vec<(str, str)>, gone: Vec<str>) nee
     try {
         for g in gone { text = toml.delete_path(text, "${worktree_key(was.name)}.${g}")? }
         for f in facts { text = toml.set_value(text, "${worktree_key(was.name)}.${f.0}", f.1)? }
-        std.os.replace_file(path, std.bytes.of_str(text).view_of(), .Synced)?
+        replace_private(path, text)?
     } catch {
         std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
         e => fail Problem { message: "edit ${path}: ${std.text.show(e)}" }
@@ -346,7 +346,7 @@ priv fn provision_locked(l: Layout, name: str, what: Database, allow_dump: bool,
     let bound = if database_setting(path)? is .Named(v) { v == db } else { false }
     if !bound { fail Problem { message: "${std.path.join(path, "backend/.env")} does not name ${db}, so its backend would not use it; set SQLALCHEMY_DATABASE_NAME=${db} first" } }
     if l.other_claim(c, name, path, db)? is .Some(who) { fail Problem { message: "database ${db} is reserved by ${who}" } }
-    make_dirs(run_dir(name))?
+    make_private_dirs(run_dir(name))?
     let log = std.path.join(run_dir(name), "database.log")
     write_private(log, "")?
     let went = try { create_database(name, what, allow_dump, log, halt, hear)?; database_is_ready(name)? }

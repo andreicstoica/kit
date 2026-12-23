@@ -31,7 +31,7 @@ pub struct Finds {
 /// Looks at every worktree, and changes nothing but the fetched main. `here` is the current
 /// directory.
 pub fn find_finished(c: Config, l: Layout, here: str) -> Finds
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc }
     fails { Problem }
 {
     let homes = l.other_checkouts()?

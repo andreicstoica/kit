@@ -74,7 +74,7 @@ priv fn set_parked_locked(l: Layout, name: str, parked: bool) needs { std.sys.En
     let text = read_file(path)?
     try {
         let less = toml.delete_path(text, "${worktree_key(name)}.parked")?
-        std.os.replace_file(path, std.bytes.of_str(less).view_of(), .Synced)?
+        replace_private(path, less)?
     } catch {
         std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
         e => fail Problem { message: "edit ${path}: ${std.text.show(e)}" }

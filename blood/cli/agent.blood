@@ -22,7 +22,7 @@ pub enum AgentCommand {
         model: Option<str>,
         @cli.Command(allow_hyphen_values: true, help: "First message; other programs can see it, so put no secrets in it")
         prompt: Option<str>,
-        @cli.Command(allow_hyphen_values: true, help: "File with the first message, or - for standard input")
+        @cli.Command(allow_hyphen_values: true, help: "File with the first message, or - for standard input; other programs can see its text, so put no secrets in it")
         brief: Option<str>,
         @cli.Command(help: "Print one JSON object")
         json: bool,
@@ -84,9 +84,12 @@ priv fn read_brief(file: str) -> str
         if file == "-" {
             while into.len() <= kitcore.BRIEF_LIMIT { if std.sys.Stdio.read_in(mut into)? == 0 { break } }
         } else {
-            let s = std.sys.Fs.stat(std.sys.Fs.resolve(file)?)?
-            if s.kind != std.sys.FileKind.File { fail kitcore.Problem { message: "the brief must be a regular file, or - for standard input" } }
-            std.sys.Fs.read_into_os(std.path.OsPath.from_str(file), mut into)?
+            // The open file is checked, because the name can lead elsewhere a moment later. One
+            // byte over the limit is enough to refuse it.
+            let fd = std.sys.Fs.open(file, .ReadNonBlock)?
+            defer std.sys.Fs.close_quiet(move fd)
+            if std.sys.Fs.stat_fd(fd)?.kind != std.sys.FileKind.File { fail kitcore.Problem { message: "the brief must be a regular file, or - for standard input" } }
+            while into.len() <= kitcore.BRIEF_LIMIT { if std.sys.Fs.read_at(fd, into.len(), kitcore.BRIEF_LIMIT + 1 - into.len(), mut into)? == 0 { break } }
         }
     } catch {
         kitcore.Problem { message } => fail kitcore.Problem { message }
