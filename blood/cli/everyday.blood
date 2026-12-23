@@ -35,7 +35,7 @@ priv fn adopt(c: kitcore.Config, l: kitcore.Layout, name: Option<str>, o: kitcor
     say("${p.bold(.Accent, "bkit adopt")}\n  name:   ${who}\n  branch: ${k.branch}\n  path:   ${k.path}\n")?
     if !yes {
         if !interactive() { fail kitcore.Problem { message: "add --yes to adopt ${who} without a terminal" } }
-        if !confirm("Adopt ${who} as a worktree that Kit manages?", ["branch ${k.branch}", k.path.clone()], d) { return }
+        if !confirm("Adopt ${who} as a worktree that Kit manages?", [[inked("branch ${k.branch}", .Dim)], [inked(k.path, .Dim)]], "adopt", d) { return }
     }
     let lines: Vec<str> = []
     let done = kitcore.adopt(l, k, o, { line => lines.push(line.clone()) })?

@@ -7,13 +7,24 @@ pub bundle Machine = { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys
 /// What a screen needs on top of [[Machine]].
 pub bundle Terminal = { std.os.ExitCleanup, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys }
 
+@derive(cli.Value)
+pub enum SlotsAction { Renumber }
+
+@derive(cli.Value)
+pub enum CompletionShell { Zsh, Bash, Fish }
+
 @derive(cli.Command)
 @cli.Command(name: "bkit", about: "Run every Liftoff branch at once", version: "0.1.0")
 pub enum Command {
     @cli.Command(help: "Choose from a menu; the same as no command at all")
     Menu,
-    @cli.Command(help: "Show port-slot allocations")
-    Slots,
+    @cli.Command(help: "Show port-slot allocations, or close the gaps between them")
+    Slots {
+        @cli.Command(positional: true, help: "renumber: move worktrees down to consecutive slots")
+        action: Option<SlotsAction>,
+        @cli.Command(help: "Renumber without asking")
+        yes: bool,
+    },
     @cli.Command(help: "Show the URLs for a worktree", alias: "ports urls")
     Links {
         @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
@@ -132,6 +143,16 @@ pub enum Command {
         @cli.Command(long: "no-edit", help: "Skip the description editor")
         no_edit: bool,
     },
+    @cli.Command(help: "Check that this machine is ready for Kit", alias: "physio")
+    Doctor {
+        @cli.Command(long: "self-test", help: "Also try git, the config, a spare port and the run folder")
+        self_test: bool,
+    },
+    @cli.Command(help: "Print a shell completion script")
+    Completion {
+        @cli.Command(positional: true, help: "zsh, bash or fish")
+        shell: CompletionShell,
+    },
     @cli.Command(help: "List worktree names, one per line", hidden: true)
     Names,
     @cli.Command(help: "Show the animations", hidden: true)
@@ -203,7 +224,7 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
     let d = Desk { config: c.clone(), layout: l.clone(), dark }
     match cmd {
         .Menu => run_home("", [], "", d, p)?
-        .Slots => print(slots_text(c, p))?
+        .Slots { action, yes } => if action.is_some() { renumber_slots(yes, d, p)? } else { print(slots_text(c, p))? }
         .Links { name } => print(links(c, target(name, l)?, p))?
         .Design { name, non_interactive, json, dry_run, db, backend_deps, no_symlink_frontend, no_graphite } => {
             let asked = non_interactive || json || dry_run || db.is_some() || backend_deps || no_symlink_frontend || no_graphite
@@ -230,6 +251,9 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
             if name is .None { fail kitcore.Problem { message: "which worktree? Use `bkit wash <name>`" } }
             wash(c, l, wash_target(name, c, l)?, yes, p)?
         }
+        // Handled in `run`, because it must work when the config cannot be read.
+        .Doctor { .. } => {}
+        .Completion { shell } => print(completion_script(match shell { .Zsh => "zsh", .Bash => "bash", .Fish => "fish" }))?
         .Names => say(std.text.join(kitcore.known_names(c, l), "\n"))?
         .Gallery => run_gallery(d)
         .Play { name, only, no_celery } => {
@@ -244,7 +268,7 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
             if name.is_some() || only.is_some() { fail kitcore.Problem { message: "--all takes no name and no --only" } }
             if !yes {
                 if !interactive() { fail kitcore.Problem { message: "bkit pause --all needs a terminal to confirm (or pass --yes)" } }
-                if !confirm("Stop every running service across every worktree?", ["This kills the dev servers that Kit runs, everywhere."], d) { return say("cancelled")? }
+                if !confirm("Stop every running service across every worktree?", [[inked("This kills the dev servers that Kit runs, everywhere.", .Dim)]], "stop them all", d) { return say("cancelled")? }
             }
             pause_all(c, p)?
         }
@@ -284,7 +308,9 @@ priv fn run(cmd: Command) -> u8
     let auto = std.sys.ColorMode.Auto
     try {
         let dark = rex_is_dark()
-        dispatch(cmd, Paint { on: auto.is_enabled(1), dark: dark ?? true }, dark)?
+        let p = Paint { on: auto.is_enabled(1), dark: dark ?? true }
+        if cmd is .Doctor { self_test } { return if diagnose(self_test, p)? { 1 } else { 0 } }
+        dispatch(cmd, p, dark)?
         0
     } catch {
         kitcore.Problem { message } => complain(message)
@@ -310,6 +336,12 @@ pub fn main() -> u8 {
         std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys
     } {
         clear_inherited_signal_flags()
+        // `--completions` would print the script without worktree names.
+        let args = std.os.args()
+        if args.len() == 2 && args[0] == "--completions" && (args[1] == "zsh" || args[1] == "bash" || args[1] == "fish") {
+            try { print(completion_script(args[1]))? } catch { std.sys.IoError { .. } => return 1 }
+            return 0
+        }
         if std.os.args().is_empty() && interactive() { return run(Command.Menu) }
         cli.run<Command>() { cmd => run(cmd) }
     }

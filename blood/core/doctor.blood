@@ -1,0 +1,346 @@
+/// What `bkit doctor` checks. Every check only reads.
+namespace kitcore
+
+@derive(Copy, Eq)
+pub enum Health { Ok, Warn, Fail, Skip }
+
+/// What one check found. `fix` holds one piece of advice per line.
+pub struct Finding { health: Health, name: str, detail: str = "", fix: str = "" }
+
+/// The checks in report order: Go Kit's, then those of `bkit` alone, which show only when they
+/// have something to say.
+@derive(Copy, Eq)
+pub enum Check { Brew, BrewPath, KitPath, Git, Gh, NodeYarn, Python, Uv, Ruff, Redis, RabbitMq, Postgres, Ghostty, Herdr, Rex, Editors, Hunk, LiftoffRepo, KitConfig, Graphite, Cleanups }
+
+pub fn all_checks() -> Vec<Check> {
+    [.Brew, .BrewPath, .KitPath, .Git, .Gh, .NodeYarn, .Python, .Uv, .Ruff, .Redis, .RabbitMq, .Postgres, .Ghostty, .Herdr, .Rex, .Editors, .Hunk, .LiftoffRepo, .KitConfig, .Graphite, .Cleanups]
+}
+
+/// What the checks share, read once before they start.
+pub struct Clinic {
+    config: Config
+    layout: Layout
+    /// Why the config could not be read, or nothing. The checks then run with its defaults.
+    broken: str
+}
+
+/// Unlike every other command, doctor goes on when the config cannot be read.
+pub fn Clinic.open() -> Clinic needs { std.sys.Env, std.sys.Fs } {
+    let broken = ""
+    let config = try { load_config()? } catch {
+        Problem { message } => { broken = message.clone(); Config { settings: Settings {}, worktrees: [] } }
+    }
+    let layout = Layout.resolve(config.settings)
+    Clinic { config, layout, broken }
+}
+
+priv const TOOL_NS: u64 = 20_000_000_000
+
+/// A program's output, or nothing when it cannot run or takes too long.
+priv fn probe(argv: Vec<str>, limit_ns: u64) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let cmd = std.sys.command(argv[0])
+    for a in argv[1..argv.len()] { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, limit_ns)
+    let out: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    out
+}
+
+priv fn succeeded(o: std.sys.Output) -> bool { o.status == std.sys.Exit.Code { code: 0 } }
+
+priv fn succeeds(argv: Vec<str>) -> bool needs { std.sys.Process } {
+    if probe(argv, TOOL_NS) is .Some(o) { succeeded(o) } else { false }
+}
+
+/// What a program prints when it succeeds, else nothing.
+priv fn said(argv: Vec<str>) -> str needs { std.sys.Process } {
+    if probe(argv, TOOL_NS) is .Some(o) && succeeded(o) { o.stdout.trim().clone() } else { "" }
+}
+
+priv fn first_line(s: str) -> str { s.split("\n")[0].clone() }
+
+priv fn home() -> str needs { std.sys.Env } { std.sys.home_dir() ?? "/" }
+
+priv fn has_app(app: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    exists(std.path.join("/Applications", app)) || exists(std.path.join(std.path.join(home(), "Applications"), app))
+}
+
+priv fn brew_binary() -> Option<str> needs { std.sys.Fs } {
+    for p in ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"] {
+        if exists(p) { return .Some(p.clone()) }
+    }
+    .None
+}
+
+/// The rc file that the login shell reads.
+priv fn shell_profile() -> str needs { std.sys.Env } {
+    let parts = (std.sys.Env.var("SHELL") ?? "").split("/")
+    if parts[parts.len() - 1] == "bash" { return std.path.join(home(), ".bash_profile") }
+    std.path.join(std.sys.Env.var_non_empty("ZDOTDIR") ?? home(), ".zshrc")
+}
+
+priv fn ok(name: str, detail: str) -> Finding { Finding { health: .Ok, name: name.clone(), detail: detail.clone() } }
+
+priv fn warn(name: str, detail: str, fix: str) -> Finding { Finding { health: .Warn, name: name.clone(), detail: detail.clone(), fix: fix.clone() } }
+
+priv fn fail_check(name: str, detail: str, fix: str) -> Finding { Finding { health: .Fail, name: name.clone(), detail: detail.clone(), fix: fix.clone() } }
+
+priv fn skip(name: str) -> Finding { Finding { health: .Skip, name: name.clone() } }
+
+pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match c {
+        .Brew => check_brew()
+        .BrewPath => check_brew_path()
+        .KitPath => check_own_path()
+        .Git => {
+            if !has_program("git") { return fail_check("git", "not installed", "brew install git") }
+            ok("git", said(["git", "--version"]))
+        }
+        .Gh => {
+            if !has_program("gh") { return fail_check("gh", "not installed", "brew install gh") }
+            let version = first_line(said(["gh", "--version"]))
+            if !succeeds(["gh", "auth", "status"]) { return warn("gh", "${version}  not authenticated", "gh auth login") }
+            ok("gh", "${version}  authenticated")
+        }
+        .NodeYarn => {
+            if !has_program("node") { return fail_check("node/yarn", "node not installed", "brew install node yarn") }
+            if !has_program("yarn") { return fail_check("node/yarn", "yarn not installed", "brew install yarn") }
+            ok("node/yarn", "node ${said(["node", "--version"])}  yarn ${said(["yarn", "--version"])}")
+        }
+        .Python => check_python(k.config)
+        .Uv => {
+            if !has_program("uv") { return fail_check("uv", "not installed; `kit design` can't install backend deps", "brew install uv") }
+            ok("uv", first_line(said(["uv", "--version"])))
+        }
+        .Ruff => {
+            if !has_program("ruff") { return warn("ruff", "not installed; backend lint/format (ruff) unavailable locally", "brew install ruff") }
+            ok("ruff", first_line(said(["ruff", "--version"])))
+        }
+        .Redis => {
+            if !has_program("redis-cli") { return fail_check("redis", "redis not installed", "brew install redis") }
+            if said(["redis-cli", "ping"]) != "PONG" { return warn("redis", "installed but not reachable on :6379", "brew services start redis") }
+            let version = first_line(said(["redis-cli", "--version"]))
+            if version.starts_with("redis-cli ") { version = version["redis-cli ".len()..version.len()].clone() }
+            ok("redis", "redis ${version.trim()}  reachable on :6379")
+        }
+        .RabbitMq => check_rabbitmq()
+        .Postgres => {
+            if !has_program("pg_isready") { return fail_check("postgres", "postgres not installed", "brew install postgresql@17 pgvector postgis") }
+            if !succeeds(["pg_isready", "-h", "127.0.0.1", "-p", "5432"]) { return warn("postgres", "installed but not reachable on :5432", "brew services start postgresql@17") }
+            ok("postgres", "${said(["psql", "--version"])}  reachable on :5432")
+        }
+        .Ghostty => {
+            if has_app("Ghostty.app") { return ok("ghostty", "/Applications/Ghostty.app") }
+            warn("ghostty", "not installed", "brew install --cask ghostty")
+        }
+        .Herdr => {
+            if !has_program("herdr") { return warn("herdr", "not installed; `kit open` and `kit focus` need Herdr", "brew install herdr") }
+            ok("herdr", first_line(said(["herdr", "--version"])))
+        }
+        .Rex => check_rex()
+        .Editors => {
+            let found = [e.1.clone() for e in [("Zed.app", "Zed"), ("Cursor.app", "Cursor"), ("Visual Studio Code.app", "VS Code")] if has_app(e.0)]
+            if found.is_empty() { return warn("editors", "no supported editor in /Applications", "brew install --cask zed") }
+            ok("editors", std.text.join(found, ", "))
+        }
+        .Hunk => {
+            if !has_program("hunk") { return warn("hunk", "not installed; `kit diff` falls back to plain `git diff`", "brew install modem-dev/tap/hunk") }
+            ok("hunk", first_line(said(["hunk", "--version"])))
+        }
+        .LiftoffRepo => check_master(k.layout)
+        .KitConfig => {
+            if !k.broken.is_empty() { return fail_check("kit-config", k.broken, "correct that line in ${config_path()}") }
+            let dir = state_dir()
+            if !exists(dir) { return warn("kit-config", "missing: ${dir}", "run `kit setup` (creates it)") }
+            ok("kit-config", dir)
+        }
+        .Graphite => check_graphite(k.layout)
+        .Cleanups => check_cleanups(k.config)
+    }
+}
+
+priv fn check_brew() -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if has_program("brew") { return ok("brew", "${first_line(said(["brew", "--version"]))}  (${said(["brew", "--prefix"])})") }
+    if brew_binary().is_some() { return skip("brew") }
+    fail_check("brew", "not installed", "install Homebrew: /bin/bash -c \"$$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"")
+}
+
+priv fn check_brew_path() -> Finding needs { std.sys.Env, std.sys.Fs } {
+    if has_program("brew") { return skip("brew-path") }
+    let .Some(bin) = brew_binary() else { return skip("brew-path") }
+    fail_check("brew-path", "brew at ${bin} but not on PATH", "add to ${shell_profile()}: eval \"$$(${bin} shellenv)\"")
+}
+
+/// Shown only when typing `bkit` would not reach the binary that runs.
+priv fn check_own_path() -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let own = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return skip("kit-path") }
+    let me = real_path(own)
+    let parts = me.split("/")
+    let dir = std.text.join([parts[i].clone() for i in 0..parts.len() - 1], "/")
+    // A link on PATH reaches it just as well as its own folder.
+    if std.sys.which("bkit", .AllowScripts) is .Some(found) && real_path(found) == me { return skip("kit-path") }
+    if (std.sys.Env.var("PATH") ?? "").split(":").any({ p => p == dir || p == "${dir}/" }) { return skip("kit-path") }
+    fail_check("kit-path", "bkit at ${dir} but not on PATH", "add to ${shell_profile()}: export PATH=\"${dir}:$$PATH\"")
+}
+
+priv fn check_python(c: Config) -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !has_program("python3") { return fail_check("python", "python3 not installed", "brew install python@3.14") }
+    let venv = pick("KIT_PY_VENV", c.settings.py_venv, std.path.join(home(), ".envs/py314"))
+    if !exists(std.path.join(venv, "bin/activate")) {
+        return warn("python", "${said(["python3", "--version"])}  venv missing at ${venv}", "brew install python@3.14 && python3.14 -m venv ${venv}")
+    }
+    let version = said([std.path.join(venv, "bin/python"), "--version"])
+    if !version.contains("3.14") {
+        return warn("python", "${version} in ${venv}  (Liftoff wants 3.14)", "brew install python@3.14 && mv ${venv} ${venv}.old && python3.14 -m venv ${venv}")
+    }
+    ok("python", "${version}  venv at ${venv}")
+}
+
+priv fn check_rabbitmq() -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    // Homebrew keeps it in `sbin`, which is often not on PATH.
+    let bin = std.sys.which("rabbitmqctl", .AllowScripts)
+    for p in ["/opt/homebrew/sbin/rabbitmqctl", "/usr/local/sbin/rabbitmqctl"] {
+        if bin is .None && exists(p) { bin = .Some(p.clone()) }
+    }
+    let .Some(program) = bin else { return fail_check("rabbitmq", "rabbitmq not installed", "brew install rabbitmq") }
+    if !succeeds([program.clone(), "status"]) { return warn("rabbitmq", "not running; only needed if you run celery tasks", "brew services start rabbitmq") }
+    ok("rabbitmq", "running")
+}
+
+priv fn check_master(l: Layout) -> Finding needs { std.sys.Fs } {
+    let name = "liftoff repo"
+    if !exists(l.master) { return fail_check(name, "master repo not found at ${l.master}", "run `kit setup` to clone") }
+    if !l.master_is_repo() { return fail_check(name, "${l.master} exists but is not a git repo", "move the directory aside and re-run `kit setup`") }
+    if !exists(std.path.join(l.master, "frontend/app/node_modules")) {
+        return warn(name, "master clone present but node_modules missing", "run `kit setup` to finish bootstrapping (yarn install in master)")
+    }
+    ok(name, "ready at ${l.master}")
+}
+
+/// The branches Graphite keeps a record of, whether or not Git still has them.
+priv fn graphite_branches(l: Layout) -> Option<Vec<str>> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let all: Vec<str> = []
+    let db = std.path.join(l.master, ".git/.graphite_metadata.db")
+    if exists(db) {
+        let .Some(o) = probe(["sqlite3", "-readonly", db, "SELECT branch_name FROM branch_metadata"], TOOL_NS) else { return .None }
+        if !succeeded(o) { return .None }
+        for line in o.stdout.lines() { if !line.is_empty() { all.push(line.clone()) } }
+    }
+    // Older Graphite versions keep one ref per branch instead.
+    for line in said(["git", "-C", l.master.clone(), "for-each-ref", "--format=%(refname)", "refs/branch-metadata"]).lines() {
+        if line.starts_with("refs/branch-metadata/") { all.push(line["refs/branch-metadata/".len()..line.len()].clone()) }
+    }
+    .Some(all)
+}
+
+priv fn check_graphite(l: Layout) -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !l.uses_graphite() { return skip("graphite") }
+    let .Some(tracked) = graphite_branches(l) else { return warn("graphite", "cannot read Graphite's records", "") }
+    let .Some(heads) = probe(["git", "-C", l.master.clone(), "for-each-ref", "--format=%(refname)", "refs/heads"], TOOL_NS) else { return skip("graphite") }
+    if !succeeded(heads) { return skip("graphite") }
+    let have = [h.clone() for h in heads.stdout.lines()]
+    let gone = [b.clone() for b in tracked if !have.contains("refs/heads/${b}")]
+    gone.sort()
+    gone.dedup()
+    if gone.is_empty() { return skip("graphite") }
+    ok("graphite", "${count(gone.len(), "branch record")} with no Git branch; `gt` hides them, so nothing needs doing")
+}
+
+/// A `wash` that was started and not finished, with the command that finishes each.
+priv fn check_cleanups(c: Config) -> Finding {
+    let left = [w.clone() for w in c.worktrees if w.cleanup_pending]
+    left.sort_by { a, b => a.name.cmp(b.name) }
+    if left.is_empty() { return skip("cleanups") }
+    let fix: Vec<str> = []
+    for w in left {
+        // Only Go Kit drops databases.
+        let command = if (w.cleanup_drops_database ?? false) { "kit reconcile" }
+            else if w.database_uncertain || w.database_proven || !w.database_name.is_empty() { "kit wash ${w.name}" }
+            else { "bkit wash ${w.name}" }
+        if !fix.contains(command) { fix.push(command) }
+    }
+    warn("cleanups", "unfinished: ${std.text.join([w.name.clone() for w in left], ", ")}", std.text.join(fix, "\n"))
+}
+
+test "each unfinished cleanup names the command that finishes it" {
+    let c = Config.parse("[worktrees.a]\ncleanup_pending = true\n[worktrees.b]\ncleanup_pending = true\n[worktrees.b.cleanup]\ndrop_db = true\n[worktrees.c]\ncleanup_pending = true\ndatabase_name = \"liftoff_c\"\n[worktrees.d]\nslot = 1\n")?
+    let f = check_cleanups(c)
+    assert f.health == .Warn && f.detail == "unfinished: a, b, c"
+    assert f.fix == "bkit wash a\nkit reconcile\nkit wash c"
+    assert check_cleanups(Config.parse("")?).health == .Skip
+}
+
+/// What `--self-test` tries on top of the checks: whether Kit can reach the repository, its own
+/// files and a port.
+@derive(Copy, Eq)
+pub enum SelfTest { MasterGit, ConfigAccess, SparePorts, WorktreeList, RunDir }
+
+pub fn self_tests() -> Vec<SelfTest> { [.MasterGit, .ConfigAccess, .SparePorts, .WorktreeList, .RunDir] }
+
+pub fn SelfTest.title(t: SelfTest) -> str {
+    match t {
+        .MasterGit => "master git rev-parse"
+        .ConfigAccess => "config round-trip"
+        .SparePorts => "port slot 99 bindable"
+        .WorktreeList => "worktree list reachable"
+        .RunDir => "run dir writable"
+    }
+}
+
+/// Why the test failed, or nothing.
+pub fn SelfTest.run(t: SelfTest, k: Clinic) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.os.Libc }
+{
+    let git: Vec<str> = ["git", "-C", k.layout.master.clone()]
+    match t {
+        .MasterGit => {
+            git.push("rev-parse")
+            git.push("HEAD")
+            if said(git).is_empty() { "git rev-parse HEAD failed in ${k.layout.master}" } else { "" }
+        }
+        .ConfigAccess => {
+            let done = try prove_config_writable()
+            if done is .Err(e) { e.message.clone() } else { "" }
+        }
+        .SparePorts => if Ports.for_slot(99).free() { "" } else { "slot 99 ports occupied; something else is on those ports" }
+        .WorktreeList => {
+            for a in ["worktree", "list", "--porcelain"] { git.push(a.clone()) }
+            if succeeds(git) { "" } else { "git worktree list failed in ${k.layout.master}" }
+        }
+        .RunDir => {
+            // Only the folder that this creates is removed, and only while it is empty.
+            let dir = run_dir(".selftest")
+            try {
+                std.sys.Fs.make_dir_all(dir)?
+                std.os.rmdir(dir)?
+                ""
+            } catch {
+                std.sys.IoError { kind, path: _ } => "${dir}: ${std.sys.IoKind.message(kind)}"
+                std.os.Errno { code } => "${dir}: ${std.os.Errno.message(std.os.Errno { code })}"
+            }
+        }
+    }
+}
+
+/// Takes the config lock, reads the config and writes a file beside it. The config itself is not
+/// rewritten.
+priv fn prove_config_writable()
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let held = lock_config()?
+    let done = try write_beside_config()
+    unlock(move held)
+    done?
+}
+
+priv fn write_beside_config() needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    let _ = load_config()?
+    let path = std.path.join(state_dir(), ".selftest")
+    try {
+        std.sys.write_text(path, "")?
+        std.os.unlink(path)?
+    } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "write ${path}: ${std.sys.IoKind.message(kind)}" }
+        std.os.Errno { code } => fail Problem { message: "remove ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
+    }
+}

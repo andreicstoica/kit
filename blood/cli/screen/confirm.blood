@@ -1,50 +1,43 @@
-/// One yes-or-no question. Enter means yes, as in Go Kit.
+/// A yes or no question under what it is about.
 namespace bkit
 
-pub struct Confirm {
-    title: str
-    about: Vec<str>
-    yes: bool = false
-}
+pub struct Confirm { heading: str, body: Vec<Vec<Bit>>, does: str, yes: bool = false }
 
-pub fn Confirm.key(mut c: Confirm, k: Key) -> Reply {
-    if k.is_interrupt() || k.code == terminal.KEY_ESCAPE || k.code == 'n' || k.code == 'q' { return .Quit }
-    if k.code == terminal.KEY_ENTER || k.code == 'y' { c.yes = true; return .Quit }
+pub fn Confirm.key(mut q: Confirm, k: Key) -> Reply {
+    if k.code == terminal.KEY_ENTER || k.code == 'y' { q.yes = true; return .Quit }
+    if k.code == 'n' || k.code == 'q' || k.code == terminal.KEY_ESCAPE || k.is_interrupt() { return .Quit }
     .Nothing
 }
 
-pub fn Confirm.lines(c: Confirm, width: u64) -> Vec<Vec<Bit>> {
-    let out: Vec<Vec<Bit>> = [[strong(c.title, .Accent)], []]
-    for l in c.about { out.push([inked(l, .Dim)]) }
+pub fn Confirm.lines(q: Confirm, width: u64) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = [[strong(q.heading, .Accent)], []]
+    for l in q.body { out.push([b.clone() for b in l]) }
     out.push([])
-    let hints: Vec<Hint> = [hint("enter/y", "yes"), hint("n/esc", "cancel")]
-    for f in footer(hints, width) { out.push(f.clone()) }
+    for l in footer([hint("enter", q.does), hint("esc", "cancel")], width) { out.push([b.clone() for b in l]) }
     out
 }
 
 /// Asks on a screen of its own and returns whether the answer was yes.
-priv fn confirm(title: str, about: Vec<str>, d: Desk) -> bool
+priv fn confirm(heading: str, body: Vec<Vec<Bit>>, does: str, d: Desk) -> bool
     needs { Machine, Terminal }
 {
-    let c = Confirm { title: title.clone(), about: about.clone() }
-    let _ = session(mut c, d, .None, 100,
-        { st, v, _ => let a = area(mut v); show(mut v, st.lines(a.0), d.dark ?? (v.theme().mode is .Dark)) },
+    let q = Confirm { heading: heading.clone(), body: [[b.clone() for b in l] for l in body], does: does.clone() }
+    let _ = session(mut q, d, .None, 0,
+        { st, v, dark => let a = area(mut v); show(mut v, st.lines(a.0), dark) },
         { _, _ => Reply.Nothing },
         { st, k => st.key(k) })
-    c.yes
+    q.yes
 }
 
-test "only enter and y say yes" {
-    let ys: Vec<u32> = [terminal.KEY_ENTER, 'y']
-    for key in ys {
-        let c = Confirm { title: "Adopt otter?", about: [] }
-        assert c.key(Key { code: key }) is .Quit
-        assert c.yes
+test "only enter and y agree" {
+    let no: Vec<u32> = ['n', 'q', terminal.KEY_ESCAPE]
+    for c in no {
+        let q = Confirm { heading: "h", body: [], does: "go" }
+        assert q.key(Key { code: c }) is .Quit
+        assert !q.yes
     }
-    let ns: Vec<u32> = [terminal.KEY_ESCAPE, 'n']
-    for key in ns {
-        let c = Confirm { title: "Adopt otter?", about: [] }
-        assert c.key(Key { code: key }) is .Quit
-        assert !c.yes
-    }
+    let q = Confirm { heading: "h", body: [], does: "go" }
+    assert q.key(Key { code: 'x' }) is .Nothing
+    assert q.key(Key { code: terminal.KEY_ENTER }) is .Quit
+    assert q.yes
 }
