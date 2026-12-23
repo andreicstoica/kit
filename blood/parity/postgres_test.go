@@ -29,6 +29,9 @@ func (f fixture) exposed() string {
 		k, v, _ := strings.Cut(kv, "=")
 		env[k] = v
 	}
+	if f.real != nil {
+		return f.real.exposed(f, env)
+	}
 	for _, p := range postgresPrograms {
 		found := false
 		for _, dir := range filepath.SplitList(env["PATH"]) {

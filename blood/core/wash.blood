@@ -223,8 +223,8 @@ pub fn fetch_main(l: Layout) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     fetched is .Ok(_)
 }
 
-/// How much of the branch main already has, and what Graphite stacks on it.
-priv fn Layout.measure(l: Layout, mut s: WashScan) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+/// How much of the branch main already has, and so what washing would lose.
+pub fn Layout.weigh(l: Layout, mut s: WashScan) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
     let mains = l.trunks()
     s.commits = l.count_commits(s.head, mains)?
     let anywhere = [m.clone() for m in mains]
@@ -236,6 +236,11 @@ priv fn Layout.measure(l: Layout, mut s: WashScan) needs { std.sys.Env, std.sys.
         // A branch without changes is in main from the start, which says nothing about its database.
         s.database_doubt = if !there { "it is not certain that the work is in origin/${s.main}" } else if s.commits == 0 || !l.changes_files(s.head, mains) { "no commits of its own show that the work is done" } else { "" }
     }
+}
+
+/// [[Layout.weigh]], and what Graphite stacks on the branch.
+priv fn Layout.measure(l: Layout, mut s: WashScan) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    l.weigh(mut s)?
     if !s.branch.is_empty() && l.uses_graphite() {
         // When Graphite cannot answer, its record may well exist.
         s.tracked = true

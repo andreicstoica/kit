@@ -58,6 +58,8 @@ type fixture struct {
 	kit  string
 	bkit string
 	env  []string
+	// real is set only for a fixture that uses the server this test run started.
+	real *server
 }
 
 type result struct {

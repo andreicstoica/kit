@@ -407,6 +407,19 @@ func TestAdoptKeepsAWorktreeWhoseWashStopped(t *testing.T) {
 	}
 }
 
+// Its own database goes with a worktree, so washing one is never "no work" then.
+func TestDoctorCountsTheDatabaseOfAStoppedWash(t *testing.T) {
+	t.Parallel()
+	name := wt + "holds"
+	f := owner(t, name)
+	f.set(t, name, "cleanup_pending = true")
+	out := f.run(t, f.bkit, "root", "doctor").out
+	mustContain(t, out, "database "+owned(name)+" will be dropped with everything in it")
+	if strings.Contains(out, "loses no work") {
+		t.Error(out)
+	}
+}
+
 // gt is always a fake here. It never submits anything.
 func TestSubmitMatchesGo(t *testing.T) {
 	t.Parallel()

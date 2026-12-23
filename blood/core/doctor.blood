@@ -283,10 +283,7 @@ priv fn half_washed(c: Config, l: Layout, w: Worktree) -> Option<Remains> needs 
     let seen = try {
         if !keepable(w, l.wash_path(w.name, w.path) ?? "") { return .None }
         let s = look_closely(c, l, w.name, "")?
-        let mains = l.trunks()
-        s.commits = l.count_commits(s.head, mains)?
-        s.unpushed = l.count_commits(s.head, ["--remotes"])?
-        s.landed = if s.commits == 0 && !mains.is_empty() { .Some(true) } else { l.has_landed(s.head, mains) }
+        l.weigh(mut s)?
         s.losses()
     }
     match seen { .Ok(losses) => .Some(Remains { losses }), .Err(_) => .None }
