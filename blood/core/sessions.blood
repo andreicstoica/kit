@@ -75,6 +75,8 @@ priv fn pane_of(v: std.json.Value) -> Pane {
 priv fn parse_sessions(text: str) -> Vec<Session> fails { Problem } {
     let got = try json_of(text)
     let .Ok(root) = got else { fail Problem { message: "could not read what Rex said" } }
+    // An answer without the list, such as an error, says nothing about which sessions exist.
+    if !has_key(root, "sessions") && !(root is .Object { keys, values: _ } && keys.len() == 0) { fail Problem { message: "Rex did not list its sessions${if field_text(root, "error").is_empty() { "" } else { ": ${field_text(root, "error")}" }}" } }
     let out: Vec<Session> = []
     for s in members(root, "sessions") {
         let tabs: Vec<Tab> = []
@@ -180,6 +182,8 @@ pub fn clip(s: str, max: u64) -> str {
 test "a session sums up what its panes report" {
     let s = parse_sessions("{\"sessions\":[{\"session_id\":\"a\",\"windows\":[{\"blocks\":[{\"program_status\":{\"records\":[{\"state\":\"working\"},{\"state\":\"blocked\"}]}},{}]}],\"detached_blocks\":{}}]}")?
     assert s[0].summary() == "1 tab · 2 panes · 1 blocked · 1 working"
+    assert parse_sessions("{}")?.is_empty() && parse_sessions("{\"sessions\":{}}")?.is_empty()
+    assert (try parse_sessions("{\"error\":\"daemon crashed\"}")) is .Err(_)
 }
 
 test "text is cut by characters" {

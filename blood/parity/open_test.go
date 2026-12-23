@@ -93,7 +93,8 @@ func TestOpenRexCreatesKitCommandTabsAndReuses(t *testing.T) {
 			{"open", name, "--rex"},
 			{"focus", name, "--no-attach", "--layout", "detailed"},
 			{"open", "master", "--rex"},
-			{"focus", name, "--editor", "code"},
+			// Go Kit forgets the layout when none is named; see TestReopeningKeepsTheLayout.
+			{"focus", name, "--editor", "code", "--layout", "detailed"},
 		}
 	})
 	record := f.record(t, name)

@@ -212,7 +212,9 @@ priv fn open_rex_locked(name: str, path: str, layout: str) -> str
     fails { Problem }
 {
     if !rex_available() { fail Problem { message: "Rex is unavailable: `rex` was not found on PATH and no supported Rex app bundle was found" } }
-    let wanted = unique(layout_tabs(layout)?)
+    let resolved = resolve_layout(layout)?
+    let wanted = unique(resolved.tabs)
+    let simple = resolved.name == "simple"
     let c = load_terminal_config()?
     let master = name == "master"
     let owner = if master { "" } else { name.clone() }
@@ -241,7 +243,7 @@ priv fn open_rex_locked(name: str, path: str, layout: str) -> str
         let made: Vec<str> = ["shell"]
         for t in wanted { if t != "shell" { made.push(t.clone()) } }
         let argv: Vec<str> = ["do", "-e"]
-        if layout == "simple" {
+        if simple {
             made = ["shell"]
             argv.push(SIMPLE_LUA.clone())
             argv.push("--args")
@@ -274,7 +276,7 @@ priv fn open_rex_locked(name: str, path: str, layout: str) -> str
         changed = true
     }
     // The simple layout's one tab is unlabeled, so its label says nothing.
-    let have_shell = layout == "simple" || (!shell.is_empty() && ids.contains(shell))
+    let have_shell = simple || (!shell.is_empty() && ids.contains(shell))
     let missing = [t.clone() for t in wanted if !labels.contains(t) && !(t == "shell" && have_shell)]
     if !missing.is_empty() {
         changed = true
@@ -288,12 +290,13 @@ priv fn open_rex_locked(name: str, path: str, layout: str) -> str
     if shell.is_empty() {
         for w in windows {
             // Older sessions still carry the "shell" label.
-            if w.label == "shell" || w.label.is_empty() || layout == "simple" { shell = w.id.clone(); break }
+            if w.label == "shell" || w.label.is_empty() || simple { shell = w.id.clone(); break }
         }
     }
     if master || c.has_record(name) {
         let changes: Vec<Change> = [set_text(keys.0, id), set_text(keys.1, shell)]
-        if !master { changes.push(set_text("${worktree_key(name)}.rex_layout", layout)) }
+        // Without a layout asked for, the session keeps the one it has.
+        if !master && !layout.is_empty() { changes.push(set_text("${worktree_key(name)}.rex_layout", layout)) }
         if !edit_config(owner, changes)? { fail Problem { message: "save Rex mapping: ${name} is no longer in the config" } }
     }
     id
@@ -354,8 +357,10 @@ pub fn close_rex(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.
 }
 
 priv fn close_rex_locked(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
+    // Forgetting a session that cannot be reached closes nothing. Keeping the record would block
+    // `wash` for every worktree that once used Rex.
+    if !rex_available() { return forget_rex(name)? }
     close_imported(name, path)?
-    if !rex_available() { fail Problem { message: "Rex is unavailable: `rex` was not found on PATH and no supported Rex app bundle was found" } }
     let c = load_terminal_config()?
     let id = c.rex_id(name)
     if id.is_empty() { return }
@@ -365,6 +370,10 @@ priv fn close_rex_locked(name: str, path: str) needs { std.sys.Env, std.sys.Fs, 
         let killed = try kill_rex(id)
         if killed is .Err(e) { fail Problem { message: "close Rex session \"${name}\": ${e.message}" } }
     }
+    forget_rex(name)?
+}
+
+priv fn forget_rex(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Problem } {
     let keys = rex_keys(name)
     let changes: Vec<Change> = [set_text(keys.0, ""), set_text(keys.1, "")]
     if name != "master" { changes.push(set_text("${worktree_key(name)}.rex_layout", "")) }

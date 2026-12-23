@@ -64,13 +64,14 @@ pub fn Roster.key(mut r: Roster, k: Key) -> Move {
 priv fn carry(old: kitcore.Board, mut new: kitcore.Board) {
     for i in 0..new.kits.len() {
         for k in old.kits {
-            if k.name != new.kits[i].name { continue }
+            // Nobody is asked again about a missing checkout.
+            if k.name != new.kits[i].name || new.kits[i].missing { continue }
             new.kits[i].dirty = k.dirty
             new.kits[i].ahead = k.ahead
             new.kits[i].behind = k.behind
             new.kits[i].terminal = if k.terminal is .Some(t) { .Some(t.clone()) } else { .None }
             new.kits[i].stack = [s.clone() for s in k.stack]
-            new.kits[i].own_db = k.own_db
+            new.kits[i].db = k.db
         }
     }
     new.prs = [p.clone() for p in old.prs]
