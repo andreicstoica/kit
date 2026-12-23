@@ -127,8 +127,11 @@ func TestSyncNamesOnlyMastersDatabase(t *testing.T) {
 	if strings.Contains(env, "prod") || strings.Contains(env, "liftoff_x") || strings.Contains(env, "PG") {
 		t.Errorf("another database got through:\n%s", env)
 	}
-	if got := f.read(t, "home/alembic.log"); got != f.dir+"/"+master+"/backend current\n"+f.dir+"/"+master+"/backend upgrade head\n" {
-		t.Errorf("ran %q", got)
+	// The two questions are asked at once, and the upgrade waits for both.
+	at := f.dir + "/" + master + "/backend "
+	ran := strings.Replace(f.read(t, "home/alembic.log"), at+"heads\n", "", 1)
+	if ran != at+"current\n"+at+"upgrade head\n" {
+		t.Errorf("ran %q", ran)
 	}
 }
 
@@ -272,6 +275,11 @@ func TestSyncKeepsCommitsOnMaster(t *testing.T) {
 			if c.fails != "" {
 				f.failGit(t, c.fails)
 			}
+			if c.name == "comparison fails" {
+				// It asks again after a fetch.
+				script := f.read(t, "bin/git")
+				f.write(t, "bin/git", strings.Replace(script, `test -e "$HOME/git-failed" || `, "", 1), 0o755)
+			}
 			r := f.run(t, f.bkit, "root", "sync", "--no-tear")
 			if r.code != 1 || !strings.Contains(r.err, "gt sync was not run: ") || !strings.Contains(r.err, c.want) {
 				t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
@@ -286,6 +294,31 @@ func TestSyncKeepsCommitsOnMaster(t *testing.T) {
 				t.Error("git never failed")
 			}
 		})
+	}
+}
+
+// Only a master that seems to be ahead is worth a fetch before gt, which fetches by itself.
+func TestSyncFetchesFirstOnlyWhenMasterSeemsAhead(t *testing.T) {
+	t.Parallel()
+	f := synced(t, pull)
+	f.git(t, filepath.Join(f.dir, master), "fetch", "-q", "origin", "master")
+	f.arrive(t, "theirs.txt")
+	f.failGit(t, "fetch origin")
+	f.ok(t, f.bkit, "sync", "--no-tear", "--no-migrate")
+	if f.exists("home/git-failed") || !f.exists("home/gt.log") {
+		t.Error("it fetched before gt did")
+	}
+
+	// Pushed from here, but the last fetch was before that.
+	f = synced(t, pull)
+	dir := filepath.Join(f.dir, master)
+	old := f.head(t, "master")
+	f.commit(t, dir, "mine.txt", "mine")
+	f.git(t, dir, "push", "-q", "origin", "master")
+	f.git(t, dir, "update-ref", "refs/remotes/origin/master", old)
+	f.ok(t, f.bkit, "sync", "--no-tear", "--no-migrate")
+	if !f.exists("home/gt.log") {
+		t.Error("refused although origin has the commit")
 	}
 }
 

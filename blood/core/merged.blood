@@ -35,15 +35,24 @@ pub fn find_finished(c: Config, l: Layout, here: str) -> Finds
     fails { Problem }
 {
     let homes = l.other_checkouts()?
-    let fetched = fetch_main(l)?
+    let branches = [k.branch.clone() for k in homes if !k.branch.is_empty() && k.branch != l.main_branch]
+    let answer = std.sync.Channel.new<std.Result<Vec<Pull>, Problem>>(0)
+    let fetching = scope {
+        let other = fork { let _ = answer.try_send(try l.pulls(branches)) }
+        let mine = try fetch_main(l)
+        let _ = std.tasks.Task.join(move other)
+        mine
+    }
+    let answers = std.sync.Channel.into_vec(move answer)
+    let fetched = fetching?
     let warnings: Vec<str> = []
     if !fetched { warnings.push("${l.main_branch} could not be fetched, so nothing is ticked: it may be out of date") }
-    let branches = [k.branch.clone() for k in homes if !k.branch.is_empty() && k.branch != l.main_branch]
     let pulls: Vec<Pull> = []
-    let asked = try l.pulls(branches)
-    match asked {
-        .Ok(got) => { for p in got { pulls.push(p.clone()) } }
-        .Err(e) => warnings.push("pull requests are unknown, so nothing is ticked and closed ones are not listed: ${e.message}")
+    for asked in answers {
+        match asked {
+            .Ok(got) => { for p in got { pulls.push(p.clone()) } }
+            .Err(e) => warnings.push("pull requests are unknown, so nothing is ticked and closed ones are not listed: ${e.message}")
+        }
     }
 
     // Git and Postgres answer for one worktree at a time, so ask about all of them at once.

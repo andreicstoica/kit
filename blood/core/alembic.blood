@@ -114,12 +114,22 @@ priv fn head_revisions(text: str) -> Vec<str> {
 
 /// Whether the database is at every head. The migrations can have several, and `alembic current`
 /// does not mention one that the database has never seen.
-pub fn alembic_at_head(s: Settings, l: Layout) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+pub fn alembic_at_head(s: Settings, l: Layout) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
     check_master_database(l)?
+    let answer = std.sync.Channel.new<std.Result<str, Problem>>(0)
+    let current = scope {
+        // Python takes a second to start, so ask both at once.
+        let other = fork { let _ = answer.try_send(try ask_alembic(s, l, "heads")) }
+        let mine = try ask_alembic(s, l, "current")
+        let _ = std.tasks.Task.join(move other)
+        mine
+    }
     // An empty answer is a database without any migration.
-    let now = head_revisions(ask_alembic(s, l, "current")?)
+    let asked = std.sync.Channel.into_vec(move answer)
+    let now = head_revisions(current?)
     if now.is_empty() { return false }
-    let heads = head_revisions(ask_alembic(s, l, "heads")?)
+    let heads: Vec<str> = []
+    for a in asked { match a { .Ok(text) => heads = head_revisions(text), .Err(e) => fail Problem { message: e.message.clone() } } }
     !heads.is_empty() && heads.all({ h => now.contains(h) })
 }
 
