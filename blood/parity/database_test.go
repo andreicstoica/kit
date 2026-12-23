@@ -454,10 +454,10 @@ func TestDatabaseStaysWithWorkThatMayBeLost(t *testing.T) {
 	keeps("not in master")
 	// In the local master only.
 	f.git(t, master, "merge", "-q", name)
-	keeps("still has work in it")
+	keeps("not certain that the work is in origin/master")
 	f.git(t, master, "push", "-q", "origin", "HEAD:master")
 	f.git(t, master, "remote", "set-url", "origin", "/nowhere")
-	keeps("still has work in it")
+	keeps("not certain that the work is in origin/master")
 }
 
 // waitFor blocks until the fake server has got as far as making this file.

@@ -46,7 +46,8 @@ pub fn find_orphans(c: Config, l: Layout) -> Vec<Orphan>
         if [p.clone() for p in [w.path.clone(), l.new_path(w.name), std.path.join(l.root, "liftoff-${w.name}")] if !p.is_empty() && !absent(p)?].len() > 0 { continue }
         let o = Orphan { name: w.name.clone(), pending: w.cleanup_pending, resources: ["config"] }
         for k in gone {
-            if k.name() == w.name || (!w.path.is_empty() && k.path == w.path) { o.git_path = k.path.clone() }
+            // One that was moved before it was deleted has only its branch in common.
+            if matches(k, w) && (o.git_path.is_empty() || k.name() == w.name) { o.git_path = k.path.clone() }
         }
         if !o.git_path.is_empty() { o.resources.push("Git record") }
         let path = if w.path.is_empty() { l.new_path(w.name) } else { w.path.clone() }

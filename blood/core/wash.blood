@@ -47,6 +47,8 @@ pub struct WashScan {
     /// The database of its own that goes too, and what is worth knowing about one that stays.
     database: Option<OwnDatabase> = .None
     database_note: str = ""
+    /// Whether the work that the database was for is certain to be in origin's main.
+    settled: bool = false
     steps: Vec<WashStep>
 }
 
@@ -62,6 +64,7 @@ pub fn WashScan.losses(s: WashScan) -> Vec<str> {
     } else {
         out.push("could not check whether its ${count(s.commits, "commit")} reached ${s.main}")
     }
+    if s.database is .Some(d) && d.oid > 0 && out.is_empty() && !s.settled { out.push("database ${d.name} will be dropped, although it is not certain that the work is in origin/${s.main}") }
     if s.database is .Some(d) && !d.proven { out.push("database ${d.name} will be dropped, although only its name says that it belongs to ${s.name}") }
     out
 }
@@ -178,6 +181,8 @@ pub fn scan_fetched(c: Config, l: Layout, name: str, here: str, fetched: bool) -
     let s = removable(c, l, name, here)?
     s.fetched = fetched
     l.measure(mut s)?
+    // Without a branch, an earlier run has dealt with the work already.
+    s.settled = s.head.is_empty() || (fetched && l.in_origin(s.head))
     s
 }
 
@@ -237,6 +242,21 @@ priv fn Layout.measure(l: Layout, mut s: WashScan) needs { std.sys.Env, std.sys.
 /// `gt` sets Graphite up in any repository it is asked about, so ask only where it already is.
 pub fn Layout.uses_graphite(l: Layout) -> bool needs { std.sys.Env, std.sys.Fs } {
     has_program("gt") && exists(std.path.join(l.master, ".git/.graphite_repo_config"))
+}
+
+/// Whether Graphite already has a place for `branch`. None when it cannot say.
+pub fn Layout.in_stack(l: Layout, branch: str) -> Option<bool> needs { std.sys.Env, std.sys.Process } {
+    let .Some(state) = output_of(l.master, ["gt", "state", "--no-interactive"]) else { return .None }
+    let read = try parse_stack(state)
+    if read is .Ok(stack) { .Some(![b.name.clone() for b in stack if b.name == branch].is_empty()) } else { .None }
+}
+
+/// What goes besides the folder, the branch, the logs and the slot.
+pub fn WashScan.extras(s: WashScan) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.steps.contains(.Terminal) { out.push("terminal session") }
+    if s.steps.contains(.Tabs) { out.push("saved Ghostty tabs") }
+    out
 }
 
 priv struct Stacked { name: str, parents: Vec<str> }
@@ -412,7 +432,8 @@ priv fn stop_everything(name: str, slot: u64, hear: |str| -> ())
     fails { Problem }
 {
     let table = Procs.read()?
-    let mine = [s for s in all_services() if recorded_alive(name, s) || !table.tree(.None, service_tag(name, s)).pids.is_empty()]
+    let now = std.sys.Clock.wall()
+    let mine = [s for s in all_services() if !table.tree(own_pid(table, name, s, now), service_tag(name, s)).pids.is_empty()]
     if mine.is_empty() { return }
     // Slot 0 is master's, so its ports would say nothing about this worktree.
     if slot == 0 { fail Problem { message: "${name} has running services but no port slot, so bkit cannot be sure which are its own; stop them yourself first: ${std.text.join([s.label() for s in mine], ", ")}" } }
@@ -427,16 +448,15 @@ priv fn stop_everything(name: str, slot: u64, hear: |str| -> ())
     }
 }
 
-/// Removes a worktree's run folder, unless something recorded in it is alive.
-priv fn remove_run_dir(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.os.Libc } fails { Problem } {
+/// Removes a worktree's run folder, unless a service recorded in it still runs. The system may have
+/// given a recorded PID to another program, which then does not count.
+priv fn remove_run_dir(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
     let dir = run_dir(name)
     if !exists(dir) { return }
-    for e in list_dir(dir)? {
-        let f = e.name
-        if !f.ends_with(".pid") { continue }
-        let text = try read_file(std.path.join(dir, f))
-        let pid = if text is .Ok(t) { std.num.parse_i64(t.trim()) ?? 0 } else { 0 }
-        if pid > 0 && pid <= 2147483647 && pid_alive(pid.to_i32()) { fail Problem { message: "${f[0..f.len() - 4]} of ${name} is still running (pid ${pid})" } }
+    let table = Procs.read()?
+    let now = std.sys.Clock.wall()
+    for s in all_services() {
+        if own_pid(table, name, s, now) is .Some(pid) { fail Problem { message: "${s.label()} of ${name} is still running (pid ${pid})" } }
     }
     remove_dir(dir)?
 }

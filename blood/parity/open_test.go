@@ -49,6 +49,19 @@ func (f fixture) has(path string) string {
 	return string(data)
 }
 
+// editorsLast moves the editors to the end: they run on their own, so when they write varies.
+func editorsLast(calls string) string {
+	var rest, editors []string
+	for _, l := range strings.Split(calls, "\n") {
+		if word, _, _ := strings.Cut(l, " "); word == "code" || word == "cursor" || word == "zed" {
+			editors = append(editors, l)
+		} else {
+			rest = append(rest, l)
+		}
+	}
+	return strings.Join(append(rest, editors...), "\n")
+}
+
 // both runs the same commands with Go Kit and with bkit, each in its own fixture, and compares what
 // they print, what they ask of the other programs and what they record. Returns bkit's side.
 func both(t *testing.T, commands func(name string) [][]string) (fixture, string) {
@@ -74,7 +87,7 @@ func both(t *testing.T, commands func(name string) [][]string) (fixture, string)
 	kit, bkit := sides[0], sides[1]
 	for _, c := range []struct{ what, kit, bkit string }{
 		{"output", said[0], said[1]},
-		{"calls", kit.calls(t), bkit.calls(t)},
+		{"calls", editorsLast(kit.calls(t)), editorsLast(bkit.calls(t))},
 		{"record", kit.plain(kit.record(t, name)), bkit.plain(bkit.record(t, name))},
 		{"Rex sessions", kit.has("home/rex.json"), bkit.has("home/rex.json")},
 	} {

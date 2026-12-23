@@ -114,8 +114,13 @@ priv fn Layout.judge(l: Layout, c: Config, k: Checkout, pull: Pull, here: str, f
     }
     if pull.state == .Closed { f.doubts.push("PR #${pull.number} was closed without merging") }
     if pull.state == .Unknown { f.doubts.push("its pull request is unknown") }
-    // It may just as well be a worktree that someone set up and has not worked in yet.
-    if pull.state == .None && s.commits == 0 { f.doubts.push("it has no commits of its own") }
+    // Unless these are the very commits that were merged, the branch may be a new one with an old
+    // name, or hold commits that main cannot show to have landed.
+    if pull.state != .Merged || pull.head != head {
+        if s.commits == 0 { f.doubts.push("it has no commits of its own") }
+        else if !l.changes_files(head, mains) { f.doubts.push("its ${if s.commits == 1 { "commit changes" } else { "commits together change" }} no files, so nothing shows that the work landed") }
+        else if pull.state == .None && !l.was_pushed(k.branch) { f.doubts.push("it was never pushed") }
+    }
     for loss in s.losses() { f.doubts.push(loss.clone()) }
     if !fetched { f.doubts.push("${l.main_branch} could not be fetched") }
     else if s.landed is .Some(yes) && yes && !l.in_origin(s.head) { f.doubts.push("its work is not in origin/${l.main_branch}") }
@@ -123,10 +128,19 @@ priv fn Layout.judge(l: Layout, c: Config, k: Checkout, pull: Pull, here: str, f
     .Some(f)
 }
 
-priv fn Layout.in_origin(l: Layout, head: str) -> bool needs { std.sys.Env, std.sys.Process } {
+pub fn Layout.in_origin(l: Layout, head: str) -> bool needs { std.sys.Env, std.sys.Process } {
     let theirs = "refs/remotes/origin/${l.main_branch}"
     if output_of(l.master, ["git", "merge-base", "--is-ancestor", head.clone(), theirs.clone()]).is_some() { return true }
     l.has_landed(head, [theirs.clone()]) ?? false
+}
+
+/// Whether the branch differs from where it left main. When that cannot be told, it does not.
+priv fn Layout.changes_files(l: Layout, head: str, mains: Vec<str>) -> bool needs { std.sys.Env, std.sys.Process } {
+    let argv: Vec<str> = ["git", "merge-base", head.clone()]
+    for m in mains { argv.push(m.clone()) }
+    let .Some(base) = output_of(l.master, argv) else { return false }
+    let .Some(names) = output_of(l.master, ["git", "diff", "--name-only", base, head.clone()]) else { return false }
+    !names.trim().is_empty()
 }
 
 /// Whether the branch tracks a remote branch of its own name. One that tracks `origin/master` was

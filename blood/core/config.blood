@@ -165,7 +165,7 @@ pub fn touch_last_used(name: str)
 }
 
 /// The TOML path of a worktree's record.
-priv fn worktree_key(name: str) -> str { if toml.is_valid_bare_key(name) { "worktrees.${name}" } else { "worktrees.\"${name}\"" } }
+priv fn worktree_key(name: str) -> str { if toml.is_valid_bare_key(name) { "worktrees.${name}" } else { "worktrees.${toml_text(name)}" } }
 
 priv fn touch_locked(name: str)
     needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock }

@@ -79,6 +79,8 @@ priv fn wash_plan(s: kitcore.WashScan) -> Vec<Vec<Bit>> {
     if !s.fetched { out.push([inked("  ${s.main} could not be fetched, so this may be out of date", .Warn)]) }
     out.push([])
     out.push([inked("The folder, the local branch, its logs and its port slot go. The branch on GitHub stays.", .Text)])
+    let extras = s.extras()
+    if !extras.is_empty() { out.push([inked("Its ${std.text.join(extras, " and ")} ${if extras == ["terminal session"] { "goes" } else { "go" }} too.", .Text)]) }
     if s.database is .Some(d) { out.push(database_line(d)) }
     if !s.database_note.is_empty() { out.push([inked("The ${s.database_note}.", .Dim)]) }
     if !s.children.is_empty() {
