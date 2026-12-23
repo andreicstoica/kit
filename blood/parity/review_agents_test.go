@@ -450,6 +450,24 @@ func TestLogsArePrivate(t *testing.T) {
 	f.ok(t, f.bkit, "pause", name)
 }
 
+func TestLogDeleteAllNeedsYes(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	logs := []string{"run/alpha/app.log", "run/alpha/api.log"}
+	for _, log := range logs {
+		f.write(t, log, "old\n", 0o644)
+	}
+	r := f.run(t, f.bkit, "root", "log", "alpha", "--delete-all")
+	if r.code != 1 || !strings.Contains(r.err, "add --yes") {
+		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
+	}
+	for _, log := range logs {
+		if got := f.read(t, log); got != "old\n" {
+			t.Errorf("%s holds %q", log, got)
+		}
+	}
+}
+
 // A running service keeps its log open, so clearing must not put another file in its place.
 func TestClearedLogsStillGetNewLines(t *testing.T) {
 	t.Parallel()

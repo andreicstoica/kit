@@ -198,6 +198,8 @@ func TestWashLeavesWhatGoLeaves(t *testing.T) {
 		}
 		f.write(t, "home/.config/gtab/"+name+".applescript", "", 0o644)
 		f.write(t, "home/.config/gtab/other.applescript", "", 0o644)
+		// The name that layouts had before.
+		f.write(t, "home/.config/gtab/liftoff-"+name+".applescript", "", 0o644)
 		f.write(t, "run/"+name+"/app.log", "x\n", 0o644)
 		if i == 0 {
 			f.postgres(t)
@@ -214,6 +216,9 @@ func TestWashLeavesWhatGoLeaves(t *testing.T) {
 			f.ok(t, f.bkit, "wash", name, "--yes")
 		}
 		f.gone(t, name)
+		if f.exists("home/.config/gtab/liftoff-" + name + ".applescript") {
+			t.Errorf("run %d left the old layout behind", i)
+		}
 		for _, dir := range []string{"root", "run", "home/.config/gtab"} {
 			entries, err := os.ReadDir(filepath.Join(f.dir, dir))
 			if err != nil {
