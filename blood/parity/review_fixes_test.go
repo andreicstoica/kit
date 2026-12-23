@@ -11,9 +11,9 @@ import (
 	"time"
 )
 
-// herd writes Herdr's state: one workspace with one pane. An empty checkout is one that Herdr
+// workspace writes Herdr's state: one workspace with one pane. An empty checkout is one that Herdr
 // does not report.
-func (f fixture) herd(t *testing.T, id, label, checkout, cwd string) {
+func (f fixture) workspace(t *testing.T, id, label, checkout, cwd string) {
 	t.Helper()
 	f.write(t, "home/herdr.json", fmt.Sprintf(`{"next":9,"workspaces":[{"workspace_id":%q,"label":%q,"worktree":{"checkout_path":%q}}],"tabs":[],"panes":[{"pane_id":"p1","workspace_id":%q,"cwd":%q}]}`, id, label, checkout, id, cwd), 0o600)
 }
@@ -49,20 +49,20 @@ func TestAnOldHerdrRecordNeedsProofToClose(t *testing.T) {
 	f, name := places(t)
 	dir := filepath.Join(f.dir, "root", name)
 	f.set(t, name, `space = "`+name+`"`)
-	f.herd(t, "w99", "personal", "", dir+"/backend")
+	f.workspace(t, "w99", "personal", "", dir+"/backend")
 	f.refused(t, "nothing proves it", "close", name)
 	f.refuses(t, name, "nothing proves it", "root/"+name)
 	f.didNot(t, "herdr workspace close")
 	mustContain(t, f.record(t, name), "space = ")
 
 	// Herdr says that this one is another checkout's, so it is no reason to stop either.
-	f.herd(t, "w98", name, "/elsewhere", dir)
+	f.workspace(t, "w98", name, "/elsewhere", dir)
 	f.ok(t, f.bkit, "close", name)
 	f.didNot(t, "herdr workspace close")
 
 	for _, c := range []struct{ label, checkout, cwd string }{{"x " + name, "", dir + "/backend"}, {"renamed", dir, "/"}} {
 		f.set(t, name, `space = "`+name+`"`)
-		f.herd(t, "w1", c.label, c.checkout, c.cwd)
+		f.workspace(t, "w1", c.label, c.checkout, c.cwd)
 		f.ok(t, f.bkit, "close", name)
 		if strings.Contains(f.has("home/herdr.json"), `"w1","label"`) || strings.Contains(f.record(t, name), "space = ") {
 			t.Errorf("%+v was not closed: %s", c, f.has("home/herdr.json"))
@@ -138,7 +138,7 @@ func TestCloseMasterInHerdr(t *testing.T) {
 	mustContain(t, f.has("home/herdr.json"), `"workspaces":[]`)
 
 	// Someone's own workspace that is in master's folder just now.
-	f.herd(t, "w1", "personal", "", filepath.Join(f.dir, "root/liftoff-app-master/backend"))
+	f.workspace(t, "w1", "personal", "", filepath.Join(f.dir, "root/liftoff-app-master/backend"))
 	f.ok(t, f.bkit, "close", "master", "--backend", "herdr")
 	mustContain(t, f.has("home/herdr.json"), "personal")
 

@@ -1,0 +1,200 @@
+/// Agents in worktrees: opening a new one in Rex, and proving where an old one may go on.
+namespace kitcore
+
+/// The brief is one argument of a process, so it must stay well under the system's limit.
+pub const BRIEF_LIMIT: u64 = 32768
+
+/// Opens one window. The words of `argv` reach the program directly, so no shell reads the brief.
+priv const LAUNCH_LUA: str = """
+    local a = rex.args
+    local _, attach_err = rex.session.attach{session_id=a.session_id}
+    if attach_err then error(attach_err, 0) end
+    local window, err = rex.session.new_window{
+      session_id = a.session_id,
+      focus = false,
+      window_label = a.label,
+      layout = rex.layout.block{
+        flavor = "com.superlogical.terminal.shell",
+        options = {cwd=a.cwd, command=a.argv, shell="none"},
+      },
+    }
+    if err then error(err, 0) end
+    return {window_id = window.window_id or window.id}
+    """
+
+/// Fails unless `path` is the checkout that Git itself has registered for `name`. The folder must
+/// also answer as such now, because a registration can outlive what it points at.
+pub fn Layout.verify_checkout(l: Layout, name: str, path: str, branch: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let here = real_path(path)
+    let known = [k.clone() for k in l.checkouts() if real_path(k.path) == here]
+    if known.is_empty() || !exists(path) || known[0].bare || (here == real_path(l.master)) != (name == "master") || (!branch.is_empty() && known[0].branch != branch) {
+        fail Problem { message: "${path} is not the registered Git checkout for \"${name}\"" }
+    }
+    let common: Vec<str> = ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
+    let .Some(shared) = output_of(l.master, common) else { fail Problem { message: "cannot read the Git folder of ${l.master}" } }
+    let mine = output_of(path, common) ?? ""
+    if real_path(mine) != real_path(shared) { fail Problem { message: "${path} is not a checkout of the managing repository" } }
+    if real_path(output_of(path, ["git", "rev-parse", "--show-toplevel"]) ?? "") != here { fail Problem { message: "${path} is not the root of the registered checkout" } }
+}
+
+/// The checkout to go on in: the recorded folder before the usual one, which another worktree may
+/// have taken since.
+pub fn Layout.enter_path(l: Layout, c: Config, name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let w = c.find(name) ?? Worktree { name: name.clone() }
+    let path = if name == "master" || w.path.is_empty() { l.path_of(c, name)? } else { w.path.clone() }
+    let kind = try std.sys.Fs.stat(real_path(path))
+    if !(kind is .Ok(s) && s.kind == std.sys.FileKind.Dir) { fail Problem { message: "there is no worktree folder at ${path}" } }
+    l.verify_checkout(name, path, w.branch)?
+    path
+}
+
+/// Whether this process may use the terminal now, rather than being in the background.
+pub fn in_foreground() -> bool needs { std.sys.Process } {
+    let got = try ps(["-o", "pgid=,tpgid=", "-p", "${std.sys.Process.pid()}"])
+    if got is .Ok(line) { let f = words(line.trim()); return f.len() == 2 && f[0] == f[1] }
+    false
+}
+
+/// A session ID that names one saved conversation. `last` would not.
+pub fn check_session_id(id: str) fails { Problem } {
+    let first = true
+    let good = !id.is_empty() && id != "last"
+    for c in id.chars() {
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !plain && (first || (c != '_' && c != '-')) { good = false }
+        first = false
+    }
+    if !good { fail Problem { message: "--session needs an exact fx session ID of letters, digits, underscores and dashes, starting with a letter or digit (not last)" } }
+}
+
+/// The model to ask `harness` for, or nothing to leave it to the harness.
+pub fn harness_model(harness: str, asked: Option<str>) -> str fails { Problem } {
+    let all: Vec<str> = ["claude", "fx", "codex", "opencode"]
+    if !all.contains(harness) { fail Problem { message: "unknown harness \"${harness}\"; choose claude, fx, codex or opencode" } }
+    let .Some(m) = asked else { return if harness == "claude" { "opus" } else { "" } }
+    if harness == "opencode" { fail Problem { message: "opencode has no --model for interactive use; configure its default model instead" } }
+    let model = m.trim().clone()
+    if model.is_empty() || model.starts_with("-") || has_control(model, false) { fail Problem { message: "--model needs a model ID or alias, not an option or control text" } }
+    model
+}
+
+/// Whether `text` has characters that a terminal acts on. Line breaks and tabs pass if `lines`.
+priv fn has_control(text: str, lines: bool) -> bool {
+    for c in text.chars() {
+        if lines && (c == '\n' || c == '\t' || c == '\r') { continue }
+        if c < 32 || (c >= 127 && c <= 159) { return true }
+    }
+    false
+}
+
+/// A first message that is safe to pass on. The errors never quote it.
+pub fn check_brief(bytes: [u8]) -> str fails { Problem } {
+    if bytes.len() > BRIEF_LIMIT { fail Problem { message: "the brief is larger than ${BRIEF_LIMIT} bytes; shorten it" } }
+    let read = try std.text.from_utf8([b for b in bytes])
+    let .Ok(text) = read else { fail Problem { message: "the brief must be UTF-8 text" } }
+    let brief = text.trim().clone()
+    if brief.is_empty() { fail Problem { message: "the brief is empty" } }
+    // A program could take it for an option.
+    if brief.starts_with("-") { fail Problem { message: "the brief must not start with -" } }
+    if has_control(brief, true) { fail Problem { message: "the brief contains a NUL or a terminal control character" } }
+    brief
+}
+
+/// The words that start `harness`, from its full path.
+pub fn agent_argv(program: str, harness: str, model: str, brief: str) -> Vec<str> {
+    let argv: Vec<str> = [program.clone()]
+    if !model.is_empty() { argv.push("--model"); argv.push(model.clone()) }
+    if !brief.is_empty() {
+        if harness == "opencode" { argv.push("--prompt") }
+        argv.push(brief.clone())
+    }
+    argv
+}
+
+pub struct AgentLaunch {
+    name: str
+    path: str
+    session: str
+    window: str
+    /// Why the app does not show the window, which is open all the same.
+    unseen: str = ""
+}
+
+/// The folder of a worktree that may get a new agent.
+priv fn agent_folder(l: Layout, name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem } {
+    let me = own_name()
+    if name.is_empty() || name == "." || name == ".." || name == "master" || name == "main" || name.contains("/") || name.contains("\\") { fail Problem { message: "\"${name}\" cannot get an agent; name a feature worktree" } }
+    let c = load_config()?
+    let .Some(w) = c.find(name) else { fail Problem { message: "Kit has no worktree \"${name}\"; create it with `${me} design` first" } }
+    if w.parked { fail Problem { message: "${name} is parked; run `${me} resume ${name}` first" } }
+    if w.cleanup_pending || has_cleanup(name)? { fail Problem { message: "${name} has pending cleanup; finish it with `${me} wash ${name}` first" } }
+    let path = l.path_of(c, name)?
+    let entry = try std.sys.Fs.lstat(path)
+    if entry is .Ok(s) && s.kind == std.sys.FileKind.Symlink { fail Problem { message: "${path} is a symbolic link; no agent is launched through it" } }
+    l.verify_checkout(name, path, w.branch)?
+    real_path(path)
+}
+
+priv fn has_cleanup(name: str) -> bool needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    if load_terminal_config()?.doc.get_table("worktrees") is .Some(all) && all.get_table(name) is .Some(w) { return w.get_table("cleanup").is_some() }
+    false
+}
+
+/// Opens `argv` in a new window of the worktree's Rex session and shows it.
+pub fn launch_agent(l: Layout, asked: str, argv: Vec<str>) -> AgentLaunch
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    if !rex_available() { fail Problem { message: "Rex is unavailable: `rex` was not found on PATH and no supported Rex app bundle was found" } }
+    let name = asked.clone()
+    if load_config()?.find(name).is_none() && (try validate(normalize(name))) is .Ok(_) { name = normalize(name) }
+    let held = lock_workspace("rex:${name}")?
+    let got = try launch_locked(l, name, argv)
+    unlock(move held)
+    got?
+}
+
+priv fn launch_locked(l: Layout, name: str, argv: Vec<str>) -> AgentLaunch
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let path = agent_folder(l, name)?
+    let session = agent_session(name, path)?
+    let words = std.text.join([toml_text(a) for a in argv], ",")
+    // The label must not be that of a layout tab, or `open` would take this window for that tab.
+    let args = "{\"session_id\":${toml_text(session)},\"cwd\":${toml_text(path)},\"label\":\"agent\",\"argv\":[${words}]}"
+    let out = try run_rex(["do", "-s", session.clone(), "-e", LAUNCH_LUA, "--args", args.clone()], false)
+    let window = ""
+    if out is .Ok(said) && (try parse_json(said, "Rex answer")) is .Ok(made) { window = text_at(made, "window_id") }
+    // Rex's own words can contain the brief, so they are left out.
+    if window.is_empty() { fail Problem { message: "Kit could not confirm whether Rex opened the agent window in session ${session}; check that session in the Rex app before you launch again" } }
+    let shown = try show_in_rex(session, window)
+    AgentLaunch { name: name.clone(), path, session, window, unseen: if shown is .Err(e) { e.message.clone() } else { "" } }
+}
+
+/// The live session as it is, or a new one with the default layout. Adding the tabs of a layout
+/// that has an agent would start a second one.
+priv fn agent_session(name: str, path: str) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let c = load_terminal_config()?
+    let saved = c.rex_id(name)
+    if !saved.is_empty() && c.other_owner(name, "rex_session_id", saved).is_empty() && by_id(read_rex(saved, false)?, saved).is_some() { return saved }
+    open_rex_locked(name, path, "default")?
+}
+
+test "a session ID is exact" {
+    for id in ["123e4567-e89b-12d3-a456-426614174000", "abc_123-DEF"] { check_session_id(id)? }
+    for id in ["", "last", "--help", "-c", "_id", "a b", "a\nb", "a\r", "a;b", "a'", "a/child", "$$(id)", "é"] { assert (try check_session_id(id)) is .Err(_) }
+}
+
+test "each harness gets its model and first message its own way" {
+    assert agent_argv("/b/claude", "claude", harness_model("claude", .None)?, "") == ["/b/claude", "--model", "opus"]
+    assert agent_argv("/b/fx", "fx", harness_model("fx", .Some(" openai/gpt-5.4 "))?, "do") == ["/b/fx", "--model", "openai/gpt-5.4", "do"]
+    assert agent_argv("/b/codex", "codex", harness_model("codex", .None)?, "") == ["/b/codex"]
+    assert agent_argv("/b/opencode", "opencode", harness_model("opencode", .None)?, "do") == ["/b/opencode", "--prompt", "do"]
+    assert (try harness_model("sh", .None)) is .Err(_)
+    assert (try harness_model("opencode", .Some("m"))) is .Err(_)
+    for m in ["", "--help", "a\u{7}b"] { assert (try harness_model("claude", .Some(m.clone()))) is .Err(_) }
+}

@@ -5,19 +5,23 @@ priv fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(std.bytes.of_str("$text\n").view_of())?
 }
 
+/// What to print for a step, or nothing while it still runs.
+priv fn step_line(u: kitcore.Update, p: Paint) -> str {
+    match u.step {
+        .Running => ""
+        .Done => p.ink(.Ok, if u.url.is_empty() { "  ✓ ${u.title}" } else { "  ✓ ${u.title}  ${u.url}" })
+        .Skipped => p.ink(.Warn, "  ! ${u.title}")
+        .Failed => p.ink(.Err, "  ✗ ${u.title}: ${u.reason}")
+    }
+}
+
 /// Prints one line per finished step and returns whether any failed.
 priv fn report(news: Vec<kitcore.Update>, p: Paint) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
     let failed = false
     for u in news {
-        match u.step {
-            .Running => {}
-            .Done => say(p.ink(.Ok, if u.url.is_empty() { "  ✓ ${u.title}" } else { "  ✓ ${u.title}  ${u.url}" }))?
-            .Skipped => say(p.ink(.Warn, "  ! ${u.title}"))?
-            .Failed => {
-                failed = true
-                say(p.ink(.Err, "  ✗ ${u.title}: ${u.reason}"))?
-            }
-        }
+        let line = step_line(u, p)
+        if !line.is_empty() { say(line)? }
+        if u.step is .Failed { failed = true }
     }
     failed
 }

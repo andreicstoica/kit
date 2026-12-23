@@ -19,13 +19,20 @@ priv const SNAPSHOT_LUA: str = """
         local _, attach_err = rex.session.attach{session_id=s.session_id}
         local v, e
         if not attach_err then v, e = rex.session.view{session_id=s.session_id} end
+        local b, be
+        if a.blocks and v then b, be = rex.session.list_blocks{session_id=s.session_id} end
         local skip = false
         if attach_err then skip = fail(attach_err)
-        elseif e then skip = fail(e) end
+        elseif e then skip = fail(e)
+        elseif be then skip = fail(be) end
         if not skip then
           local session = {session_id=s.session_id, label=s.label, windows={}}
           for _, w in ipairs(v.windows or {}) do
-            table.insert(session.windows, {window_id=w.window_id, label=w.label, active=w.active or w.window_id == v.active_window_id})
+            local blocks = {}
+            for _, block in ipairs(b and b.blocks or {}) do
+              if block.window_id == w.window_id then table.insert(blocks, {block_id=block.block_id}) end
+            end
+            table.insert(session.windows, {window_id=w.window_id, label=w.label, active=w.active or w.window_id == v.active_window_id, blocks=blocks})
           end
           table.insert(result.sessions, session)
         end
@@ -95,7 +102,8 @@ priv const ENSURE_LUA: str = """
     return true
     """
 
-priv struct RexWindow { id: str, label: str, active: bool }
+/// `blocks` is only read when asked for.
+priv struct RexWindow { id: str, label: str, active: bool, blocks: Vec<str> = [] }
 
 priv struct RexSession { id: str, label: str, windows: Vec<RexWindow> }
 
@@ -157,7 +165,8 @@ priv fn parse_rex(text: str) -> Vec<RexSession> fails { Problem } {
         let windows: Vec<RexWindow> = []
         for w in list_at(s, "windows")? {
             let active = if member(w, "active") is .Bool { value } { value } else { false }
-            windows.push(RexWindow { id: text_at(w, "window_id"), label: text_at(w, "label"), active })
+            let blocks = [text_at(b, "block_id") for b in list_at(w, "blocks")?]
+            windows.push(RexWindow { id: text_at(w, "window_id"), label: text_at(w, "label"), active, blocks })
         }
         out.push(RexSession { id: text_at(s, "session_id"), label: text_at(s, "label"), windows })
     }
@@ -171,6 +180,10 @@ priv fn by_id(all: Vec<RexSession>, id: str) -> Option<u64> {
 
 /// Identity and labels of every session, or of `only`. Nothing is created, closed or focused.
 priv fn read_rex(only: str, autostart: bool) -> Vec<RexSession> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    read_rex_with(only, false, autostart)?
+}
+
+priv fn read_rex_with(only: str, blocks: bool, autostart: bool) -> Vec<RexSession> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
     let listed = parse_rex(run_rex(["ls", "--json"], autostart)?)?
     if listed.is_empty() { return listed }
     let target = listed[0].id.clone()
@@ -178,7 +191,7 @@ priv fn read_rex(only: str, autostart: bool) -> Vec<RexSession> needs { std.sys.
         if by_id(listed, only).is_none() { return [] }
         target = only.clone()
     }
-    let args = if only.is_empty() { "{\"status\":false}" } else { "{\"status\":false,\"session_id\":${toml_text(only)}}" }
+    let args = "{\"status\":false,\"blocks\":${blocks}${if only.is_empty() { "" } else { ",\"session_id\":${toml_text(only)}" }}}"
     parse_rex(run_rex(["do", "-s", target.clone(), "-e", SNAPSHOT_LUA, "--args", args.clone()], autostart)?)?
 }
 
@@ -302,22 +315,14 @@ priv fn open_rex_locked(name: str, path: str, layout: str) -> str
     id
 }
 
-priv struct ImportedMap { workspaces: std.json.Value, checkouts: std.json.Value }
-
-/// Sessions that `kit migrate` made for the checkout at `path`, from its own record of them.
+/// Sessions that `migrate rex` made for the checkout at `path`, from its own record of them.
 priv fn imported_sessions(path: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Problem } {
-    let file = std.path.join(state_dir(), "rex-import.json")
-    if !exists(file) { return [] }
-    let doc = parse_json(read_file(file)?, "Rex import map")?
+    let m = load_import_map()?
     let here = real_path(path)
     let out: Vec<str> = []
-    if member(doc, "checkouts") is .Object { keys, values } {
-        for i in 0..keys.len() {
-            if values.get(i) is .Str { value } && !value.is_empty() && real_path(value) == here {
-                let id = text_at(member(doc, "workspaces"), keys.get(i).clone())
-                if !id.is_empty() && !out.contains(id) { out.push(id) }
-            }
-        }
+    for x in m.checkouts {
+        let id = entry(m.workspaces, x.0)
+        if !x.1.is_empty() && real_path(x.1) == here && !id.is_empty() && !out.contains(id) { out.push(id) }
     }
     out
 }
@@ -388,6 +393,11 @@ pub fn focus_rex(id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fai
     if all[i].windows.is_empty() { fail Problem { message: "Rex session \"${id}\" has no windows" } }
     let window = all[i].windows[0].id.clone()
     for w in all[i].windows { if w.active { window = w.id.clone(); break } }
+    show_in_rex(id, window)?
+}
+
+/// Selects one window of a session in the Rex app.
+priv fn show_in_rex(id: str, window: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
     let list = parse_json(run_rex(["client", "list", "--json"], false)?, "Rex clients")?
     let app = ""
     for client in list_at(list, "clients")? {

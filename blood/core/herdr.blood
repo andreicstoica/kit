@@ -5,7 +5,7 @@ priv struct Space { id: str, label: str, checkout: str }
 
 priv struct HerdTab { id: str, space: str, label: str }
 
-priv struct HerdPane { id: str, tab: str, space: str, cwd: str }
+priv struct HerdPane { id: str, tab: str, space: str, cwd: str, agent: str = "", status: str = "" }
 
 priv struct Herd { spaces: Vec<Space>, tabs: Vec<HerdTab>, panes: Vec<HerdPane> }
 
@@ -22,7 +22,7 @@ priv fn parse_herd(text: str) -> Herd fails { Problem } {
     let h = Herd { spaces: [], tabs: [], panes: [] }
     for w in list_at(doc, "workspaces")? { h.spaces.push(Space { id: text_at(w, "workspace_id"), label: text_at(w, "label"), checkout: text_at(member(w, "worktree"), "checkout_path") }) }
     for t in list_at(doc, "tabs")? { h.tabs.push(HerdTab { id: text_at(t, "tab_id"), space: text_at(t, "workspace_id"), label: text_at(t, "label") }) }
-    for p in list_at(doc, "panes")? { h.panes.push(HerdPane { id: text_at(p, "pane_id"), tab: text_at(p, "tab_id"), space: text_at(p, "workspace_id"), cwd: text_at(p, "cwd") }) }
+    for p in list_at(doc, "panes")? { h.panes.push(HerdPane { id: text_at(p, "pane_id"), tab: text_at(p, "tab_id"), space: text_at(p, "workspace_id"), cwd: text_at(p, "cwd"), agent: text_at(p, "agent"), status: text_at(p, "agent_status") }) }
     h
 }
 
@@ -157,6 +157,30 @@ pub fn herdr_has_workspace(name: str, path: str) -> bool
     if !herdr_available() { fail Problem { message: "Herdr is not installed; install it with `brew install herdr`" } }
     ensure_herdr()?
     read_herd()?.find(load_terminal_config()?, name, path)?.is_some()
+}
+
+/// What each of `names` has open in Herdr, for a list. Empty for those without a workspace.
+pub fn herdr_summaries(l: Layout, config: Config, names: Vec<str>) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    fails { Problem }
+{
+    if !herdr_available() { fail Problem { message: "Herdr is not installed; install it with `brew install herdr`" } }
+    ensure_herdr()?
+    let h = read_herd()?
+    let c = load_terminal_config()?
+    let out: Vec<str> = []
+    for n in names {
+        let text = ""
+        // A worktree whose folder or workspace is unclear stays in the list; opening it says why.
+        if (try l.path_of(config, n)) is .Ok(path) && (try h.find(c, n, path)) is .Ok(.Some(i)) {
+            let id = h.spaces[i].id.clone()
+            let agents = ["${p.agent} ${if p.status.is_empty() { "unknown" } else { p.status.clone() }}" for p in h.panes if p.space == id && !p.agent.is_empty()]
+            text = "${count([t.id.clone() for t in h.tabs if t.space == id].len(), "tab")} · ${count([p.id.clone() for p in h.panes if p.space == id].len(), "pane")}"
+            if !agents.is_empty() { text = "${text} · ${std.text.join(agents, ", ")}" }
+        }
+        out.push(text)
+    }
+    out
 }
 
 /// Ensures the workspace and Kit's tabs, focuses it and records it. Returns its ID. Nothing that
