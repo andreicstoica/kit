@@ -4,11 +4,12 @@ namespace bkit
 
 /// The zsh script works both from `fpath` and from `eval "$(bkit completion zsh)"`.
 priv const ZSH_NAMES: str = r#"_bkit() {
-    local i named=0
-    if (( CURRENT > 2 )) && [[ ${words[CURRENT]} != -* ]]; then
-        case ${words[2]} in
+    local i named=0 command=${words[2]} first=3
+    case "$command ${words[3]}" in @NESTED@) command="$command ${words[3]}" first=4 ;; esac
+    if (( CURRENT >= first )) && [[ ${words[CURRENT]} != -* ]]; then
+        case $command in
             @COMMANDS@)
-                for (( i = 3; i < CURRENT; i++ )); do
+                for (( i = first; i < CURRENT; i++ )); do
                     case ${words[i]} in
                         @OPTIONS@) (( i++ )) ;;
                         -*) ;;
@@ -17,8 +18,11 @@ priv const ZSH_NAMES: str = r#"_bkit() {
                 done
                 if (( ! named )) && [[ ${words[CURRENT-1]} != (@OPTIONS@) ]]; then
                     local -a names
-                    names=(${(f)"$(bkit names 2>/dev/null)"})
-                    [[ ${words[2]} == (@NOT_MASTER@) ]] && names=(${names:#master})
+                    case $command in
+                        @ADOPT@) names=(${(f)"$(bkit names --new 2>/dev/null)"}) ;;
+                        *) names=(${(f)"$(bkit names 2>/dev/null)"}) ;;
+                    esac
+                    case $command in @NOT_MASTER@) names=(${names:#master}) ;; esac
                     compadd -a names
                     return
                 fi ;;
@@ -34,11 +38,12 @@ fi
 "#
 
 priv const BASH_NAMES: str = r#"_bkit() {
-    local cur="${COMP_WORDS[COMP_CWORD]}" prev="${COMP_WORDS[COMP_CWORD-1]}" i name named=0
-    if (( COMP_CWORD > 1 )) && [[ $cur != -* ]]; then
-        case "${COMP_WORDS[1]}" in
+    local cur="${COMP_WORDS[COMP_CWORD]}" prev="${COMP_WORDS[COMP_CWORD-1]}" i name named=0 command="${COMP_WORDS[1]}" first=2 new=
+    case "$command ${COMP_WORDS[2]}" in @NESTED@) command="$command ${COMP_WORDS[2]}" first=3 ;; esac
+    if (( COMP_CWORD >= first )) && [[ $cur != -* ]]; then
+        case "$command" in
             @COMMANDS@)
-                for (( i = 2; i < COMP_CWORD; i++ )); do
+                for (( i = first; i < COMP_CWORD; i++ )); do
                     case "${COMP_WORDS[i]}" in
                         @OPTIONS@) (( i++ )); [[ ${COMP_WORDS[i]} == = ]] && (( i++ )) ;;
                         -*) ;;
@@ -48,10 +53,11 @@ priv const BASH_NAMES: str = r#"_bkit() {
                 case "$prev" in @OPTIONS@|=) named=1 ;; esac
                 if (( ! named )); then
                     COMPREPLY=()
+                    case "$command" in @ADOPT@) new=--new ;; esac
                     while IFS= read -r name; do
-                        case "${COMP_WORDS[1]}" in @NOT_MASTER@) [[ $name == master ]] && continue ;; esac
+                        case "$command" in @NOT_MASTER@) [[ $name == master ]] && continue ;; esac
                         [[ $name == "$cur"* ]] && COMPREPLY+=("$name")
-                    done < <(bkit names 2>/dev/null)
+                    done < <(bkit names $new 2>/dev/null)
                     return 0
                 fi ;;
         esac
@@ -61,11 +67,19 @@ priv const BASH_NAMES: str = r#"_bkit() {
 complete -o default -F _bkit bkit
 "#
 
-priv const FISH_NAMES: str = r#"function __bkit_needs_name
+priv const FISH_NAMES: str = r#"function __bkit_command
     set -l words (commandline -opc)
-    test (count $words) -ge 2; or return 1
-    contains -- $words[2] @COMMANDS@; or return 1
-    set -l i 3
+    if contains -- "$words[2] $words[3]" @NESTED@
+        echo "$words[2] $words[3]"
+    else
+        echo "$words[2]"
+    end
+end
+function __bkit_needs_name
+    set -l words (commandline -opc)
+    set -l command (__bkit_command)
+    contains -- $command @COMMANDS@; or return 1
+    set -l i (math 2 + (count (string split ' ' $command)))
     while test $i -le (count $words)
         switch $words[$i]
             case @OPTIONS@
@@ -79,8 +93,10 @@ priv const FISH_NAMES: str = r#"function __bkit_needs_name
     test $i -eq (math (count $words) + 1)
 end
 function __bkit_names
-    set -l words (commandline -opc)
-    if contains -- $words[2] @NOT_MASTER@
+    set -l command (__bkit_command)
+    if contains -- $command @ADOPT@
+        bkit names --new 2>/dev/null
+    else if contains -- $command @NOT_MASTER@
         bkit names 2>/dev/null | string match -v master
     else
         bkit names 2>/dev/null
@@ -100,6 +116,8 @@ priv fn completion_script(shell: str) -> str {
     let names = takers()
     let part = match shell { "zsh" => ZSH_NAMES, "bash" => BASH_NAMES, _ => FISH_NAMES }
     part = std.text.replace(part, "@COMMANDS@", std.text.join(names.commands, between))
+    part = std.text.replace(part, "@NESTED@", std.text.join(names.nested, between))
+    part = std.text.replace(part, "@ADOPT@", std.text.join(names.adopt, between))
     part = std.text.replace(part, "@NOT_MASTER@", std.text.join(names.not_master, between))
     part = std.text.replace(part, "@OPTIONS@", std.text.join(value_options(), between))
     match shell {
@@ -109,24 +127,43 @@ priv fn completion_script(shell: str) -> str {
     }
 }
 
-/// The words that start a command which takes an existing worktree, aliases included.
-priv struct Takers { commands: Vec<str>, not_master: Vec<str> }
+/// The words that start a command which takes an existing worktree, aliases included. One below
+/// another command is two words in quotes, which every shell takes for one pattern.
+priv struct Takers {
+    commands: Vec<str>
+    not_master: Vec<str>
+    /// What takes a worktree that Kit does not know yet.
+    adopt: Vec<str>
+    nested: Vec<str>
+}
 
 /// A command takes one when it has an argument called `name`. Only `design` means a new name by it.
 priv fn takers() -> Takers {
     let spec = cli.describe<Command>("bkit")
-    let out = Takers { commands: [], not_master: [] }
+    let out = Takers { commands: [], not_master: [], adopt: [], nested: [] }
     let root = cli.ROOT_CMD
     // The spec keeps aliases private too, and the fish script has one line for each word.
     for line in plain_script("fish").lines() {
-        let word = between(line, "'__fish_use_subcommand' -a '", "'")
-        let .Some(cmd) = spec.find_child(root, word) else { continue }
-        let name = spec.command_name(cmd)
-        if name == "design" || spec.find_arg(cmd, "name").is_none() { continue }
-        out.commands.push(word.clone())
-        if name == "wash" || name == "park" || name == "resume" || name == "adopt" { out.not_master.push(word.clone()) }
+        if spec.find_child(root, between(line, "'__fish_use_subcommand' -a '", "'")) is .Some(cmd) {
+            out.add(spec, cmd, between(line, "'__fish_use_subcommand' -a '", "'"))
+        }
+        let child = between(line, "' -a '", "'")
+        for parent in between(line, "'__fish_seen_subcommand_from ", "' -a '").split(" ") {
+            let .Some(above) = spec.find_child(root, parent) else { continue }
+            let .Some(cmd) = spec.find_child(above, child) else { continue }
+            if out.add(spec, cmd, "'${parent} ${child}'") { out.nested.push("'${parent} ${child}'") }
+        }
     }
     out
+}
+
+priv fn Takers.add(mut t: Takers, spec: cli.Spec, cmd: cli.CmdId, word: str) -> bool {
+    let name = spec.command_name(cmd)
+    if name == "design" || spec.find_arg(cmd, "name").is_none() { return false }
+    t.commands.push(word.clone())
+    if ["wash", "park", "resume", "db", "launch"].any({ n => n == name }) { t.not_master.push(word.clone()) }
+    if name == "adopt" { t.adopt.push(word.clone()) }
+    true
 }
 
 /// Every spelling of an option that is followed by a value. `std.cli` keeps them private, but its
@@ -168,7 +205,8 @@ test "names go to every command with a worktree argument, under every spelling" 
     let t = takers()
     for word in ["links", "ports", "log", "logs", "wash", "rm", "open", "swap", "gtab", "focus", "close", "diff", "submit", "adopt", "register", "park", "resume"] { assert t.commands.contains(word) }
     for word in ["design", "new", "slots", "completion", "lineup"] { assert !t.commands.contains(word) }
+    assert t.nested == ["'agent launch'"] && t.commands.contains("'agent launch'") && t.adopt == ["adopt", "register"] && t.not_master.contains("db")
     assert t.not_master.contains("remove") && !t.not_master.contains("links")
     for option in ["--only", "--lines", "-n", "--layout", "--editor", "-e", "--backend"] { assert value_options().contains(option) }
-    for shell in ["zsh", "bash", "fish"] { for mark in ["@COMMANDS@", "@OPTIONS@", "@NOT_MASTER@"] { assert !completion_script(shell).contains(mark) } }
+    for shell in ["zsh", "bash", "fish"] { for mark in ["@COMMANDS@", "@OPTIONS@", "@NOT_MASTER@", "@ADOPT@", "@NESTED@"] { assert !completion_script(shell).contains(mark) } }
 }

@@ -75,7 +75,11 @@ priv fn time_at(v: std.json.Value, key: str) -> i64 {
 
 priv fn parse_terminals(text: str) -> Terminals fails { Problem } {
     let doc = parse_json(text, "Rex state")?
-    if !has_key(doc, "blocks") { fail Problem { message: "parse Rex state: no blocks in the answer" } }
+    // Lua writes an empty table as `{}`. Anything else would hide what is there.
+    for key in ["blocks", "unread"] {
+        let v = member(doc, key)
+        if !(v is .List { .. }) && !(v is .Object { .. }) { fail Problem { message: "parse Rex state: no list of ${key} in the answer" } }
+    }
     let out = Terminals { blocks: [], unread: [] }
     for b in list_at(doc, "blocks")? {
         let process = member(b, "process")
@@ -190,8 +194,9 @@ priv fn clients(port: u16) -> str needs { std.sys.Env, std.sys.Process } {
 priv fn worker_use(c: Config, name: str, path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
     let broker = plan_broker(name, path).broker
     if broker.vhost.is_none() { return "shared or unmanaged worker" }
-    for s in [Service.Celery, Service.Beat] {
-        if recorded_alive(name, s) && recorded_broker(name, s) != broker_url(broker) { return "worker broker ownership changed" }
+    // One that sends its tasks to another broker is not seen by asking this one.
+    for s in all_services() {
+        if s.is_backend() && recorded_alive(name, s) && recorded_broker(name, s) != broker_url(broker) { return "worker broker ownership changed" }
     }
     let extra = broker_env(broker)
     extra.push("environment=dev")
@@ -229,6 +234,7 @@ priv fn code_print(path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Pr
         // A rename is followed by the old name.
         if entry[0..2].contains("R") || entry[0..2].contains("C") { i = i + 1 }
         let file = entry[3..entry.len()].clone()
+        if file.starts_with("/") || file.split("/").contains("..") { fail Problem { message: "git returned a path outside the worktree" } }
         let full = std.path.join(path, file)
         try {
             let st = std.sys.Fs.lstat(full)?
@@ -371,6 +377,7 @@ test "a terminal's status must come from the program in front" {
         // A session that Rex lists but cannot show.
         assert use_of("{\"blocks\":{},\"unread\":[\"s:1\"]}", mut allowed, mut at)? == "terminal activity unavailable"
         assert use_of("{\"blocks\":{},\"unread\":[\"s:2\"]}", mut allowed, mut at)? == ""
+        for bad in ["{}", "[]", "{\"blocks\":null,\"unread\":{}}", "{\"blocks\":123,\"unread\":{}}", "{\"blocks\":{\"a\":1},\"unread\":{}}", "{\"blocks\":[]}"] { assert (try parse_terminals(bad)) is .Err(_) }
     }
 }
 

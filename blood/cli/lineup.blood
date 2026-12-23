@@ -173,6 +173,7 @@ priv fn node_of(b: kitcore.Board, i: u64) -> Node {
         leaf(match k.db {
             .Own => setup_line(true, "db", k.db_name, "")
             .Shared => setup_line(false, "db", "", "shared from master")
+            .Later => setup_line(false, "db", "", "none yet; `bkit db ${k.name}` makes one")
             .Unknown => [inked("? ${pad("db", 10)}unknown", .Dim)]
             .Asking => [inked("◇ ${pad("db", 10)}…", .Dim)]
         }),

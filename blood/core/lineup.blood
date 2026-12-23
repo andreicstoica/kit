@@ -8,7 +8,7 @@ pub struct ServiceState { service: Service, port: Option<u16>, live: bool }
 
 /// Whose database a worktree uses. `Asking` until Postgres has answered, `Unknown` when it did not.
 @derive(Copy, Eq)
-pub enum DbState { Asking, Own, Shared, Unknown }
+pub enum DbState { Asking, Own, Shared, Later, Unknown }
 
 /// One row of `lineup`.
 pub struct Kit {
@@ -272,6 +272,8 @@ priv fn Config.rex_session_of(c: Config, k: Kit) -> str {
 /// `found` is what Postgres listed, if it was `asked` with success.
 priv fn database_of(c: Config, k: Kit, asked: bool, found: Vec<str>) -> DbState {
     if !asked { return .Unknown }
+    // A database that is there although none was wanted yet is half made.
+    if c.find(k.name) is .Some(w) && w.database_deferred { return if found.contains(k.db_name) { .Unknown } else { .Later } }
     if found.contains(k.db_name) { return .Own }
     // A recorded database that is gone does not make master's the one in use.
     if c.find(k.name) is .Some(w) && !w.database_name.is_empty() { .Unknown } else { .Shared }
@@ -310,7 +312,7 @@ pub fn ask_around(c: Config, l: Layout, b: Board, want: Wanted, halt: || -> bool
         let names = std.text.join(["'${std.text.replace(k.db_name, "'", "''")}'" for k in b.kits if !k.master], ",")
         if !names.is_empty() {
             let sql = "SELECT datname FROM pg_database WHERE datname IN (${names})"
-            jobs.push(asked(mut queries, .Databases, Job { tag: 0, argv: ["psql", "-d", "postgres", "-Atc", sql], env: ["PGCONNECT_TIMEOUT=2"], seconds: 2 }))
+            jobs.push(asked(mut queries, .Databases, Job { tag: 0, argv: ["psql", "-X", "-w", "-d", "postgres", "-Atc", sql], env: ["PGCONNECT_TIMEOUT=2"], seconds: 2 }))
         }
     }
     let rex = ""
@@ -416,13 +418,17 @@ priv fn gh_reason(a: Answer) -> str {
 }
 
 test "a database is unknown rather than guessed" {
-    let c = Config.parse("[worktrees.a]\nslot = 1\n[worktrees.b]\ndatabase_name = \"mine\"\n")?
+    let c = Config.parse("[worktrees.a]\nslot = 1\n[worktrees.b]\ndatabase_name = \"mine\"\n[worktrees.c]\ndatabase_deferred = true\n")?
     let a = Kit { name: "a", emoji: "", path: "", branch: "", master: false, slot: .None, legacy: false, missing: false, services: [], stack: [], db_name: "liftoff_a" }
     let b = a.clone()
     b.name = "b"
     b.db_name = "mine"
     assert database_of(c, a, true, ["liftoff_a"]) == .Own && database_of(c, a, true, []) == .Shared && database_of(c, a, false, []) == .Unknown
     assert database_of(c, b, true, ["mine"]) == .Own && database_of(c, b, true, ["liftoff_b"]) == .Unknown
+    let later = a.clone()
+    later.name = "c"
+    later.db_name = "liftoff_c"
+    assert database_of(c, later, true, []) == .Later && database_of(c, later, true, ["liftoff_c"]) == .Unknown
 }
 
 test "distance and stack come from what git and gt print" {
