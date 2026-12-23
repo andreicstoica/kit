@@ -93,9 +93,13 @@ priv fn builtin_tabs(name: str) -> Vec<str> {
     }
 }
 
-/// The tabs of the layout `asked` for, or of the one that the environment or config prefers.
-/// A layout in the config replaces a built-in one of the same name.
-pub fn layout_tabs(asked: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+pub fn layout_tabs(asked: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Problem } { [t.clone() for t in resolve_layout(asked)?.tabs] }
+
+priv struct TabLayout { name: str, tabs: Vec<str> }
+
+/// The layout `asked` for, or the one that the environment or config prefers. A layout in the
+/// config replaces a built-in one of the same name.
+priv fn resolve_layout(asked: str) -> TabLayout needs { std.sys.Env, std.sys.Fs } fails { Problem } {
     let c = load_terminal_config()?
     let name = asked.clone()
     if name.is_empty() { name = std.sys.Env.var_non_empty("KIT_WORKSPACE_LAYOUT") ?? "" }
@@ -109,7 +113,7 @@ pub fn layout_tabs(asked: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fai
         for v in mine.get_array("tabs") ?? [] { if v is .Str { v: s } { tabs.push(s.clone()) } }
     }
     if tabs.is_empty() { fail Problem { message: "unknown terminal layout \"${name}\"" } }
-    tabs
+    TabLayout { name, tabs }
 }
 
 pub fn shell_quote(value: str) -> str { "'${std.text.replace(value, "'", "'\"'\"'")}'" }
@@ -245,18 +249,31 @@ priv fn parse_json(text: str, what: str) -> std.json.Value fails { Problem } {
     }
 }
 
-/// Closes every session that the config records for `name`, whichever backend is preferred now.
+/// Whether `w` has a session to close: a recorded one, or one that `kit migrate` made for its folder.
+pub fn has_session(w: Worktree, path: str) -> bool needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    w.terminal || (!path.is_empty() && !imported_sessions(path)?.is_empty())
+}
+
+/// Whether to look for master's Herdr workspace, which no record mentions. A stopped Herdr matters
+/// only to someone who uses it.
+priv fn master_in_herdr() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !herdr_available() { return false }
+    let chosen = try workspace_backend()
+    (chosen is .Ok(b) && b == .Herdr) || (try read_herd()) is .Ok(_)
+}
+
+/// Closes every session that Kit made for `name`, whichever backend is preferred now.
 pub fn close_workspaces(name: str, path: str)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
     let c = load_terminal_config()?
     let failed: Vec<str> = []
-    if !c.rex_id(name).is_empty() {
+    if !c.rex_id(name).is_empty() || (!path.is_empty() && !imported_sessions(path)?.is_empty()) {
         let done = try close_rex(name, path)
         if done is .Err(e) { failed.push("close Rex: ${e.message}") }
     }
-    if c.has_herdr(name) {
+    if c.has_herdr(name) || (name == "master" && master_in_herdr()) {
         let done = try close_herdr(name, path)
         if done is .Err(e) { failed.push("close Herdr: ${e.message}") }
     }
@@ -269,6 +286,7 @@ test "layouts come from the config, then the built-ins" {
         assert layout_tabs("")? == ["shell", "logs"]
         std.sys.write_text("/s/config.toml", "[settings]\nworkspace_layout = \"team\"\n[layouts.team]\ntabs = [\"shell\", \"claude\", \"logs\"]\n")?
         assert layout_tabs("")? == ["shell", "claude", "logs"]
+        assert resolve_layout("")?.name == "team"
         assert layout_tabs("detailed")?.len() == 5
         assert (try layout_tabs("nope")) is .Err(_)
     }

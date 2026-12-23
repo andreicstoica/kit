@@ -100,6 +100,14 @@ priv fn recorded_alive(name: str, s: Service) -> bool needs { std.sys.Env, std.s
     if read_pid(name, s) is .Some(pid) { pid_alive(pid) } else { false }
 }
 
+/// [[recorded_alive]], and `table` shows that the process is Kit's: the system gives a PID that is
+/// free again to someone else.
+priv fn recorded_ours(name: str, s: Service, table: Procs, now: std.time.Timestamp) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(pid) = read_pid(name, s) else { return false }
+    let .Some(p) = table.find(pid) else { return false }
+    table.tagged(pid, service_tag(name, s)) || matches_record(p, recorded_start(name, s), now)
+}
+
 /// A listening port counts as alive: `uvicorn --reload` replaces the recorded process.
 /// Celery has no port and counts as alive while its worker or its beat runs.
 pub fn service_alive(name: str, s: Service, p: Ports) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net } {

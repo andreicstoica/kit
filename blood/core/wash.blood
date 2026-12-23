@@ -113,7 +113,7 @@ priv fn Layout.custom_merge(l: Layout, head: str, trunk: str) -> bool needs { st
 priv fn database_reason(w: Worktree, path: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
     let own = "${w.name} has a database of its own, which bkit cannot delete yet; use `kit wash ${w.name}`"
     if w.database_uncertain || w.database_proven || !w.database_name.is_empty() { return own }
-    if (w.cleanup_drops_database ?? false) { return "`kit wash` has started on ${w.name}; finish it with `kit reconcile`" }
+    if (w.cleanup_drops_database ?? false) { return "`kit wash` has started on ${w.name}; finish it with `${if exists(path) { "kit wash ${w.name}" } else { "kit reconcile" }}`" }
     if w.database_deferred || w.cleanup_drops_database.is_some() { return "" }
     if !exists(path) { return "the folder of ${w.name} is gone, so its database is unknown; use `bkit reconcile`" }
     let env = std.path.join(path, "backend/.env")
@@ -140,7 +140,7 @@ pub fn Layout.tab_files(l: Layout, c: Config, name: str) -> Vec<str> needs { std
 
 /// Where `name` is, going by its name and its record alone. A branch proves nothing here, because
 /// any worktree can have it checked out.
-priv fn Layout.wash_path(l: Layout, name: str, recorded: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+pub fn Layout.wash_path(l: Layout, name: str, recorded: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
     for p in [l.new_path(name), std.path.join(l.root, "liftoff-${name}"), recorded.clone()] { if exists(p) { return .Some(p.clone()) } }
     for k in l.checkouts() { if !k.bare && k.name() == name && exists(k.path) { return .Some(k.path.clone()) } }
     if recorded.is_empty() { .None } else { .Some(recorded.clone()) }
@@ -208,7 +208,7 @@ priv fn removable(c: Config, l: Layout, name: str, here: str) -> WashScan
     let w = c.find(name) ?? Worktree { name: name.clone() }
     let inside = real_path(here)
     let home = real_path(s.path)
-    if w.terminal && (inside == home || inside.starts_with("${home}/")) {
+    if has_session(w, s.path)? && (inside == home || inside.starts_with("${home}/")) {
         fail Problem { message: "this would close the terminal it runs in; start it from outside ${name}" }
     }
     s
@@ -336,7 +336,7 @@ priv fn look_closely(c: Config, l: Layout, name: str) -> WashScan
     if s.branch == l.main_branch { fail Problem { message: "${name} has ${l.main_branch} checked out, which bkit never deletes" } }
 
     s.steps = [.Services]
-    if w.terminal { s.steps.push(.Terminal) }
+    if has_session(w, s.path)? { s.steps.push(.Terminal) }
     s.steps.push(.Logs)
     if (w.cleanup_removes_tabs ?? true) && !l.tab_files(c, name).is_empty() { s.steps.push(.Tabs) }
     s.steps.push(.Folder)
