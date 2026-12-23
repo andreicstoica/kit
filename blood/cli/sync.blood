@@ -39,10 +39,15 @@ priv fn refresh(l: kitcore.Layout, p: Paint)
         return catch_up(l, p)?
     }
     say(p.bold(.Accent, "bkit sync · gt sync in ${l.main_branch}"))?
-    let _ = kitcore.fetch_main(l)?
-    let own = l.diverged_by()
+    // Against an old origin, commits that gt is about to replace would not show.
+    if !kitcore.fetch_main(l)? {
+        fail kitcore.Problem { message: "gt sync was not run: origin/${l.main_branch} could not be fetched; check the connection and run `bkit sync` again" }
+    }
+    let .Some(own) = l.own_commits() else {
+        fail kitcore.Problem { message: "gt sync was not run: git could not compare ${l.main_branch} with origin/${l.main_branch}; run `git status` in ${l.master}" }
+    }
     if own > 0 {
-        fail kitcore.Problem { message: "gt sync was not run: ${l.main_branch} has ${kitcore.count(own, "commit")} that origin does not have, and gt would replace them; move them to a branch first" }
+        fail kitcore.Problem { message: "gt sync was not run: ${l.main_branch} has ${kitcore.count(own, "commit")} that origin does not have, and gt could replace them; move them to a branch first" }
     }
     let before = l.tips()
     let changes = l.changed_files()
@@ -50,7 +55,11 @@ priv fn refresh(l: kitcore.Layout, p: Paint)
     let argv: Vec<str> = ["gt", "sync"]
     if !interactive() { argv.push("--no-interactive") }
     let went = try kitcore.run_here(l.master, argv, kitcore.environment([]))
-    for t in kitcore.gone(before, l.tips()) { say(p.ink(.Dim, "  ${t.branch} was deleted; `git branch ${t.branch} ${t.id}` brings it back"))? }
+    let after = l.tips()
+    if l.thrown_back(l.main_branch, before, after) is .Some(old) {
+        say(p.ink(.Warn, "! ${l.main_branch} no longer has its commit ${old}; `git branch ${l.main_branch}-before-sync ${old}` in ${l.master} brings it back"))?
+    }
+    for t in kitcore.gone(before, after) { say(p.ink(.Dim, "  ${t.branch} was deleted; `git branch ${t.branch} ${t.id}` brings it back"))? }
     if !saved.is_empty() && l.changed_files() != changes { say(p.ink(.Warn, "! uncommitted changes in ${l.master} are different now; `git stash apply ${saved}` there has the ones from before"))? }
     if went is .Err(e) {
         say(p.ink(.Warn, "! gt sync failed; updating only ${l.main_branch}"))?

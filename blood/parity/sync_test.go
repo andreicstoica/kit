@@ -2,6 +2,7 @@ package parity
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -147,19 +148,72 @@ func TestSyncCatchesUpWhenGraphiteFails(t *testing.T) {
 	}
 }
 
-// `gt sync` replaces a trunk that cannot be fast-forwarded, so it must not run then.
+// `gt sync` may replace a trunk that has commits of its own, so it must not run when there are any
+// or when nobody can say. The first git command that contains `fails` fails, as on a bad network.
 func TestSyncKeepsCommitsOnMaster(t *testing.T) {
 	t.Parallel()
-	f := synced(t, "git fetch -q origin master && git reset -q --hard origin/master")
-	f.arrive(t, "theirs.txt")
-	f.commit(t, filepath.Join(f.dir, master), "mine.txt", "mine")
-	before := f.head(t, "master")
-	r := f.run(t, f.bkit, "root", "sync", "--no-tear", "--no-migrate")
-	if r.code != 1 || !strings.Contains(r.err, "master has 1 commit that origin does not have") {
-		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
+	for _, c := range []struct {
+		name, fails, want string
+		theirs            bool
+	}{
+		{"diverged", "", "master has 1 commit that origin does not have", true},
+		{"ahead", "", "master has 1 commit that origin does not have", false},
+		{"fetch fails", "fetch origin", "origin/master could not be fetched", true},
+		{"comparison fails", "rev-list --count refs/remotes", "git could not compare master", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := synced(t, "git fetch -q origin master && git reset -q --hard origin/master")
+			if c.theirs {
+				f.arrive(t, "theirs.txt")
+			}
+			f.commit(t, filepath.Join(f.dir, master), "mine.txt", "mine")
+			before := f.head(t, "master")
+			if c.fails != "" {
+				f.failGit(t, c.fails)
+			}
+			r := f.run(t, f.bkit, "root", "sync", "--no-tear", "--no-migrate")
+			if r.code != 1 || !strings.Contains(r.err, "gt sync was not run: ") || !strings.Contains(r.err, c.want) {
+				t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
+			}
+			if f.head(t, "master") != before || !f.exists(master+"/mine.txt") || f.exists("home/gt.log") {
+				t.Error("the local commit was put at risk")
+			}
+			if c.fails != "" && !f.exists("home/git-failed") {
+				t.Error("git never failed")
+			}
+		})
 	}
-	if f.head(t, "master") != before || !f.exists(master+"/mine.txt") || f.exists("home/gt.log") {
-		t.Error("the local commit was put at risk")
+}
+
+// failGit makes the first git command whose arguments contain `args` fail.
+func (f fixture) failGit(t *testing.T, args string) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, "bin/git", `#!/bin/sh
+case "$*" in *"`+args+`"*) test -e "$HOME/git-failed" || { touch "$HOME/git-failed"; exit 128; } ;; esac
+exec "`+real+`" "$@"
+`, 0o755)
+}
+
+// Whatever gt does to master, the commit it had is named.
+func TestSyncSaysWhenMasterWentBack(t *testing.T) {
+	t.Parallel()
+	f := synced(t, "git reset -q --hard master~1")
+	f.arrive(t, "one.txt")
+	f.git(t, filepath.Join(f.dir, master), "pull", "-q", "--ff-only", "origin", "master")
+	before := f.head(t, "master")
+	out := f.ok(t, f.bkit, "sync", "--no-tear", "--no-migrate")
+	way := "git branch master-before-sync " + before
+	mustContain(t, out, "master no longer has its commit "+before+"; `"+way+"`")
+	f.git(t, filepath.Join(f.dir, master), strings.Fields(way)[1:]...)
+
+	forward := synced(t, pull)
+	forward.arrive(t, "one.txt")
+	if out := forward.ok(t, forward.bkit, "sync", "--no-tear", "--no-migrate"); strings.Contains(out, "no longer has") {
+		t.Errorf("a step forward was reported:\n%s", out)
 	}
 }
 
@@ -212,7 +266,11 @@ func TestSyncLeavesGraphiteOutWhereItIsNotSetUp(t *testing.T) {
 }
 
 // With the real gt, which has no account here: a stack, a conflict and dirty checkouts all stay.
+// It runs only when asked for, because it starts a program that can reach Graphite.
 func TestSyncWithRealGraphiteLosesNothing(t *testing.T) {
+	if os.Getenv("KIT_TEST_REAL_GT_SYNC") == "" {
+		t.Skip("set KIT_TEST_REAL_GT_SYNC=1 to run the real gt sync")
+	}
 	t.Parallel()
 	f := synced(t, "")
 	// gt waits a minute for a proxy that does not answer.

@@ -20,12 +20,25 @@ pub fn Layout.master_branch(l: Layout) -> str needs { std.sys.Env, std.sys.Proce
     output_of(l.master, ["git", "branch", "--show-current"]) ?? ""
 }
 
-/// How many commits the local main branch has that origin's lacks, once origin has moved on too.
-/// `gt sync` replaces a main branch that cannot be fast-forwarded.
-pub fn Layout.diverged_by(l: Layout) -> u64 needs { std.sys.Env, std.sys.Process } {
-    let out = output_of(l.master, ["git", "rev-list", "--left-right", "--count", "refs/heads/${l.main_branch}...refs/remotes/origin/${l.main_branch}"]) ?? ""
-    let n = [std.num.parse_u64(w) ?? 0 for w in out.split("\t")]
-    if n.len() == 2 && n[1] > 0 { n[0] } else { 0 }
+/// How many commits the local main branch has that origin's lacks, or `.None` when git cannot say.
+/// `gt sync` may replace a main branch that has any.
+pub fn Layout.own_commits(l: Layout) -> Option<u64> needs { std.sys.Env, std.sys.Process } {
+    let out = output_of(l.master, ["git", "rev-list", "--count", "refs/remotes/origin/${l.main_branch}..refs/heads/${l.main_branch}"])?
+    let n: Option<u64> = try std.num.parse_u64(out)
+    n
+}
+
+/// The commit that `branch` was on, when it is on one now that does not contain it.
+pub fn Layout.thrown_back(l: Layout, branch: str, before: Vec<Tip>, after: Vec<Tip>) -> Option<str> needs { std.sys.Env, std.sys.Process } {
+    let old = tip_of(before, branch)?
+    let new = tip_of(after, branch)?
+    let kept = old == new || output_of(l.master, ["git", "merge-base", "--is-ancestor", old.clone(), new]).is_some()
+    if kept { .None } else { .Some(old) }
+}
+
+priv fn tip_of(tips: Vec<Tip>, branch: str) -> Option<str> {
+    for t in tips { if t.branch == branch { return .Some(t.id.clone()) } }
+    .None
 }
 
 /// A commit that holds the uncommitted changes of tracked files, or `""`. Nothing else changes.
