@@ -267,12 +267,12 @@ pub fn PlayRun.done(r: PlayRun) -> bool { r.waiting.is_empty() }
 /// Checks what is still starting and returns what is new. A service that dies is reported at
 /// once instead of after the whole wait for its port.
 pub fn PlayRun.poll(mut r: PlayRun) -> Vec<Update>
-    needs { std.sys.Process, std.sys.Net, std.sys.Clock }
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock }
     fails { Problem }
 {
     let news = std.mem.take(mut r.news)
     if r.waiting.is_empty() { return news }
-    let live = running([w.pid for w in r.waiting])?
+    let live = running([w.pid for w in r.waiting])
     let rest: Vec<Waiting> = []
     for w in std.mem.take(mut r.waiting) {
         let waited = ms_since(w.since)

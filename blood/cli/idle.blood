@@ -21,7 +21,7 @@ priv fn idle_json(all: Vec<kitcore.IdleResult>) -> str {
 priv fn idle_reason(r: kitcore.IdleResult, now: i64, after: i64) -> str {
     if !r.seen.blocked.is_empty() { return r.seen.blocked.clone() }
     if r.eligible { return "eligible for pause" }
-    "observed idle for ${kitcore.span_text(now - r.since)}; threshold ${kitcore.span_text(after)}"
+    "observed idle for ${kitcore.span_text(if r.since > now { 0 } else { now - r.since })}; threshold ${kitcore.span_text(after)}"
 }
 
 priv fn idle(l: kitcore.Layout, after: i64, apply: bool, json: bool)
@@ -46,4 +46,10 @@ priv fn idle_disable() needs { Machine, std.sys.Stdio } fails { kitcore.Problem,
     kitcore.disable_idle()?
     say("idle auto-pause disabled")?
     if kitcore.go_monitor_installed()? { say("Go Kit's idle monitor is still on; `kit idle disable` turns it off")? }
+}
+
+test "a sign of use from a clock that runs ahead is not a negative wait" {
+    let r = kitcore.IdleResult { seen: kitcore.Seen { name: "a", activity: 0 }, since: 5_000_000_000 }
+    assert idle_reason(r, 1_000_000_000, 7_200_000_000_000) == "observed idle for 0s; threshold 2h0m0s"
+    assert idle_reason(r, 9_000_000_000, 7_200_000_000_000) == "observed idle for 4s; threshold 2h0m0s"
 }

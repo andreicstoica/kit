@@ -5,7 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -26,6 +28,47 @@ func TestRenumberSkipsRecordsWithoutASlotOfTheirOwn(t *testing.T) {
 	out := f.ok(t, f.bkit, "slots", "renumber", "--yes")
 	mustContain(t, out, "renumbered 1 slot(s)")
 	if got := f.read(t, "state/config.toml"); !strings.HasPrefix(got, rest+"slot = ") || strings.Contains(got, "slot = 95") {
+		t.Errorf("got\n%s", got)
+	}
+}
+
+// Between the plan and the write, a worktree in cleanup takes the slot that another was to get.
+func TestRenumberSeesASlotTakenMeanwhile(t *testing.T) {
+	f := newFixture(t)
+	const from = "schema = 2\n[worktrees." + wt + "a]\nslot = 95\n"
+	f.write(t, "state/config.toml", from, 0o600)
+	f.ok(t, f.bkit, "slots", "renumber", "--yes")
+	slot := regexp.MustCompile(`slot = (\d+)`).FindStringSubmatch(f.read(t, "state/config.toml"))[1]
+	if slot == "95" {
+		t.Skip("no lower slot is free")
+	}
+
+	f.write(t, "state/config.toml", from, 0o600)
+	lock, err := os.OpenFile(filepath.Join(f.dir, "state/config.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(f.bkit, "slots", "renumber", "--yes")
+	cmd.Dir, cmd.Env = f.dir, f.env
+	var out strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	taken := from + "[worktrees." + wt + "going]\nslot = " + slot + "\ncleanup_pending = true\n"
+	f.write(t, "state/config.toml", taken, 0o600)
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil || !strings.Contains(out.String(), "changed while you were looking") {
+		t.Errorf("%v\n%s", err, out.String())
+	}
+	if got := f.read(t, "state/config.toml"); got != taken {
 		t.Errorf("got\n%s", got)
 	}
 }
@@ -68,19 +111,43 @@ func TestCompletionCoversEveryCommandWithAWorktree(t *testing.T) {
 				t.Errorf("%s %s: %q", shell, word, got)
 			}
 		}
-		for _, word := range []string{"rm", "remove", "park", "resume", "adopt", "register"} {
+		for _, word := range []string{"rm", "remove", "park", "resume", "db"} {
 			if got := f.complete(t, shell, "bkit", word, ""); got != features {
 				t.Errorf("%s %s: %q", shell, word, got)
 			}
+		}
+		if got := f.complete(t, shell, "bkit", "agent", "launch", "--harness", "fx", ""); got != features {
+			t.Errorf("%s agent launch: %q", shell, got)
 		}
 		for _, words := range [][]string{{"open", "--layout", "simple", ""}, {"swap", "-e", "zed", ""}, {"focus", "--backend", "rex", ""}} {
 			if got := f.complete(t, shell, append([]string{"bkit"}, words...)...); got != all {
 				t.Errorf("%s %v: %q", shell, words, got)
 			}
 		}
-		for _, words := range [][]string{{"open", "--layout", ""}, {"swap", "-e", ""}, {"close", "alpha", ""}, {"new", ""}, {"slots", ""}} {
+		for _, words := range [][]string{{"open", "--layout", ""}, {"swap", "-e", ""}, {"close", "alpha", ""}, {"new", ""}, {"slots", ""}, {"agent", ""}, {"agent", "install", ""}, {"agent", "launch", "alpha", ""}, {"agent", "launch", "--model", ""}} {
 			if got := f.complete(t, shell, append([]string{"bkit"}, words...)...); strings.Contains(got, "alpha") {
 				t.Errorf("%s %v offered names: %q", shell, words, got)
+			}
+		}
+	}
+}
+
+// Go Kit: completeAdoptCandidates.
+func TestCompletionOffersOnlyNewWorktreesToAdopt(t *testing.T) {
+	t.Parallel()
+	f := repo(t)
+	if err := os.Symlink(f.bkit, filepath.Join(f.dir, "bin/bkit")); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(f.dir, master)
+	for _, n := range []string{wt + "new", wt + "known"} {
+		f.git(t, dir, "worktree", "add", "-q", filepath.Join(f.dir, "root", n), "-b", n)
+	}
+	f.write(t, "state/config.toml", "schema = 2\n[worktrees."+wt+"known]\nslot = 70\n", 0o600)
+	for _, shell := range []string{"zsh", "bash"} {
+		for _, word := range []string{"adopt", "register"} {
+			if got := f.complete(t, shell, "bkit", word, ""); got != wt+"new" {
+				t.Errorf("%s %s: %q", shell, word, got)
 			}
 		}
 	}
@@ -135,4 +202,18 @@ func TestLogWaitsForAFirstStart(t *testing.T) {
 	if err != nil || !strings.Contains(string(buf[:n]), "first line") {
 		t.Errorf("read %q, %v", buf[:n], err)
 	}
+}
+
+// `design --db none` leaves a worktree without a database, which is not the same as using master's.
+func TestLineupTreeSaysWhenThereIsNoDatabaseYet(t *testing.T) {
+	t.Parallel()
+	f := lineupFixture(t)
+	f.write(t, "bin/psql", "#!/bin/sh\necho \"$@\" >> \"$HOME/psql-args\"\n", 0o755)
+	config := f.read(t, "state/config.toml")
+	f.write(t, "state/config.toml", strings.Replace(config, "[worktrees.alpha]\n", "[worktrees.alpha]\ndatabase_deferred = true\n", 1), 0o600)
+	out := f.ok(t, f.bkit, "lineup", "--tree")
+	mustContain(t, out, "none yet; `kit db alpha` makes one")
+	mustContain(t, out, "shared from master")
+	// The user's own psqlrc could change the answer, and a password prompt would hang.
+	mustContain(t, f.read(t, "home/psql-args"), "-X -w ")
 }

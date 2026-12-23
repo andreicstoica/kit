@@ -41,6 +41,16 @@ priv fn signal(pid: i32, sig: i32) needs { std.sys.ProcSys } {
     let _sent: Option<i32> = try std.sys.ProcSys.send_signal(pid, sig)
 }
 
+/// Like `signal`, but says so when the system refuses.
+priv fn demand(pid: i32, sig: i32) needs { std.sys.ProcSys } fails { Problem } {
+    try { let _ = std.sys.ProcSys.send_signal(pid, sig)? } catch { e => refused(pid, e)? }
+}
+
+/// Fails unless the signal only came too late.
+priv fn refused(pid: i32, e: std.os.Errno) fails { Problem } {
+    if e.code != std.os.ESRCH { fail Problem { message: "cannot signal ${pid}: ${std.os.Errno.message(e)}" } }
+}
+
 priv fn signal_tree(t: Tree, sig: i32) needs { std.sys.ProcSys } {
     for g in t.groups { signal(0 - g, sig) }
     for p in t.pids { signal(p, sig) }
@@ -86,7 +96,7 @@ pub fn PauseRun.poll(mut r: PauseRun) -> Vec<Update>
     if r.targets.is_empty() { return news }
     let every: Vec<i32> = []
     for t in r.targets { for p in t.tree.pids { every.push(p) } }
-    let live = running(every)?
+    let live = running(every)
     let waited = ms_since(r.began)
     let kill = !r.killed && waited >= GRACE_MS
     let late = r.killed && waited >= GRACE_MS + KILL_MS
@@ -153,4 +163,9 @@ test "a reused PID is not the process on record" {
     assert !matches_record(Proc { pid: 7, ppid: 1, pgid: 7, zombie: false, age: 5000 }, .Some(at), now)
     assert !matches_record(Proc { pid: 7, ppid: 1, pgid: 3, zombie: false, age: 99 }, .Some(at), now)
     assert !matches_record(p, .None, now)
+}
+
+test "a refused signal is an error, and a process that is gone is not" {
+    assert (try refused(7, std.os.Errno { code: std.os.EPERM })) is .Err(_)
+    refused(7, std.os.Errno { code: std.os.ESRCH })?
 }

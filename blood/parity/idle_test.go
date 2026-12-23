@@ -420,10 +420,142 @@ func TestIdleRefusesAShortWait(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.write(t, "state/config.toml", "schema = 2\n", 0o600)
-	for _, args := range [][]string{{"idle", "--after", "14m"}, {"idle", "enable", "--after", "14m"}, {"idle", "--after", "soon"}} {
+	for _, args := range [][]string{{"idle", "--after", "14m"}, {"idle", "enable", "--after", "14m"}, {"idle", "--after", "soon"}, {"idle", "--after", "2562048h"}} {
 		if r := f.run(t, f.bkit, "root", args...); r.code != 1 {
 			t.Errorf("%v: exit %d\n%s", args, r.code, r.out)
 		}
+	}
+}
+
+// setConfig puts a line above the slot of the only worktree in the config.
+func (f fixture) setConfig(t *testing.T, line string) {
+	t.Helper()
+	f.write(t, "state/config.toml", strings.Replace(f.read(t, "state/config.toml"), "    slot = ", "    "+line+"\n    slot = ", 1), 0o600)
+}
+
+// An api that sends its tasks to another broker is not seen by asking the worker of this one.
+func TestIdleSeesServicesOnAnotherBroker(t *testing.T) {
+	t.Parallel()
+	name := wt + "idle-broker"
+	f := idlers(t, map[string]string{name: "celery,api"})
+	if err := os.Remove(filepath.Join(f.dir, "venv/bin/celery")); err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, "venv/bin/celery", "#!/bin/sh\necho '{\"w@1\":[]}'\n", 0o755)
+	mustContain(t, f.ok(t, f.bkit, "idle"), name+": observed idle for")
+	record := "run/" + name + "/api.cmd"
+	other := strings.Replace(f.read(t, record), "/kit-"+name, "/kit-"+wt+"other", 1)
+	if other == f.read(t, record) {
+		t.Fatalf("no broker on record:\n%s", other)
+	}
+	f.write(t, record, other, 0o600)
+	for _, bin := range []string{f.kit, f.bkit} {
+		mustContain(t, f.ok(t, bin, "idle"), name+": worker broker ownership changed")
+	}
+}
+
+func TestIdleBlocksOnWhatItCannotJudge(t *testing.T) {
+	t.Parallel()
+	name := wt + "idle-odd"
+	f := idlers(t, map[string]string{name: "app"})
+	config := f.read(t, "state/config.toml")
+	says := func(reason string, bins ...string) {
+		t.Helper()
+		for _, bin := range bins {
+			if out := f.ok(t, bin, "idle"); !strings.Contains(out, name+": "+reason) {
+				t.Errorf("%s: want %q in %s", filepath.Base(bin), reason, out)
+			}
+		}
+	}
+
+	// A pane of its session that is no terminal.
+	f.setConfig(t, `rex_session_id = "s:1"`)
+	f.rexShows(t, `{"creator_name":"com.superlogical.browser","session_id":"s:1"}`)
+	says("unknown terminal activity", f.kit, f.bkit)
+	f.rexShows(t, "")
+	f.write(t, "home/ls.json", `{"sessions":[{"session_id":"s:1","label":"x"}]}`, 0o644)
+	f.write(t, "home/do.json", `{"blocks":123,"unread":{}}`, 0o644)
+	says("terminal activity unavailable", f.bkit)
+	f.rexShows(t, "")
+
+	// The ports of slot 0 are master's.
+	f.write(t, "state/config.toml", regexp.MustCompile(`slot = \d+`).ReplaceAllString(config, "slot = 0"), 0o600)
+	says("client activity unavailable", f.bkit)
+	f.write(t, "state/config.toml", config, 0o600)
+
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, "bin/git", "#!/bin/sh\ntest \"$1\" = status && { printf '?? ../outside\\0'; exit; }\nexec "+real+" \"$@\"\n", 0o755)
+	says("code activity unavailable: git returned a path outside the worktree", f.kit, f.bkit)
+}
+
+// Someone comes back between the look and the stop.
+func TestIdleLooksAgainBeforeItStops(t *testing.T) {
+	t.Parallel()
+	name := wt + "idle-back"
+	f := idlers(t, map[string]string{name: "app"})
+	f.waited(t, name)
+	// The second look finds Rex broken.
+	f.write(t, "bin/rex", `#!/bin/sh
+test "$1" = ls && { test -e "$HOME/looked" && exit 1; touch "$HOME/looked"; }
+exec cat "$HOME/$1.json"
+`, 0o755)
+	mustContain(t, f.ok(t, f.bkit, "idle", "--apply"), name+": activity changed before pause")
+	if len(f.living(name)) == 0 {
+		t.Error("stopped a worktree in use")
+	}
+	if _, still := f.watched(t)[name]; still {
+		t.Error("the wait did not start over")
+	}
+}
+
+// A renamed file is followed by its old name, and both programs read that the same way.
+func TestIdleFollowsARenameLikeGo(t *testing.T) {
+	t.Parallel()
+	name := wt + "idle-moved"
+	f := idlers(t, map[string]string{name: "app"})
+	dir := filepath.Join(f.dir, "root", name)
+	f.git(t, dir, "mv", "notes", "renamed")
+	f.write(t, "root/"+name+"/other", "x\n", 0o644)
+	f.ok(t, f.kit, "idle", "--apply")
+	kit := f.watched(t)[name].Fingerprint
+	f.ok(t, f.bkit, "idle", "--apply")
+	if bkit := f.watched(t)[name].Fingerprint; kit == "" || bkit != kit {
+		t.Errorf("kit %q, bkit %q", kit, bkit)
+	}
+	f.write(t, "root/"+name+"/renamed", "changed\n", 0o644)
+	f.ok(t, f.bkit, "idle", "--apply")
+	if f.watched(t)[name].Fingerprint == kit {
+		t.Error("an edit of the renamed file was not seen")
+	}
+}
+
+func TestIdleLogRotates(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.write(t, "state/config.toml", "schema = 2\n", 0o600)
+	if err := os.MkdirAll(filepath.Join(f.dir, "run/idle-monitor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const log = "run/idle-monitor/idle.log"
+	full := strings.Repeat("x", 1024*1024)
+	f.write(t, log+".1", "older", 0o600)
+	f.write(t, log, full, 0o600)
+	f.rexShows(t, "")
+	f.ok(t, f.bkit, "idle", "--apply")
+	if f.read(t, log) != full || f.read(t, log+".1") != "older" {
+		t.Error("rotated a log of just one MiB")
+	}
+	f.write(t, log, full+"x", 0o600)
+	f.ok(t, f.bkit, "idle")
+	if f.read(t, log+".1") != "older" {
+		t.Error("a look rotated the log")
+	}
+	f.ok(t, f.bkit, "idle", "--apply")
+	if f.exists(log) || f.read(t, log+".1") != full+"x" {
+		t.Error("the log did not rotate")
 	}
 }
 

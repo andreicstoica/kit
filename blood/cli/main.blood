@@ -242,7 +242,7 @@ pub enum Command {
         @cli.Command(help: "Show only parked worktrees")
         parked: bool,
     },
-    @cli.Command(help: "Show which worktrees nobody uses, or pause them automatically")
+    @cli.Command(help: "Show which worktrees nobody uses, or pause them automatically; it asks Rex about open panes, but not Herdr")
     Idle {
         @cli.Command(positional: true, help: "enable or disable the monitor, which checks every five minutes")
         action: Option<IdleAction>,
@@ -276,7 +276,10 @@ pub enum Command {
     @cli.Command(help: "Move terminal workspaces from Herdr to Rex")
     Migrate { what: MigrateCommand },
     @cli.Command(help: "List worktree names, one per line", hidden: true)
-    Names,
+    Names {
+        @cli.Command(help: "Only worktrees that bkit adopt can take")
+        new: bool,
+    },
     @cli.Command(help: "Show the animations", hidden: true)
     Gallery,
 }
@@ -420,7 +423,10 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
                 .None => idle(l, span, apply, json)?
             }
         }
-        .Names => say(std.text.join(kitcore.known_names(c, l), "\n"))?
+        .Names { new } => {
+            let names = if new { [l.kit_name(k) for k in l.adopt_candidates(c)] } else { kitcore.known_names(c, l) }
+            say(std.text.join([n.clone() for n in names if !new || n != "master"], "\n"))?
+        }
         .Gallery => run_gallery(d)
         .Play { name, only, no_celery } => {
             if interactive() { return flow(.Play, name, only ?? "", no_celery, d, p)? }

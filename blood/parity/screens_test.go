@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,7 +52,7 @@ func (f fixture) open(t *testing.T, args ...string) *screen {
 			n, err := tty.Read(buf)
 			s.mu.Lock()
 			s.out.Write(buf[:n])
-			done := bytes.Contains(s.out.Bytes(), []byte("exit="))
+			done := exitLine.Match(s.out.Bytes())
 			s.mu.Unlock()
 			// Restoring the terminal flushes it, which macOS can report as an empty read.
 			if done || (err != nil && err != io.EOF) {
@@ -61,11 +62,14 @@ func (f fixture) open(t *testing.T, args ...string) *screen {
 	}()
 	t.Cleanup(func() {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		_ = cmd.Wait()
+		// On macOS a process cannot finish exiting while its terminal holds output that nobody reads.
 		_ = tty.Close()
+		_ = cmd.Wait()
 	})
 	return s
 }
+
+var exitLine = regexp.MustCompile(`exit=\d+\r\n`)
 
 func (s *screen) text() string {
 	s.mu.Lock()

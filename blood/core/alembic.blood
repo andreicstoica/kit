@@ -13,24 +13,73 @@ pub fn Layout.new_migrations(l: Layout, old: str, new: str) -> Vec<str> needs { 
     [base_name(f.trim()) for f in out.lines() if f.trim().ends_with(".py") && !f.trim().ends_with("__init__.py")]
 }
 
+/// Settings that hold a whole address. The backend reads its settings in any letter case.
+priv const ADDRESSES: Vec<str> = ["SQLALCHEMY_DATABASE_URL", "SQLALCHEMY_DATABASE_URI", "DATABASE_URL"]
+priv const HOSTS: Vec<str> = ["SQLALCHEMY_DATABASE_HOST", "PGHOST", "PGHOSTADDR"]
+
 /// This process's environment, naming master's database and no other.
 priv fn alembic_env() -> Vec<str> needs { std.sys.Env } {
+    let drop: Vec<str> = ["ENVIRONMENT", "SQLALCHEMY_DATABASE_NAME", "SQLALCHEMY_DATABASE_PORT", "PGPORT", "PGDATABASE", "PGSERVICE", "PGSERVICEFILE"]
+    for k in ADDRESSES { drop.push(k.clone()) }
+    for k in HOSTS { drop.push(k.clone()) }
     let out: Vec<str> = []
-    for kv in environment(["environment=dev", "SQLALCHEMY_DATABASE_NAME=${MASTER_DATABASE}"]) {
-        let elsewhere = kv.starts_with("SQLALCHEMY_DATABASE_URL=") || kv.starts_with("SQLALCHEMY_DATABASE_URI=") || kv.starts_with("DATABASE_URL=")
-        if !elsewhere { out.push(kv.clone()) }
+    for kv in environment([]) {
+        let key = std.text.ascii_upper_str(kv.split("=")[0])
+        if !drop.contains(key) { out.push(kv.clone()) }
     }
+    out.push("environment=dev")
+    out.push("SQLALCHEMY_DATABASE_NAME=${MASTER_DATABASE}")
     out
 }
 
-/// Master's settings may point at the database of a worktree, whose migrations are its own.
+priv fn is_here(host: str) -> bool {
+    let names: Vec<str> = ["", "localhost", "127.0.0.1", "::1", "[::1]"]
+    names.contains(host) || host.starts_with("/")
+}
+
+/// Whether `url` can only mean master's database on this machine. The query may name another
+/// server or database, so it is not allowed to say anything about them.
+priv fn is_master_url(url: str) -> bool {
+    let .Ok(scheme) = try std.text.split_once(url, "://") else { return false }
+    let .Ok(rest) = try std.text.split_once(scheme.after, "/") else { return false }
+    let owner = rest.before.split("@")
+    // With two, programs disagree about where the password ends.
+    if owner.len() > 2 { return false }
+    let server = owner[owner.len() - 1].clone()
+    if !server.starts_with("[") { server = server.split(":")[0].clone() } else { server = "${server.split("]")[0]}]" }
+    let parts = rest.after.split("?")
+    if parts[0] != MASTER_DATABASE || !is_here(server) { return false }
+    let query = std.text.ascii_lower_str(std.text.join([q.clone() for q in parts[1..parts.len()]], "?"))
+    !["host", "service", "dbname", "database", "port", "%"].any({ w => query.contains(w) })
+}
+
+/// The setting in `text`, a dotenv file, that leads away from master's own database, or `""`.
+priv fn leads_away(text: str) -> str {
+    for line in text.lines() {
+        for k in ADDRESSES { if dotenv_value(line, k) is .Some(v) && !v.is_empty() && !is_master_url(v) { return k.clone() } }
+        for k in HOSTS { if dotenv_value(line, k) is .Some(v) && !is_here(v) { return k.clone() } }
+        if dotenv_value(line, "PGSERVICE") is .Some(v) && !v.is_empty() { return "PGSERVICE" }
+        if dotenv_value(line, "PGDATABASE") is .Some(v) && !v.is_empty() && v != MASTER_DATABASE { return "PGDATABASE" }
+    }
+    ""
+}
+
+/// Master's settings may point at another server, or at the database of a worktree, whose
+/// migrations are its own.
 priv fn check_master_database(l: Layout) needs { std.sys.Fs } fails { Problem } {
-    let path = std.path.join(l.master, "backend/.env")
-    if !exists(path) { return }
-    let named = ""
-    for line in read_file(path)?.lines() { if dotenv_value(line, "SQLALCHEMY_DATABASE_NAME") is .Some(v) { named = v } }
-    if !named.is_empty() && named != MASTER_DATABASE {
-        fail Problem { message: "refusing alembic: master backend/.env points at SQLALCHEMY_DATABASE_NAME=${named}, want ${MASTER_DATABASE}" }
+    for file in ["backend/.env", ".env"] {
+        let path = std.path.join(l.master, file)
+        if !exists(path) { continue }
+        let text = read_file(path)?
+        // The value may hold a password.
+        let key = leads_away(text)
+        if !key.is_empty() { fail Problem { message: "refusing alembic: ${key} in master's ${file} does not point at ${MASTER_DATABASE} on this machine; change it, or run alembic yourself" } }
+        if file == ".env" { continue }
+        let named = ""
+        for line in text.lines() { if dotenv_value(line, "SQLALCHEMY_DATABASE_NAME") is .Some(v) { named = v } }
+        if !named.is_empty() && named != MASTER_DATABASE {
+            fail Problem { message: "refusing alembic: master backend/.env points at SQLALCHEMY_DATABASE_NAME=${named}, want ${MASTER_DATABASE}" }
+        }
     }
 }
 
@@ -39,23 +88,70 @@ priv fn alembic_program(s: Settings) -> str needs { std.sys.Env, std.sys.Fs } {
     if exists(own) { own } else { "alembic" }
 }
 
-pub fn alembic_at_head(s: Settings, l: Layout) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
-    check_master_database(l)?
+/// What `alembic` prints for a question that changes nothing.
+priv fn ask_alembic(s: Settings, l: Layout, word: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
     let cmd = std.sys.command(alembic_program(s))
-    std.sys.arg(mut cmd, "current")
+    std.sys.arg(mut cmd, word)
     cmd.cwd = std.path.join(l.master, "backend")
     cmd.env = .Some(alembic_env())
     std.sys.timeout(mut cmd, 60_000_000_000)
     let out = try { std.sys.Process.run_status(cmd)? } catch {
-        std.sys.IoError { kind, path: _ } => fail Problem { message: "alembic current: ${std.sys.IoKind.message(kind)}" }
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "alembic ${word}: ${std.sys.IoKind.message(kind)}" }
     }
-    if !succeeded(out) { fail Problem { message: "alembic current: ${said(out)}" } }
+    if !succeeded(out) { fail Problem { message: "alembic ${word}: ${said(out)}" } }
+    out.stdout.clone()
+}
+
+/// The revisions in lines such as `a4b8 (head)`, or none when any line says something else.
+priv fn head_revisions(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in lines_of(text) {
+        let w = words(line)
+        if w.len() < 2 || !w[1].starts_with("(") || !line.contains("(head)") { return [] }
+        out.push(w[0].clone())
+    }
+    out
+}
+
+/// Whether the database is at every head. The migrations can have several, and `alembic current`
+/// does not mention one that the database has never seen.
+pub fn alembic_at_head(s: Settings, l: Layout) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    check_master_database(l)?
     // An empty answer is a database without any migration.
-    out.stdout.contains("(head)")
+    let now = head_revisions(ask_alembic(s, l, "current")?)
+    if now.is_empty() { return false }
+    let heads = head_revisions(ask_alembic(s, l, "heads")?)
+    !heads.is_empty() && heads.all({ h => now.contains(h) })
 }
 
 /// Runs in the foreground, so its progress shows as it comes.
 pub fn alembic_upgrade(s: Settings, l: Layout) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
     check_master_database(l)?
     run_here(std.path.join(l.master, "backend"), [alembic_program(s), "upgrade", "head"], alembic_env())?
+}
+
+test "only an address of liftoff on this machine is master's" {
+    for good in ["postgresql://localhost/liftoff", "postgresql+asyncpg://me:pass@127.0.0.1:5432/liftoff", "postgres://[::1]:5432/liftoff?sslmode=disable", "postgresql:///liftoff"] { assert is_master_url(good) }
+    for bad in ["", "liftoff", "postgresql://prod/liftoff", "postgresql://localhost/other", "postgresql://localhost", "postgresql://localhost@prod/liftoff", "postgresql://me:p@prod@localhost/liftoff", "postgresql://localhost,prod/liftoff",
+        "postgresql://localhost/liftoff?host=prod", "postgresql:///liftoff?dbname=other", "postgresql:///liftoff?%68ost=prod", "postgresql://localhost:x/liftoff@prod/liftoff"] { assert !is_master_url(bad) }
+}
+
+test "a setting that leads away is named, however it is written" {
+    assert leads_away("# DATABASE_URL=postgres://prod/x\nSQLALCHEMY_DATABASE_HOST=localhost\nPGHOST=/tmp\nDATABASE_URL=\nPGDATABASE=liftoff\n") == ""
+    assert leads_away("export database_url = 'postgres://prod/x'\n") == "DATABASE_URL"
+    assert leads_away("Sqlalchemy_Database_Host=prod\n") == "SQLALCHEMY_DATABASE_HOST"
+    // A later line may win or not; nobody has to know which.
+    assert leads_away("PGHOST=prod\nPGHOST=localhost\n") == "PGHOST"
+    assert leads_away("PGSERVICE=prod\n") == "PGSERVICE" && leads_away("PGDATABASE=x\n") == "PGDATABASE"
+}
+
+test "no variable of the shell chooses the database, in any letter case" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PATH", "/bin"), ("database_url", "x"), ("Sqlalchemy_Database_Host", "x"), ("PGSERVICE", "x"), ("pgport", "1"), ("sqlalchemy_database_name", "x"), ("ENVIRONMENT", "x")])?) } {
+        assert alembic_env() == ["PATH=/bin", "environment=dev", "SQLALCHEMY_DATABASE_NAME=liftoff"]
+    }
+}
+
+test "every revision must be a head, and a log line is not one" {
+    assert head_revisions("a4b8 (head)\n") == ["a4b8"] && head_revisions("a (head) (mergepoint)\nb (head)\n") == ["a", "b"]
+    for text in ["", "a4b8\n", "aaa111 (head)\nbbb222\n", "INFO at a4b8 (head)\n"] { assert head_revisions(text).is_empty() }
 }
