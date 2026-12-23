@@ -29,6 +29,18 @@ priv fn run_from(i: u64, checks: Vec<kitcore.Check>, clinic: kitcore.Clinic, new
     }
 }
 
+/// Every check's finding, in report order.
+priv fn examine(clinic: kitcore.Clinic) -> Vec<kitcore.Finding>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks }
+{
+    let checks = kitcore.all_checks()
+    let news = std.sync.Channel.new<(u64, kitcore.Finding)>(0)
+    run_from(0, checks, clinic, news)
+    let got = std.sync.Channel.into_vec(move news)
+    got.sort_by { a, b => a.0.cmp(b.0) }
+    [g.1.clone() for g in got]
+}
+
 /// Returns whether anything failed.
 priv fn diagnose(self_test: bool, p: Paint) -> bool
     needs { Machine, std.tasks.Tasks, std.sys.Stdio }

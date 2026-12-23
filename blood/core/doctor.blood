@@ -4,8 +4,21 @@ namespace kitcore
 @derive(Copy, Eq)
 pub enum Health { Ok, Warn, Fail, Skip }
 
+/// What `bkit setup` can do about a finding.
+pub enum Remedy {
+    /// The user has to act; `fix` says how.
+    Manual
+    Brew { packages: Vec<str>, cask: bool }
+    /// `gh auth login`.
+    Login
+    /// Clone master, or install its frontend packages.
+    Master
+    /// A line for the shell's startup file, under `marker` so that it is added once.
+    Profile { line: str, marker: str }
+}
+
 /// What one check found. `fix` holds one piece of advice per line.
-pub struct Finding { health: Health, name: str, detail: str = "", fix: str = "" }
+pub struct Finding { health: Health, name: str, detail: str = "", fix: str = "", remedy: Remedy = .Manual }
 
 /// The checks in report order: Go Kit's, then those of `bkit` alone, which show only when they
 /// have something to say.
@@ -77,7 +90,7 @@ priv fn brew_binary() -> Option<str> needs { std.sys.Fs } {
 }
 
 /// The rc file that the login shell reads.
-priv fn shell_profile() -> str needs { std.sys.Env } {
+pub fn shell_profile() -> str needs { std.sys.Env } {
     let parts = (std.sys.Env.var("SHELL") ?? "").split("/")
     if parts[parts.len() - 1] == "bash" { return std.path.join(home(), ".bash_profile") }
     std.path.join(std.sys.Env.var_non_empty("ZDOTDIR") ?? home(), ".zshrc")
@@ -89,6 +102,16 @@ priv fn warn(name: str, detail: str, fix: str) -> Finding { Finding { health: .W
 
 priv fn fail_check(name: str, detail: str, fix: str) -> Finding { Finding { health: .Fail, name: name.clone(), detail: detail.clone(), fix: fix.clone() } }
 
+priv fn remedied(f: Finding, remedy: Remedy) -> Finding {
+    Finding { health: f.health, name: f.name.clone(), detail: f.detail.clone(), fix: f.fix.clone(), remedy: remedy.clone() }
+}
+
+priv fn brewed(f: Finding, packages: Vec<str>) -> Finding {
+    remedied(f, .Brew { packages: [p.clone() for p in packages], cask: false })
+}
+
+priv fn casked(f: Finding, package: str) -> Finding { remedied(f, .Brew { packages: [package.clone()], cask: true }) }
+
 priv fn skip(name: str) -> Finding { Finding { health: .Skip, name: name.clone() } }
 
 pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -97,31 +120,31 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
         .BrewPath => check_brew_path()
         .KitPath => check_own_path()
         .Git => {
-            if !has_program("git") { return fail_check("git", "not installed", "brew install git") }
+            if !has_program("git") { return brewed(fail_check("git", "not installed", "brew install git"), ["git"]) }
             ok("git", printed_by(["git", "--version"]))
         }
         .Gh => {
-            if !has_program("gh") { return fail_check("gh", "not installed", "brew install gh") }
+            if !has_program("gh") { return brewed(fail_check("gh", "not installed", "brew install gh"), ["gh"]) }
             let version = first_line(printed_by(["gh", "--version"]))
-            if !succeeds(["gh", "auth", "status"]) { return warn("gh", "${version}  not authenticated", "gh auth login") }
+            if !succeeds(["gh", "auth", "status"]) { return remedied(warn("gh", "${version}  not authenticated", "gh auth login"), .Login) }
             ok("gh", "${version}  authenticated")
         }
         .NodeYarn => {
-            if !has_program("node") { return fail_check("node/yarn", "node not installed", "brew install node yarn") }
-            if !has_program("yarn") { return fail_check("node/yarn", "yarn not installed", "brew install yarn") }
+            if !has_program("node") { return brewed(fail_check("node/yarn", "node not installed", "brew install node yarn"), ["node", "yarn"]) }
+            if !has_program("yarn") { return brewed(fail_check("node/yarn", "yarn not installed", "brew install yarn"), ["yarn"]) }
             ok("node/yarn", "node ${printed_by(["node", "--version"])}  yarn ${printed_by(["yarn", "--version"])}")
         }
         .Python => check_python(k.config)
         .Uv => {
-            if !has_program("uv") { return fail_check("uv", "not installed; `bkit design` can't install backend deps", "brew install uv") }
+            if !has_program("uv") { return brewed(fail_check("uv", "not installed; `bkit design` can't install backend deps", "brew install uv"), ["uv"]) }
             ok("uv", first_line(printed_by(["uv", "--version"])))
         }
         .Ruff => {
-            if !has_program("ruff") { return warn("ruff", "not installed; backend lint/format (ruff) unavailable locally", "brew install ruff") }
+            if !has_program("ruff") { return brewed(warn("ruff", "not installed; backend lint/format (ruff) unavailable locally", "brew install ruff"), ["ruff"]) }
             ok("ruff", first_line(printed_by(["ruff", "--version"])))
         }
         .Redis => {
-            if !has_program("redis-cli") { return fail_check("redis", "redis not installed", "brew install redis") }
+            if !has_program("redis-cli") { return brewed(fail_check("redis", "redis not installed", "brew install redis"), ["redis"]) }
             if printed_by(["redis-cli", "ping"]) != "PONG" { return warn("redis", "installed but not reachable on :6379", "brew services start redis") }
             let version = first_line(printed_by(["redis-cli", "--version"]))
             if version.starts_with("redis-cli ") { version = version["redis-cli ".len()..version.len()].clone() }
@@ -129,37 +152,37 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
         }
         .RabbitMq => check_rabbitmq()
         .Postgres => {
-            if !has_program("pg_isready") { return fail_check("postgres", "postgres not installed", "brew install postgresql@17 pgvector postgis") }
+            if !has_program("pg_isready") { return brewed(fail_check("postgres", "postgres not installed", "brew install postgresql@17 pgvector postgis"), ["postgresql@17", "pgvector", "postgis"]) }
             if !succeeds(["pg_isready", "-h", "127.0.0.1", "-p", "5432"]) { return warn("postgres", "installed but not reachable on :5432", "brew services start postgresql@17") }
             ok("postgres", "${printed_by(["psql", "--version"])}  reachable on :5432")
         }
         .Ghostty => {
             if app_path("Ghostty.app") is .Some(p) { return ok("ghostty", p) }
-            warn("ghostty", "not installed", "brew install --cask ghostty")
+            casked(warn("ghostty", "not installed", "brew install --cask ghostty"), "ghostty")
         }
         .Herdr => {
             if !has_program("herdr") {
                 let chosen = try workspace_backend()
                 if chosen is .Ok(b) && b == .Rex { return Finding { health: .Skip, name: "herdr", detail: "not installed" } }
-                return warn("herdr", "not installed; `bkit open` and `bkit focus` need Herdr", "brew install herdr")
+                return brewed(warn("herdr", "not installed; `bkit open` and `bkit focus` need Herdr", "brew install herdr"), ["herdr"])
             }
             ok("herdr", first_line(printed_by(["herdr", "--version"])))
         }
         .Rex => check_rex()
         .Editors => {
             let found = [e.1.clone() for e in [("Zed.app", "Zed"), ("Cursor.app", "Cursor"), ("Visual Studio Code.app", "VS Code")] if has_app(e.0)]
-            if found.is_empty() { return warn("editors", "no supported editor in /Applications", "brew install --cask zed") }
+            if found.is_empty() { return casked(warn("editors", "no supported editor in /Applications", "brew install --cask zed"), "zed") }
             ok("editors", std.text.join(found, ", "))
         }
         .Hunk => {
-            if !has_program("hunk") { return warn("hunk", "not installed; `bkit diff` falls back to plain `git diff`", "brew install modem-dev/tap/hunk") }
+            if !has_program("hunk") { return brewed(warn("hunk", "not installed; `bkit diff` falls back to plain `git diff`", "brew install modem-dev/tap/hunk"), ["modem-dev/tap/hunk"]) }
             ok("hunk", first_line(printed_by(["hunk", "--version"])))
         }
         .LiftoffRepo => check_master(k.layout)
         .KitConfig => {
             if !k.broken.is_empty() { return fail_check("kit-config", k.broken, "correct that line in ${config_path()}") }
             let dir = state_dir()
-            if !exists(dir) { return warn("kit-config", "missing: ${dir}", "run `kit setup` (creates it)") }
+            if !exists(dir) { return warn("kit-config", "missing: ${dir}", "run `bkit setup` (creates it)") }
             ok("kit-config", dir)
         }
         .Graphite => check_graphite(k.layout)
@@ -176,7 +199,8 @@ priv fn check_brew() -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process
 priv fn check_brew_path() -> Finding needs { std.sys.Env, std.sys.Fs } {
     if has_program("brew") { return skip("brew-path") }
     let .Some(bin) = brew_binary() else { return skip("brew-path") }
-    fail_check("brew-path", "brew at ${bin} but not on PATH", "add to ${shell_profile()}: eval \"$$(${bin} shellenv)\"")
+    let line = "eval \"$$(${bin} shellenv)\""
+    remedied(fail_check("brew-path", "brew at ${bin} but not on PATH", "add to ${shell_profile()}: ${line}"), .Profile { line, marker: "# kit-setup: brew shellenv" })
 }
 
 /// Shown only when typing `bkit` would not reach the binary that runs.
@@ -188,11 +212,13 @@ priv fn check_own_path() -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Pro
     // A link on PATH reaches it just as well as its own folder.
     if std.sys.which("bkit", .AllowScripts) is .Some(found) && real_path(found) == me { return skip("kit-path") }
     if (std.sys.Env.var("PATH") ?? "").split(":").any({ p => p == dir || p == "${dir}/" }) { return skip("kit-path") }
-    fail_check("kit-path", "bkit at ${dir} but not on PATH", "add to ${shell_profile()}: export PATH=\"${dir}:$$PATH\"")
+    let line = "export PATH=\"${dir}:$$PATH\""
+    // Not Go Kit's marker: its line may be there for another folder.
+    remedied(fail_check("kit-path", "bkit at ${dir} but not on PATH", "add to ${shell_profile()}: ${line}"), .Profile { line, marker: "# bkit-setup: bkit on PATH" })
 }
 
 priv fn check_python(c: Config) -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if !has_program("python3") { return fail_check("python", "python3 not installed", "brew install python@3.14") }
+    if !has_program("python3") { return brewed(fail_check("python", "python3 not installed", "brew install python@3.14"), ["python@3.14"]) }
     let venv = pick("KIT_PY_VENV", c.settings.py_venv, std.path.join(home(), ".envs/py314"))
     if !exists(std.path.join(venv, "bin/activate")) {
         return warn("python", "${printed_by(["python3", "--version"])}  venv missing at ${venv}", "brew install python@3.14 && python3.14 -m venv ${venv}")
@@ -210,17 +236,17 @@ priv fn check_rabbitmq() -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Pro
     for p in ["/opt/homebrew/sbin/rabbitmqctl", "/usr/local/sbin/rabbitmqctl"] {
         if bin is .None && exists(p) { bin = .Some(p.clone()) }
     }
-    let .Some(program) = bin else { return fail_check("rabbitmq", "rabbitmq not installed", "brew install rabbitmq") }
+    let .Some(program) = bin else { return brewed(fail_check("rabbitmq", "rabbitmq not installed", "brew install rabbitmq"), ["rabbitmq"]) }
     if !succeeds([program.clone(), "status"]) { return warn("rabbitmq", "not running; only needed if you run celery tasks", "brew services start rabbitmq") }
     ok("rabbitmq", "running")
 }
 
 priv fn check_master(l: Layout) -> Finding needs { std.sys.Fs } {
     let name = "liftoff repo"
-    if !exists(l.master) { return fail_check(name, "master repo not found at ${l.master}", "run `kit setup` to clone") }
-    if !l.master_is_repo() { return fail_check(name, "${l.master} exists but is not a git repo", "move the directory aside and re-run `kit setup`") }
+    if !exists(l.master) { return remedied(fail_check(name, "master repo not found at ${l.master}", "run `bkit setup` to clone"), .Master) }
+    if !l.master_is_repo() { return fail_check(name, "${l.master} exists but is not a git repo", "move the directory aside and re-run `bkit setup`") }
     if !exists(std.path.join(l.master, "frontend/app/node_modules")) {
-        return warn(name, "master clone present but node_modules missing", "run `kit setup` to finish bootstrapping (yarn install in master)")
+        return remedied(warn(name, "master clone present but node_modules missing", "run `bkit setup` to finish bootstrapping (yarn install in master)"), .Master)
     }
     ok(name, "ready at ${l.master}")
 }

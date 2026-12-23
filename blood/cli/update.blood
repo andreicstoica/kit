@@ -1,0 +1,28 @@
+/// `bkit update`. Nothing else looks for releases.
+namespace bkit
+
+priv fn update(check: bool, rollback: bool, p: Paint)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    if rollback {
+        if check { fail kitcore.Problem { message: "choose one of --check or --rollback" } }
+        let version = kitcore.roll_back(kitcore.replaceable_binary()?)?
+        return say(p.ink(.Ok, "✓ back to bkit ${version}; `bkit update --rollback` again undoes this"))?
+    }
+    let current = kitcore.version_of(kitcore.running_binary()?)?
+    let found = kitcore.latest_release()?
+    let .Some(latest) = found else {
+        return say("current: ${current}\nbkit has no releases yet, so there is nothing to update to.")?
+    }
+    say("current: ${current}\nlatest:  ${latest}")?
+    if latest == current { return say(p.ink(.Ok, "✓ already up to date"))? }
+    if !kitcore.newer_version(latest, current) { return say(p.ink(.Ok, "✓ this build is newer than the latest release; nothing to update"))? }
+    if check { return say(p.ink(.Warn, "update available; run `bkit update`"))? }
+    let binary = kitcore.replaceable_binary()?
+    // A lost terminal is reported by the line after.
+    kitcore.install_release(binary, latest, { line => if (try say(line)) is .Err(_) {} })?
+    say(p.ink(.Ok, "✓ updated ${current} → ${latest}"))?
+    let kept = kitcore.previous_binary(binary)
+    say(p.ink(.Dim, "the old one is at ${kept}; `bkit update --rollback` goes back, or `mv ${kept} ${binary}` if the new one cannot"))?
+}

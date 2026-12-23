@@ -1,0 +1,204 @@
+/// `bkit setup`. It shows what `doctor` finds, then asks before each thing that it changes.
+namespace bkit
+
+priv fn findings_text(found: Vec<kitcore.Finding>, p: Paint) -> str {
+    std.text.join([finding_text(f, p) for f in found], "")
+}
+
+priv fn unhealthy(found: Vec<kitcore.Finding>) -> Vec<kitcore.Finding> {
+    [f.clone() for f in found if f.health == .Warn || f.health == .Fail]
+}
+
+/// The terminal and `--yes` of one run.
+priv struct Consent { tty: bool, yes: bool, desk: Desk }
+
+/// Whether to go ahead with a step. `--yes` stands for the answer only where the step says so.
+priv fn Consent.agrees(a: Consent, question: str, about: str) -> bool needs { Machine, Terminal } {
+    a.tty && confirm(question, [[inked(about, .Dim)]], "go ahead", a.desk)
+}
+
+/// Runs a program on this terminal, and returns whether it succeeded. A failure is shown and
+/// setup goes on.
+priv fn ran(dir: str, argv: Vec<str>, p: Paint) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    say(p.ink(.Dim, "${std.text.join([a.clone() for a in argv], " ")} …"))?
+    let done = try kitcore.run_here(dir, argv, kitcore.environment([]))
+    if done is .Err(e) { say(p.ink(.Err, "error: ${e.message}"))? }
+    done is .Ok(_)
+}
+
+/// Returns whether anything was run.
+priv fn remedy(f: kitcore.Finding, k: kitcore.Clinic, a: Consent, p: Paint) -> bool
+    needs { Machine, Terminal, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    match f.remedy {
+        .Brew { packages, cask } => {
+            let names = std.text.join([x.clone() for x in packages], " ")
+            if !kitcore.has_program("brew") { say(p.ink(.Warn, "brew not on PATH; skipping ${names}"))?; return false }
+            let words: Vec<str> = ["brew", "install"]
+            if cask { words.push("--cask") }
+            if !a.yes && !a.agrees("Run `${std.text.join([w.clone() for w in words], " ")} ${names}`?", "${f.name}: ${f.detail}") { return false }
+            for package in packages {
+                let argv = [w.clone() for w in words]
+                argv.push(package.clone())
+                if !ran("", argv, p)? { break }
+            }
+            true
+        }
+        .Login => {
+            // It asks questions of its own.
+            if !a.tty { say(p.ink(.Dim, "run `gh auth login` yourself; it needs a terminal"))?; return false }
+            if !a.agrees("Run `gh auth login` now?", "A login in the browser.") { return false }
+            let _ = ran("", ["gh", "auth", "login"], p)?
+            true
+        }
+        .Master => set_up_master(k, a, p)?
+        .Profile { line, marker } => {
+            let file = kitcore.shell_profile()
+            // Startup files change only on an answer to this question, so `--yes` does not count.
+            if !a.agrees("Append a line to ${file}?", line) {
+                if !a.tty { say(p.ink(.Dim, "add to ${file} yourself: ${line}"))? }
+                return false
+            }
+            kitcore.append_to_profile(marker, line)?
+            say(p.ink(.Ok, "✓ appended. Restart your terminal or run `source ${file}`."))?
+            true
+        }
+        .Manual => {
+            if f.name == "brew" {
+                say("${p.ink(.Warn, "Homebrew is missing, and setup cannot install other tools without it.")}\nRun this, then `bkit setup` again:\n\n  /bin/bash -c \"$$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"\n")?
+            }
+            false
+        }
+    }
+}
+
+priv fn set_up_master(k: kitcore.Clinic, a: Consent, p: Paint) -> bool
+    needs { Machine, Terminal, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let l = k.layout.clone()
+    let url = kitcore.liftoff_url(k.config.settings)
+    let there = try std.sys.Fs.exists(l.master)
+    if there is .Ok(true) {
+        if !a.yes && !a.agrees("Run `yarn install` in master?", l.master) { return false }
+    } else {
+        if !a.yes && !a.agrees("Clone master and run `yarn install`?", "git clone ${url} ${l.master}") { return false }
+        if !ran("", ["git", "clone", url, l.master.clone()], p)? { return true }
+    }
+    for dir in l.frontends() {
+        if !kitcore.has_program("yarn") { say(p.ink(.Warn, "yarn is not installed; skipping ${dir}"))?; continue }
+        say(p.ink(.Dim, "in ${dir}"))?
+        let _ = ran(dir, ["yarn", "install"], p)?
+    }
+    true
+}
+
+/// Offers to register the worktrees that Kit does not know. Returns how many it did.
+priv fn adopt_all(a: Consent, p: Paint) -> u64
+    needs { Machine, Terminal, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let c = kitcore.load_config()?
+    let l = kitcore.Layout.resolve(c.settings)
+    let found = l.adopt_candidates(c)
+    if found.is_empty() { return 0 }
+    say("\n${p.bold(.Accent, "found ${kitcore.count(found.len(), "existing workspace")}")}")?
+    for k in found { say("  ${l.kit_name(k)}  ${p.ink(.Dim, "(${k.branch})")}")? }
+    if !a.tty {
+        say(p.ink(.Dim, "`bkit adopt <name>` registers one."))?
+        return 0
+    }
+    if !a.agrees("Set up all existing workspaces?", "Kit remembers each one and reserves ports for it. Stop running apps first.") { return 0 }
+    let o = kitcore.AdoptOptions { share_frontend: false, ghostty: true, graphite: false }
+    let count: u64 = 0
+    for k in found {
+        let name = l.kit_name(k)
+        let lines: Vec<str> = []
+        let done = try kitcore.adopt(l, k, o, { line => lines.push(line.clone()) })
+        for line in lines { say(p.ink(.Dim, "  ${line}"))? }
+        match done {
+            .Ok(d) => { count = count + 1; say(p.ink(.Ok, "  ✓ ${name}, slot ${d.slot}"))? }
+            .Err(e) => say(p.ink(.Err, "  ✗ ${name}: ${e.message}"))?
+        }
+    }
+    count
+}
+
+/// Returns whether something is still wrong.
+priv fn setup(dry_run: bool, yes: bool, dark: Option<bool>, p: Paint) -> bool
+    needs { Machine, Terminal, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let title = if dry_run { "bkit setup: check and install  (dry run)" } else { "bkit setup: check and install" }
+    say(p.bold(.Accent, title))?
+    say(p.ink(.Dim, if dry_run { "nothing will be changed; preview only.\n" } else { "nothing is changed without your confirmation.\n" }))?
+    let k = kitcore.Clinic.open()
+    let found = examine(k)
+    say(findings_text(found, p))?
+    let todo = unhealthy(found)
+    say(p.bold(.Accent, "planned actions"))?
+    for f in todo { say("  • ${f.name}\n      ${kitcore.planned(f, k)}")? }
+    if todo.is_empty() { say(p.ink(.Ok, "  nothing to do; all checks pass."))? }
+    if dry_run {
+        say(p.ink(.Dim, "\nrerun without --dry-run to apply."))?
+        return false
+    }
+    // Defaults would stand in for what the config says, and setup would install into them.
+    if !k.broken.is_empty() { fail kitcore.Problem { message: "${k.broken}; fix that first" } }
+    let a = Consent { tty: interactive(), yes, desk: Desk { config: k.config.clone(), layout: k.layout.clone(), dark } }
+    let failing = todo.any({ f => f.health == .Fail })
+    if !a.tty && !a.yes {
+        if todo.is_empty() { return false }
+        say("\nnothing was changed. Run `bkit setup` in a terminal, or add --yes to install without asking.")?
+        return failing
+    }
+    let applied: u64 = 0
+    // A new line in a startup file shows only in a new shell.
+    let waiting: Vec<str> = []
+    for f in todo {
+        if !remedy(f, k, a, p)? { continue }
+        applied = applied + 1
+        if f.remedy is .Profile { .. } { waiting.push(f.name.clone()) }
+    }
+    let after = found
+    if applied > 0 {
+        say("\n${p.bold(.Accent, "re-checking…")}")?
+        after = examine(kitcore.Clinic.open())
+        say(findings_text(after, p))?
+    }
+    let failed = [f.name.clone() for f in after if f.health == .Fail]
+    if failed.any({ n => waiting.contains(n) }) { say(p.ink(.Warn, "PATH updated; restart your terminal or run `source ${kitcore.shell_profile()}`."))? }
+    if failed.any({ n => !waiting.contains(n) }) {
+        say(p.ink(.Warn, "still has failures; see the fix lines above or run `bkit setup` again."))?
+        return true
+    }
+    if applied > 0 || !kitcore.configured() {
+        let saved = try kitcore.save_setup(k.layout)
+        if saved is .Err(e) { say(p.ink(.Dim, "(could not save settings: ${e.message})"))? }
+    }
+    try {
+        if adopt_all(a, p)? > 0 { say("\n${p.ink(.Ok, "✓ existing workspaces ready to go.")}")? }
+    } catch {
+        kitcore.Problem { message } => say(p.ink(.Dim, "(adoption skipped: ${message})"))?
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path)
+    }
+    say("\n${p.ink(.Ok, "✓ ready to go.")}${p.ink(.Dim, " make a new workspace with `bkit design my-first-kit`")}")?
+    false
+}
+
+/// Before any other command on a machine without a config, offers to run setup. Fails when the
+/// user says no.
+priv fn offer_setup(cmd: Command, dark: Option<bool>, p: Paint)
+    needs { Machine, Terminal, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    if cmd is .Completion { .. } || cmd is .Names { .. } || !interactive() || kitcore.configured() { return }
+    let c = kitcore.load_config()?
+    let d = Desk { config: c.clone(), layout: kitcore.Layout.resolve(c.settings), dark }
+    let body: Vec<Vec<Bit>> = [[inked("`bkit setup` installs missing tools, clones master and adopts existing worktrees.", .Dim)]]
+    if !confirm("bkit has not been set up on this machine yet.", body, "run setup", d) {
+        fail kitcore.Problem { message: "setup required; run `bkit setup` when ready" }
+    }
+    let _ = setup(false, false, dark, p)?
+}

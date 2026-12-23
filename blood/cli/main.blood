@@ -178,6 +178,20 @@ pub enum Command {
         @cli.Command(long: "self-test", help: "Also try git, the config, a spare port and the run folder")
         self_test: bool,
     },
+    @cli.Command(help: "Install missing tools and clone master; asks before each change")
+    Setup {
+        @cli.Command(long: "dry-run", short: "n", help: "Show what would be done and change nothing")
+        dry_run: bool,
+        @cli.Command(help: "Install and clone without asking; startup files are still only changed on your answer")
+        yes: bool,
+    },
+    @cli.Command(help: "Replace this bkit with the newest release; the old one is kept")
+    Update {
+        @cli.Command(help: "Only say whether there is a newer release")
+        check: bool,
+        @cli.Command(help: "Go back to the bkit that the last update replaced")
+        rollback: bool,
+    },
     @cli.Command(help: "Print a shell completion script")
     Completion {
         @cli.Command(positional: true, help: "zsh, bash or fish")
@@ -388,8 +402,8 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
             if name is .None { fail kitcore.Problem { message: "which worktree? Use `bkit wash <name>`" } }
             wash(c, l, wash_target(name, c, l)?, yes, p)?
         }
-        // Handled in `run`, because it must work when the config cannot be read.
-        .Doctor { .. } => {}
+        // Handled in `run`, because they must work when the config cannot be read.
+        .Doctor { .. } | .Setup { .. } | .Update { .. } => {}
         .Enter { name, session, print } => enter(c, l, name, session, print)?
         .Agent { what } => agent(what, l)?
         .Remote { name, backend } => remote(name, backend ?? "", d)?
@@ -487,6 +501,12 @@ priv fn run(cmd: Command) -> u8
         if cmd is .Doctor { self_test } { return if diagnose(self_test, p)? { 1 } else { 0 } }
         // An agent reads the skill to learn about Kit, perhaps before there is any setup.
         if cmd is .Agent { what } && skill(what)? { return 0 }
+        if cmd is .Setup { dry_run, yes } { return if setup(dry_run, yes, dark, p)? { 1 } else { 0 } }
+        if cmd is .Update { check, rollback } {
+            update(check, rollback, p)?
+            return 0
+        }
+        offer_setup(cmd, dark, p)?
         dispatch(cmd, p, dark)?
         0
     } catch {
