@@ -388,10 +388,11 @@ pub fn ask_around(c: Config, l: Layout, b: Board, want: Wanted, halt: || -> bool
             }
             .Agents => tell_agents(c, b, a, tell)
             .Snapshot => {
-                let h = parse_herdr(if a.ok { a.out.clone() } else { "" })
+                // An answer that cannot be read shows nothing here; only closing and opening need to know.
+                let h = parse_herd(if a.ok { a.out.clone() } else { "" }) ?? Herd { spaces: [], tabs: [], panes: [] }
                 for i in 0..b.kits.len() {
                     let w = c.find(b.kits[i].name) ?? Worktree { name: b.kits[i].name.clone() }
-                    let space = h.find(w.herdr_workspace, b.kits[i].name, b.kits[i].path)
+                    let space = h.guess(w.herdr_workspace, b.kits[i].name, b.kits[i].path)
                     tell(Fact.Terminal { kit: i, text: if space is .Some(id) { h.summary(id) } else { b.terminal_of(c, b.kits[i].name) } })
                 }
             }
