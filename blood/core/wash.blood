@@ -68,7 +68,7 @@ priv fn output_of(dir: str, argv: Vec<str>) -> Option<str> needs { std.sys.Env, 
     let cmd = std.sys.command(argv[0])
     for a in argv[1..argv.len()] { std.sys.arg(mut cmd, a) }
     cmd.cwd = dir.clone()
-    cmd.env = .Some(environment(["GIT_TERMINAL_PROMPT=0"]))
+    cmd.env = .Some(environment(["GIT_TERMINAL_PROMPT=0", "PGCONNECT_TIMEOUT=5"]))
     let out: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
     if out is .Some(o) && (o.status == std.sys.Exit.Code { code: 0 }) { .Some(o.stdout.trim_end().clone()) } else { .None }
 }
@@ -97,6 +97,7 @@ priv fn Layout.has_landed(l: Layout, head: str) -> Option<bool> needs { std.sys.
 }
 
 priv fn Layout.custom_merge(l: Layout, head: str, trunk: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    if output_of(l.master, ["git", "config", "--get", "merge.default"]).is_some() { return true }
     if output_of(l.master, ["git", "config", "--get-regexp", "^merge\\..*\\.driver$"]).is_none() { return false }
     let .Some(changed) = output_of(l.master, ["git", "diff", "--name-only", head.clone(), trunk.clone()]) else { return true }
     let paths = lines_of(changed)
@@ -109,22 +110,27 @@ priv fn Layout.custom_merge(l: Layout, head: str, trunk: str) -> bool needs { st
 }
 
 /// Why `bkit` leaves this worktree to Go Kit, or nothing. Only Go Kit can drop a database.
-priv fn database_reason(w: Worktree, path: str) -> str needs { std.sys.Fs } {
+priv fn database_reason(w: Worktree, path: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
     let own = "${w.name} has a database of its own, which bkit cannot delete yet; use `kit wash ${w.name}`"
     if w.database_uncertain || w.database_proven || !w.database_name.is_empty() { return own }
     if (w.cleanup_drops_database ?? false) { return "`kit wash` has started on ${w.name}; finish it with `kit reconcile`" }
-    if w.database_deferred { return "" }
-    if !exists(path) {
-        // The folder's settings would have named the database.
-        return if w.cleanup_drops_database.is_some() { "" } else { "the folder of ${w.name} is gone, so its database is unknown; use `kit reconcile`" }
-    }
+    if w.database_deferred || w.cleanup_drops_database.is_some() { return "" }
+    if !exists(path) { return "the folder of ${w.name} is gone, so its database is unknown; use `kit reconcile`" }
     let env = std.path.join(path, "backend/.env")
-    if !exists(env) { return "" }
     let named = ""
-    let text = try read_file(env)
-    let .Ok(settings) = text else { return "cannot read ${env}, which names its database" }
-    for line in settings.lines() { if dotenv_value(line, "SQLALCHEMY_DATABASE_NAME") is .Some(v) { named = v } }
-    if named == database_name(w.name) { own } else { "" }
+    if exists(env) {
+        let text = try read_file(env)
+        let .Ok(settings) = text else { return "cannot read ${env}, which may name its database" }
+        for line in settings.lines() { if dotenv_value(line, "SQLALCHEMY_DATABASE_NAME") is .Some(v) { named = v } }
+    }
+    let ours = database_name(w.name)
+    if !named.is_empty() { return if named == ours { own } else { "" } }
+    // Shared settings often name none. Then only Postgres knows whether there is one to leave behind.
+    let query = "SELECT datname FROM pg_database WHERE datname = '${std.text.replace(ours, "'", "''")}'"
+    match output_of("/", ["psql", "-d", "postgres", "-Atc", query]) {
+        .Some(found) => if found.trim().is_empty() { "" } else { own }
+        .None => "cannot ask Postgres whether ${w.name} has a database of its own; start it, or use `kit wash ${w.name}`"
+    }
 }
 
 priv fn Layout.tab_files(l: Layout, c: Config, name: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
@@ -132,22 +138,43 @@ priv fn Layout.tab_files(l: Layout, c: Config, name: str) -> Vec<str> needs { st
     [f.clone() for f in [std.path.join(dir, "${name}.applescript"), std.path.join(dir, "liftoff-${name}.applescript")] if exists(f)]
 }
 
+/// Where `name` is, going by its name and its record alone. A branch proves nothing here, because
+/// any worktree can have it checked out.
+priv fn Layout.wash_path(l: Layout, name: str, recorded: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    for p in [l.new_path(name), std.path.join(l.root, "liftoff-${name}"), recorded.clone()] { if exists(p) { return .Some(p.clone()) } }
+    for k in l.checkouts() { if !k.bare && k.name() == name && exists(k.path) { return .Some(k.path.clone()) } }
+    if recorded.is_empty() { .None } else { .Some(recorded.clone()) }
+}
+
 /// Git's entry for the worktree at `path`. Fails when Git has none, or has another one there.
-priv fn Layout.owned_checkout(l: Layout, path: str, name: str, branch: str) -> Option<Checkout>
-    needs { std.sys.Process, std.sys.Fs }
+priv fn Layout.owned_checkout(l: Layout, c: Config, path: str, name: str, branch: str) -> Option<Checkout>
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs }
     fails { Problem }
 {
     let here = real_path(path)
     if here == real_path(l.master) { fail Problem { message: "that is the master checkout, which bkit never removes" } }
+    for w in c.worktrees {
+        if w.name != name && !w.path.is_empty() && real_path(w.path) == here { fail Problem { message: "${path} belongs to ${w.name}, not to ${name}" } }
+    }
     for k in l.checkouts() {
         if real_path(k.path) != here { continue }
         if k.bare { break }
-        if k.name() != name && (branch.is_empty() || k.branch != branch) { fail Problem { message: "${path} belongs to ${k.name()}, not to ${name}" } }
+        if k.name() != name && (c.find(k.name()).is_some() || branch.is_empty() || k.branch != branch) { fail Problem { message: "${path} belongs to ${k.name()}, not to ${name}" } }
         if k.locked { fail Problem { message: "${name} is locked; run `git worktree unlock ${path}` first" } }
+        if exists(path) && !l.is_checkout(path) { fail Problem { message: "${path} is now a repository of its own, so bkit leaves it alone" } }
         return .Some(k.clone())
     }
     if exists(path) { fail Problem { message: "${path} exists, but Git does not know it as a worktree" } }
     .None
+}
+
+/// Whether the folder at `path` really is a worktree of master, and not something put in its place.
+priv fn Layout.is_checkout(l: Layout, path: str) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    let ask: Vec<str> = ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
+    let .Some(top) = output_of(path, ["git", "rev-parse", "--show-toplevel"]) else { return false }
+    let .Some(there) = output_of(path, ask) else { return false }
+    let .Some(ours) = output_of(l.master, ask) else { return false }
+    real_path(top) == real_path(path) && real_path(there) == real_path(ours)
 }
 
 /// Looks at everything that belongs to `name`, and changes nothing but the fetched main. Fails when
@@ -158,7 +185,9 @@ pub fn scan_wash(c: Config, l: Layout, name: str, here: str) -> WashScan
 {
     let s = look_closely(c, l, name)?
     let w = c.find(name) ?? Worktree { name: name.clone() }
-    if w.terminal && real_path(here).starts_with(real_path(s.path)) {
+    let inside = real_path(here)
+    let home = real_path(s.path)
+    if w.terminal && (inside == home || inside.starts_with("${home}/")) {
         fail Problem { message: "this would close the terminal it runs in; start it from outside ${name}" }
     }
     // A slow or missing network makes the answer older, not wrong.
@@ -166,27 +195,67 @@ pub fn scan_wash(c: Config, l: Layout, name: str, here: str) -> WashScan
     let until = std.sys.Clock.now() + 20_000_000_000
     let fetched = try run_logged(log, l.master, ["git", "fetch", "origin", l.main_branch.clone()], { => std.sys.Clock.now() > until }, { _ => })
     s.fetched = fetched is .Ok(_)
-    s.commits = l.count_commits(s.head, l.trunks())
-    s.unpushed = l.count_commits(s.head, ["--remotes"])
-    s.landed = if s.commits == 0 && !l.trunks().is_empty() { .Some(true) } else { l.has_landed(s.head) }
-    if !s.branch.is_empty() && exists(s.path) && has_program("gt") && output_of(s.path, ["gt", "children", "--no-interactive"]) is .Some(above) {
+    let mains = l.trunks()
+    s.commits = l.count_commits(s.head, mains)?
+    let anywhere = [m.clone() for m in mains]
+    anywhere.push("--remotes")
+    s.unpushed = l.count_commits(s.head, anywhere)?
+    s.landed = if s.commits == 0 && !mains.is_empty() { .Some(true) } else { l.has_landed(s.head) }
+    if !s.branch.is_empty() && l.uses_graphite() {
+        // When Graphite cannot answer, its record may well exist.
         s.tracked = true
-        let homes = [k.branch.clone() for k in l.checkouts()]
-        for b in lines_of(above) {
-            if b.contains(" ") { continue }
-            s.children.push(b.clone())
-            if !homes.contains(b) { s.loose.push(b.clone()) }
+        if output_of(l.master, ["gt", "state", "--no-interactive"]) is .Some(state) && (try parse_stack(state)) is .Ok(stack) {
+            s.tracked = ![b.name.clone() for b in stack if b.name == s.branch].is_empty()
+            s.children = above(stack, s.branch)
+            let homes = [k.branch.clone() for k in l.checkouts()]
+            // Graphite goes up the stack until it meets a branch that a worktree has checked out.
+            let next = [b.clone() for b in s.children]
+            while !next.is_empty() {
+                let found: Vec<str> = []
+                for b in next {
+                    if homes.contains(b) || s.loose.contains(b) { continue }
+                    s.loose.push(b.clone())
+                    for a in above(stack, b) { found.push(a.clone()) }
+                }
+                next = found
+            }
         }
     }
     s
 }
 
-priv fn Layout.count_commits(l: Layout, head: str, not: Vec<str>) -> u64 needs { std.sys.Env, std.sys.Process } {
+/// `gt` sets Graphite up in any repository it is asked about, so ask only where it already is.
+priv fn Layout.uses_graphite(l: Layout) -> bool needs { std.sys.Env, std.sys.Fs } {
+    has_program("gt") && exists(std.path.join(l.master, ".git/.graphite_repo_config"))
+}
+
+priv struct Stacked { name: str, parents: Vec<str> }
+
+/// Reads what `gt state` prints.
+priv fn parse_stack(text: str) -> Vec<Stacked> fails { std.json.Bad } {
+    let out: Vec<Stacked> = []
+    if std.json.decode_value_bytes(std.bytes.of_str(text).view_of(), 16)? is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let parents: Vec<str> = []
+            if (try values.get(i).get("parents")) is .Ok(.List { items }) {
+                for j in 0..items.len() { if (try items.get(j).get("ref")) is .Ok(.Str { value }) { parents.push(value.clone()) } }
+            }
+            out.push(Stacked { name: keys.get(i).clone(), parents })
+        }
+    }
+    out
+}
+
+priv fn above(stack: Vec<Stacked>, branch: str) -> Vec<str> { [b.name.clone() for b in stack if b.parents.contains(branch)] }
+
+priv fn Layout.count_commits(l: Layout, head: str, not: Vec<str>) -> u64 needs { std.sys.Env, std.sys.Process } fails { Problem } {
     if head.is_empty() { return 0 }
     let argv: Vec<str> = ["git", "rev-list", "--count", head.clone(), "--not"]
     for r in not { argv.push(r.clone()) }
-    let .Some(n) = output_of(l.master, argv) else { return 0 }
-    (try std.text.parse_u64(n.trim())).ok() ?? 0
+    let n = std.num.parse_i64(output_of(l.master, argv) ?? "") ?? -1
+    // Never a guess: zero would read as "nothing to lose".
+    if n < 0 { fail Problem { message: "git cannot tell which commits of ${head} are in ${l.main_branch}" } }
+    n.to_u64()
 }
 
 /// The part of the scan that the removal repeats under its lock.
@@ -199,14 +268,16 @@ priv fn look_closely(c: Config, l: Layout, name: str) -> WashScan
     if !l.master_is_repo() { fail Problem { message: "master repo not found at ${l.master}" } }
     let found = c.find(name)
     let w = found ?? Worktree { name: name.clone() }
-    let at = try l.path_of(c, name)
-    let path = if at is .Ok(p) { p.clone() } else if !w.path.is_empty() { w.path.clone() } else { l.new_path(name) }
-    if at is .Err(_) && found.is_none() { fail Problem { message: "worktree not found: ${path}" } }
-    let reason = database_reason(w, path)
-    if !reason.is_empty() { fail Problem { message: reason } }
+    let at = l.wash_path(name, w.path)
+    if at.is_none() && found.is_none() { fail Problem { message: "worktree not found: ${l.new_path(name)}" } }
+    let path = at ?? l.new_path(name)
     if w.terminal && !has_program("kit") { fail Problem { message: "${name} has a terminal session that only Go Kit can close, and `kit` was not found" } }
 
-    let entry = l.owned_checkout(path, name, w.branch)?
+    if w.terminal && !exists(path) { fail Problem { message: "the folder of ${name} is gone, but its terminal session may still be open; use `kit reconcile`" } }
+    let entry = l.owned_checkout(c, path, name, w.branch)?
+    let reason = database_reason(w, path)
+    if !reason.is_empty() { fail Problem { message: reason } }
+
     let s = WashScan { name: name.clone(), main: l.main_branch.clone(), path, slot: w.slot, changes: [], children: [], loose: [], steps: [] }
     if exists(s.path) {
         let .Some(head) = output_of(s.path, ["git", "rev-parse", "HEAD"]) else { fail Problem { message: "git cannot read ${s.path}" } }
@@ -217,6 +288,8 @@ priv fn look_closely(c: Config, l: Layout, name: str) -> WashScan
     } else {
         // An earlier run got this far. The branch may still be there.
         s.branch = if entry is .Some(k) { k.branch.clone() } else { w.branch.clone() }
+        // Another worktree may use the branch by now. Then it stays.
+        for k in l.checkouts() { if k.branch == s.branch && real_path(k.path) != real_path(s.path) { s.branch = ""; break } }
         s.head = l.tip_of(s.branch) ?? ""
     }
     if s.branch == l.main_branch { fail Problem { message: "${name} has ${l.main_branch} checked out, which bkit never deletes" } }
@@ -224,7 +297,7 @@ priv fn look_closely(c: Config, l: Layout, name: str) -> WashScan
     s.steps = [.Services]
     if w.terminal { s.steps.push(.Terminal) }
     s.steps.push(.Logs)
-    if !l.tab_files(c, name).is_empty() { s.steps.push(.Tabs) }
+    if (w.cleanup_removes_tabs ?? true) && !l.tab_files(c, name).is_empty() { s.steps.push(.Tabs) }
     s.steps.push(.Folder)
     if !s.branch.is_empty() { s.steps.push(.Branch) }
     s.steps.push(.Slot)
@@ -267,16 +340,17 @@ priv fn wash_locked(l: Layout, seen: WashScan, halt: || -> bool, tell: |move Was
         fail Problem { message: "${seen.name} has changed since you looked at it, so nothing was removed" }
     }
     // From here on, both Kits know that this worktree is on its way out.
-    let facts: Vec<(str, str)> = [("path", toml_text(now.path)), ("cleanup_pending", "true"), ("cleanup.drop_db", "false"), ("cleanup.remove_gtab", "true")]
-    if !now.branch.is_empty() { facts.push(("branch", toml_text(now.branch))) }
-    record(now.name, facts)?
+    let w = c.find(now.name) ?? Worktree { name: now.name.clone() }
+    let tabs = if (w.cleanup_removes_tabs ?? true) { "true" } else { "false" }
+    // Without a branch this says so, or a later run would take the old one for its own.
+    record(now.name, [("path", toml_text(now.path)), ("branch", toml_text(now.branch)), ("cleanup_pending", "true"), ("cleanup.drop_db", "false"), ("cleanup.remove_gtab", tabs)])?
 
     let notes: Vec<str> = []
     for s in now.steps {
         tell(WashNews { step: s, state: .Running })
         let went = try {
             if halt() { fail Problem { message: "stopped" } }
-            wash_step(c, l, now, seen.tracked, s, { line => tell(WashNews { step: s, state: .Running, line: line.clone() }) })?
+            wash_step(c, l, now, seen, s, { line => tell(WashNews { step: s, state: .Running, line: line.clone() }) })?
         }
         match went {
             .Ok(said) => {
@@ -292,7 +366,7 @@ priv fn wash_locked(l: Layout, seen: WashScan, halt: || -> bool, tell: |move Was
     notes
 }
 
-priv fn wash_step(c: Config, l: Layout, w: WashScan, tracked: bool, s: WashStep, hear: |str| -> ()) -> Vec<str>
+priv fn wash_step(c: Config, l: Layout, w: WashScan, seen: WashScan, s: WashStep, hear: |str| -> ()) -> Vec<str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
@@ -303,12 +377,12 @@ priv fn wash_step(c: Config, l: Layout, w: WashScan, tracked: bool, s: WashStep,
         .Logs => remove_run_dir(w.name)?
         .Tabs => { for f in l.tab_files(c, w.name) { remove_file(f)? } }
         .Folder => {
-            if l.owned_checkout(w.path, w.name, w.branch)?.is_some() {
+            if l.owned_checkout(c, w.path, w.name, w.branch)?.is_some() {
                 run_logged(log, l.master, ["git", "worktree", "remove", "--force", w.path.clone()], { => false }, hear)?
             }
             if exists(w.path) { fail Problem { message: "${w.path} is still there" } }
         }
-        .Branch => return delete_branch(l, w, tracked, log, hear)?
+        .Branch => return delete_branch(l, w, seen, log, hear)?
         .Slot => forget_worktree(w.name)?
     }
     []
@@ -320,10 +394,10 @@ priv fn stop_everything(name: str, slot: u64, hear: |str| -> ())
     fails { Problem }
 {
     let table = Procs.read()?
-    let mine = [s for s in all_services() if read_pid(name, s).is_some() || !table.tree(.None, service_tag(name, s)).pids.is_empty()]
+    let mine = [s for s in all_services() if recorded_alive(name, s) || !table.tree(.None, service_tag(name, s)).pids.is_empty()]
     if mine.is_empty() { return }
     // Slot 0 is master's, so its ports would say nothing about this worktree.
-    if slot == 0 { fail Problem { message: "${name} has running services but no port slot; stop them with `kit pause ${name}`" } }
+    if slot == 0 { fail Problem { message: "${name} has running services but no port slot, so bkit cannot be sure which are its own; stop them yourself first: ${std.text.join([s.label() for s in mine], ", ")}" } }
     let run = PauseRun.start(name, mine, Ports.for_slot(slot))?
     loop {
         for u in run.poll()? {
@@ -335,15 +409,32 @@ priv fn stop_everything(name: str, slot: u64, hear: |str| -> ())
     }
 }
 
-/// Removes the files in a worktree's run folder, then the folder. It never goes deeper than that.
+/// Removes a worktree's run folder, unless something recorded in it is alive.
 priv fn remove_run_dir(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.os.Libc } fails { Problem } {
     let dir = run_dir(name)
     if !exists(dir) { return }
-    for s in all_services() { if recorded_alive(name, s) { fail Problem { message: "${s.label()} of ${name} is still running" } } }
-    let files = try { std.sys.Fs.list(dir)? } catch {
+    for e in list_dir(dir)? {
+        let f = e.name
+        if !f.ends_with(".pid") { continue }
+        let text = try read_file(std.path.join(dir, f))
+        let pid = if text is .Ok(t) { std.num.parse_i64(t.trim()) ?? 0 } else { 0 }
+        if pid > 0 && pid <= 2147483647 && pid_alive(pid.to_i32()) { fail Problem { message: "${f[0..f.len() - 4]} of ${name} is still running (pid ${pid})" } }
+    }
+    remove_dir(dir)?
+}
+
+priv fn list_dir(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { Problem } {
+    try { std.sys.Fs.list(dir)? } catch {
         std.sys.IoError { kind, path: _ } => fail Problem { message: "read ${dir}: ${std.sys.IoKind.message(kind)}" }
     }
-    for f in files { remove_file(std.path.join(dir, f.name))? }
+}
+
+/// Removes a folder and what is in it. Of a link, only the link goes.
+priv fn remove_dir(dir: str) needs { std.sys.Fs, std.os.Libc } fails { Problem } {
+    for e in list_dir(dir)? {
+        let path = std.path.join(dir, e.name)
+        if e.kind == .Dir { remove_dir(path)? } else { remove_file(path)? }
+    }
     try { std.os.rmdir(dir)? } catch {
         std.os.Errno { code } => fail Problem { message: "remove ${dir}: ${std.os.Errno.message(std.os.Errno { code })}" }
     }
@@ -361,14 +452,18 @@ priv fn remove_file(path: str) needs { std.os.Libc } fails { Problem } {
 /// Deletes the local branch, through Graphite when it is there. Graphite then forgets the branch
 /// and moves what is stacked on it to the branch below. It also keeps where the old branch ended,
 /// so a later restack leaves out commits that a merge queue has already landed under other IDs.
-priv fn delete_branch(l: Layout, w: WashScan, tracked: bool, log: str, hear: |str| -> ()) -> Vec<str>
+priv fn delete_branch(l: Layout, w: WashScan, seen: WashScan, log: str, hear: |str| -> ()) -> Vec<str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { Problem }
 {
     let .Some(tip) = l.tip_of(w.branch) else { return [] }
     if tip != w.head { fail Problem { message: "branch ${w.branch} has moved since you looked at it" } }
     let notes: Vec<str> = []
-    if has_program("gt") {
+    if l.uses_graphite() {
+        // Graphite restacks onto main as it is here. An older one would lack what just landed.
+        if !seen.loose.is_empty() && !l.main_is_current(log, hear) {
+            notes.push("${l.main_branch} here is behind origin; run `gt sync` to bring ${std.text.join(seen.loose, ", ")} up to date")
+        }
         let at = read_file(log)?.len()
         let went = try run_logged(log, l.master, ["gt", "delete", w.branch.clone(), "--force", "--no-interactive"], { => false }, hear)
         let said = read_file(log)?
@@ -377,10 +472,19 @@ priv fn delete_branch(l: Layout, w: WashScan, tracked: bool, log: str, hear: |st
         }
         if l.tip_of(w.branch).is_none() { return notes }
         // For a branch that Graphite never tracked, this is no problem.
-        if tracked && went is .Err(e) { notes.push("Graphite may still list ${w.branch}, because ${e.message}") }
+        if seen.tracked && went is .Err(e) { notes.push("Graphite may still list ${w.branch}, because ${e.message}") }
     }
     run_logged(log, l.master, ["git", "branch", "-D", w.branch.clone()], { => false }, hear)?
     notes
+}
+
+/// Moves the local main up to origin's when nothing has it checked out, and says whether it is there.
+priv fn Layout.main_is_current(l: Layout, log: str, hear: |str| -> ()) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let theirs = "refs/remotes/origin/${l.main_branch}"
+    // Git refuses this when main is checked out, or has commits of its own. The question below
+    // answers for every case.
+    try { run_logged(log, l.master, ["git", "fetch", ".", "${theirs}:refs/heads/${l.main_branch}"], { => false }, hear)? } catch { Problem { .. } => {} }
+    output_of(l.master, ["git", "merge-base", "--is-ancestor", theirs, "refs/heads/${l.main_branch}"]).is_some()
 }
 
 /// Takes the worktree out of the config. Every other byte stays as it is.
@@ -431,4 +535,9 @@ test "losses name what is gone for good" {
     s.landed = .None
     s.changes = ["?? x"]
     assert s.losses() == ["1 uncommitted change will be lost", "could not check whether its 3 commits reached master"]
+}
+
+test "the stack comes from what Graphite prints" {
+    let stack = parse_stack("{\"master\": {\"trunk\": true}, \"low\": {\"trunk\": false, \"parents\": [{\"ref\": \"master\", \"sha\": \"1\"}]}, \"mid\": {\"parents\": [{\"ref\": \"low\"}]}}")?
+    assert above(stack, "low") == ["mid"] && above(stack, "mid").is_empty()
 }

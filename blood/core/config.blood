@@ -31,6 +31,8 @@ pub struct Worktree {
     cleanup_pending: bool = false
     /// What an unfinished cleanup decided about the database.
     cleanup_drops_database: Option<bool> = .None
+    /// What it decided about the saved Ghostty tabs.
+    cleanup_removes_tabs: Option<bool> = .None
 }
 
 pub struct Config {
@@ -76,6 +78,7 @@ pub fn Config.parse(text: str) -> Config fails { toml.Error } {
                 terminal: !(text_of(e.value, "rex_session_id").is_empty() && text_of(e.value, "herdr_workspace_id").is_empty() && text_of(e.value, "space").is_empty())
                 cleanup_pending: e.value.get_bool("cleanup_pending") ?? false
                 cleanup_drops_database: if e.value.get_table("cleanup") is .Some(k) { k.get_bool("drop_db") } else { .None }
+                cleanup_removes_tabs: if e.value.get_table("cleanup") is .Some(k) { k.get_bool("remove_gtab") } else { .None }
             })
         }
     }

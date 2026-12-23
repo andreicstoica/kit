@@ -112,6 +112,15 @@ priv fn target(name: Option<str>, l: kitcore.Layout) -> str
     fail kitcore.Problem { message: "which worktree? Pass a name, or run this inside one" }
 }
 
+/// A name exactly as Kit or Git has it, which need not be one that `design` would allow.
+priv fn wash_target(name: Option<str>, c: kitcore.Config, l: kitcore.Layout) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.FsSys }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    if name is .Some(n) && kitcore.known_names(c, l).contains(n) { return n.clone() }
+    target(name, l)?
+}
+
 /// The master checkout only counts when named, because play and pause there are rarely meant.
 priv fn feature_target(name: Option<str>, l: kitcore.Layout) -> str
     needs { std.sys.Process, std.sys.Fs, std.sys.FsSys }
@@ -175,10 +184,10 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
             if name is .Some(n) && n == "master" { fail kitcore.Problem { message: "that is the master checkout, which bkit never removes" } }
             if !yes && interactive() {
                 if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
-                return run_home("wash", [], if name is .Some(_) { target(name, l)? } else { "" }, d, p)?
+                return run_home("wash", [], if name is .Some(_) { wash_target(name, c, l)? } else { "" }, d, p)?
             }
             if name is .None { fail kitcore.Problem { message: "which worktree? Use `bkit wash <name>`" } }
-            wash(c, l, target(name, l)?, yes, p)?
+            wash(c, l, wash_target(name, c, l)?, yes, p)?
         }
         .Names => say(std.text.join(kitcore.known_names(c, l), "\n"))?
         .Gallery => run_gallery(d)

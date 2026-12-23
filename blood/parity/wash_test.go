@@ -296,7 +296,8 @@ func TestWashCanBeFinishedLater(t *testing.T) {
 		t.Fatalf("exit %d\n%s", r.code, r.out)
 	}
 	mustContain(t, f.record(t, name), "cleanup_pending = true")
-	f.write(t, "bin/kit", "#!/bin/sh\nexit 0\n", 0o755)
+	// Closing it for real also forgets it.
+	f.write(t, "bin/kit", "#!/bin/sh\nsed -i '' /rex_session_id/d \"$KIT_STATE_DIR/config.toml\"\n", 0o755)
 
 	// Then the branch cannot be deleted. The folder is already gone.
 	lock := "root/liftoff-app-master/.git/refs/heads/" + name + ".lock"

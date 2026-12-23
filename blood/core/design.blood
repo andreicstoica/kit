@@ -79,7 +79,8 @@ pub fn check_design(c: Config, l: Layout, p: DesignPlan) needs { std.sys.Process
         // Postgres cuts longer names, so two worktrees could end up on one database.
         if db.len() > 63 { fail Problem { message: "name too long for a database of its own (max 55 characters)" } }
         for w in c.worktrees {
-            if w.database_name == db { fail Problem { message: "database ${db} is reserved by worktree ${w.name}" } }
+            // Without a recorded name it may still have the one its own name leads to.
+            if w.database_name == db || (w.database_name.is_empty() && database_name(w.name) == db) { fail Problem { message: "database ${db} is reserved by worktree ${w.name}" } }
         }
     }
     if !l.master_is_repo() { fail Problem { message: "master repo not found at ${l.master} (set KIT_ROOT or KIT_MASTER_DIR)" } }
@@ -109,15 +110,17 @@ pub fn design(c: Config, l: Layout, p: DesignPlan, stop: std.sync.WaitFlag, tell
 {
     // Kit holds this lock whenever it creates, provisions or removes the worktree.
     let held = lock_workspace("database:${p.name}")?
-    let got = try design_locked(c, l, p, stop, tell)
+    let got = try design_locked(l, p, stop, tell)
     unlock(move held)
     got?
 }
 
-priv fn design_locked(c: Config, l: Layout, p: DesignPlan, stop: std.sync.WaitFlag, tell: |move DesignNews| -> ()) -> u64
+priv fn design_locked(l: Layout, p: DesignPlan, stop: std.sync.WaitFlag, tell: |move DesignNews| -> ()) -> u64
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
+    // Another Kit may have changed the config while this one waited for the lock.
+    let c = load_config()?
     check_design(c, l, p)?
     make_dirs(run_dir(p.name))?
     let d = Design { layout: l.clone(), settings: c.settings.clone(), plan: p.clone(), path: l.new_path(p.name), log: std.path.join(run_dir(p.name), "design.log") }
@@ -140,13 +143,16 @@ priv fn design_locked(c: Config, l: Layout, p: DesignPlan, stop: std.sync.WaitFl
 
 /// Marks what a failed run leaves, and says what to do about it.
 priv fn Design.leave_behind(d: Design, at: DesignStep) -> str
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
 {
     if at == .Fetch || !exists(d.path) { return "" }
     let n = d.plan.name
-    let marked = try record(n, [("path", toml_text(d.path)), ("branch", toml_text(n)), ("cleanup_pending", "true")])
+    let known = ![k.path.clone() for k in d.layout.checkouts() if real_path(k.path) == real_path(d.path)].is_empty()
+    if !known { return "\nGit left a folder at ${d.path} that it does not know as a worktree. Look inside, then remove it yourself." }
+    // `design` never creates a database, so there is none to drop.
+    let marked = try record(n, [("path", toml_text(d.path)), ("branch", toml_text(n)), ("cleanup_pending", "true"), ("cleanup.drop_db", "false"), ("cleanup.remove_gtab", "true")])
     let note = if marked is .Err(e) { " It could not be marked as unfinished: ${e.message}." } else { "" }
-    "\nThe unfinished worktree is still at ${d.path}.${note} To remove it, run `kit wash ${n}`."
+    "\nThe unfinished worktree is still at ${d.path}.${note} To remove it, run `bkit wash ${n}`."
 }
 
 /// Does one step. Only the slot step returns a slot.
