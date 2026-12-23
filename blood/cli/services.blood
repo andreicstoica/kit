@@ -161,7 +161,7 @@ priv fn log(name: str, only: str, lines: u64, follow: bool, p: Paint)
         for i in 0..tails.len() {
             let got = tails[i].poll()
             let skip = if first && got.len() > lines { got.len() - lines } else { 0 }
-            for j in skip..got.len() { say("${p.ink(.Muted, pad(got[j].service.id(), 8))}  ${got[j].text}")? }
+            for j in skip..got.len() { say("${p.ink(.Muted, fit(got[j].service.id(), 8))}  ${got[j].text}")? }
         }
         first = false
         if !follow { break }

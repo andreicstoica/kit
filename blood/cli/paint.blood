@@ -63,12 +63,8 @@ pub fn Paint.link(p: Paint, url: str) -> str {
     "\x1b]8;;$url\x1b\\$url\x1b]8;;\x1b\\"
 }
 
-/// `s` followed by spaces up to `width` columns, measured before color is added.
-pub fn pad(s: str, width: u64) -> str {
-    let out = s.clone()
-    for _ in s.len()..std.num.max(width, s.len()) { out.push(" ") }
-    out
-}
+/// A worktree's name after its emoji, if it has one.
+priv fn titled(emoji: str, name: str) -> str { if emoji.is_empty() { name.clone() } else { "${emoji} ${name}" } }
 
 test "no escapes reach a pipe" {
     let p = Paint { on: false, dark: true }

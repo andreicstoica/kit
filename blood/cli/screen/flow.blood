@@ -39,7 +39,7 @@ priv fn verb(j: Job) -> str { if j == .Play { "play" } else { "pause" } }
 priv fn choosable() -> Vec<kitcore.Service> { [s for s in kitcore.all_services() if s != .Beat] }
 
 priv fn place_row(p: kitcore.Place, wide: u64) -> Vec<Bit> {
-    let row: Vec<Bit> = [inked(fit(if p.emoji.is_empty() { p.name.clone() } else { "${p.emoji} ${p.name}" }, wide), .Text)]
+    let row: Vec<Bit> = [inked(fit(titled(p.emoji, p.name), wide), .Text)]
     row.push(inked(fit(if p.slot is .Some(n) { "  slot ${n}" } else { "  no slot" }, 11), .Dim))
     if p.running > 0 { row.push(inked("${p.running} running", .Ok)) }
     if p.parked { row.push(inked("${if p.running > 0 { "  " } else { "" }}parked", .Warn)) }
@@ -49,7 +49,7 @@ priv fn place_row(p: kitcore.Place, wide: u64) -> Vec<Bit> {
 /// A picker over `places`, with the columns lined up.
 priv fn place_picker(title: str, places: Vec<kitcore.Place>) -> Picker {
     let wide: u64 = 0
-    for p in places { wide = std.num.max(wide, cells(p.name) + if p.emoji.is_empty() { 0 } else { cells(p.emoji) + 1 }) }
+    for p in places { wide = std.num.max(wide, cells(titled(p.emoji, p.name))) }
     Picker.new(title, [Choice { name: p.name.clone(), row: place_row(p, wide) } for p in places])
 }
 
@@ -275,7 +275,7 @@ pub fn Flow.lines(f: Flow, logs: str, width: u64, height: u64) -> Vec<Vec<Bit>> 
             hints = [hint("↑/↓", "move"), hint("space", "tick"), hint("a/n", "all/none"), hint("enter", if f.job == .Play { "start" } else { "stop" }), hint("backspace", "back"), hint("esc", "cancel")]
         }
         .Work => {
-            out.push([f.heading(), inked("  ${(f.now - f.began) / 1_000_000_000}s", .Dim)])
+            out.push([f.heading(), elapsed(f.began, f.now)])
             out.push([])
             for l in f.task_lines() { out.push(l.clone()) }
             hints = [hint("ctrl+c", if f.job == .Play { "leave it starting" } else { "leave it stopping" })]

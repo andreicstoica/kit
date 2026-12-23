@@ -86,8 +86,6 @@ priv fn warning_lines(warnings: Vec<str>) -> Vec<Vec<Bit>> {
     [[strong("! ", .Warn), inked(w, .Warn)] for w in warnings]
 }
 
-priv fn marked(f: kitcore.Finished) -> str { if f.emoji.is_empty() { f.name.clone() } else { "${f.emoji} ${f.name}" } }
-
 priv fn doubt_lines(f: kitcore.Finished) -> Vec<Vec<Bit>> {
     [[inked("      ● ${d}", .Warn)] for d in f.doubts]
 }
@@ -103,7 +101,7 @@ priv fn stuck_lines(stuck: Vec<kitcore.Finished>) -> Vec<Vec<Bit>> {
     if stuck.is_empty() { return out }
     out.push([inked("bkit cannot wash these:", .Dim)])
     for f in stuck {
-        out.push([inked("  ${marked(f)}", .Text), inked("  ${f.why}", .Dim)])
+        out.push([inked("  ${titled(f.emoji, f.name)}", .Text), inked("  ${f.why}", .Dim)])
         out.push([inked("      ${f.refused}", .Dim)])
     }
     out
@@ -149,7 +147,7 @@ pub fn Sweep.lines(mut w: Sweep, now: u64, width: u64, height: u64) -> Vec<Vec<B
     if w.stage == .Work && w.began == 0 { w.began = now }
     let title = match w.stage { .Ask => "bkit wash --merged · confirm", _ => "bkit wash --merged" }
     let heading: Vec<Bit> = [strong(title, .Accent)]
-    if w.stage == .Work { heading.push(inked("  ${(now - w.began) / 1_000_000_000}s", .Dim)) }
+    if w.stage == .Work { heading.push(elapsed(w.began, now)) }
     let body: Vec<Vec<Bit>> = []
     // The line that has to stay in view.
     let focus: u64 = 0
@@ -165,7 +163,7 @@ pub fn Sweep.lines(mut w: Sweep, now: u64, width: u64, height: u64) -> Vec<Vec<B
             for i in 0..w.rows.len() {
                 let f = w.rows[i].clone()
                 let row = tick_row(i == w.ticks.at, w.ticks.on[i])
-                row.push(Bit { text: marked(f), ink: .Text, bold: i == w.ticks.at })
+                row.push(Bit { text: titled(f.emoji, f.name), ink: .Text, bold: i == w.ticks.at })
                 row.push(inked("  ${f.why}", .Dim))
                 body.push(row)
                 for l in doubt_lines(f) { body.push(l.clone()) }
@@ -179,7 +177,7 @@ pub fn Sweep.lines(mut w: Sweep, now: u64, width: u64, height: u64) -> Vec<Vec<B
         }
         .Ask => {
             for f in w.chosen() {
-                body.push([strong("✗ ", .Err), inked(marked(f), .Text), inked("  ${f.why}", .Dim)])
+                body.push([strong("✗ ", .Err), inked(titled(f.emoji, f.name), .Text), inked("  ${f.why}", .Dim)])
                 for d in f.doubts {
                     body.push([inked("      ● ${d}", .Warn)])
                     if d.contains("uncommitted change") && f.scan is .Some(s) { for l in change_lines(s) { body.push(l.clone()) } }
@@ -199,7 +197,7 @@ pub fn Sweep.lines(mut w: Sweep, now: u64, width: u64, height: u64) -> Vec<Vec<B
             for f in w.chosen() {
                 let state: Option<kitcore.Step> = if f.name == w.current { .Some(.Running) } else { .None }
                 for o in w.done { if o.name == f.name { state = .Some(match o.result { .Washed => kitcore.Step.Done, .Failed => .Failed, .Left => .Skipped }) } }
-                body.push([inked("  ", .Text), step_mark(state, now), inked(" ${marked(f)}", .Text)])
+                body.push([inked("  ", .Text), step_mark(state, now), inked(" ${titled(f.emoji, f.name)}", .Text)])
                 if f.name == w.current {
                     body.push([inked("      ${w.doing}", .Dim)])
                     focus = body.len() - 1

@@ -148,7 +148,7 @@ pub fn Scrub.lines(mut w: Scrub, now: u64, width: u64) -> Vec<Vec<Bit>> {
     w.now = now
     if w.stage == .Work && w.began == 0 { w.began = now }
     let heading: Vec<Bit> = [strong("bkit wash · ${w.name}", .Accent)]
-    if w.stage == .Work { heading.push(inked("  ${(now - w.began) / 1_000_000_000}s", .Dim)) }
+    if w.stage == .Work { heading.push(elapsed(w.began, now)) }
     let out: Vec<Vec<Bit>> = [heading, []]
     let hints: Vec<Hint> = []
     match w.stage {

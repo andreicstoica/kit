@@ -35,12 +35,12 @@ priv fn sweep(c: kitcore.Config, l: kitcore.Layout, yes: bool, p: Paint)
     let stuck = [f.clone() for f in finds.found if f.scan.is_none()]
     let listed: Vec<Vec<Bit>> = []
     if !yes {
-        for f in safe { listed.push([strong("✓ ", .Ok), inked(marked(f), .Text), inked("  ${f.why}", .Dim)])
+        for f in safe { listed.push([strong("✓ ", .Ok), inked(titled(f.emoji, f.name), .Text), inked("  ${f.why}", .Dim)])
             if f.scan is .Some(s) && s.database is .Some(d) { listed.push(indented(database_line(d))) }
         }
     }
     for f in rest {
-        listed.push([strong("! ", .Warn), inked(marked(f), .Text), inked("  ${f.why}", .Dim)])
+        listed.push([strong("! ", .Warn), inked(titled(f.emoji, f.name), .Text), inked("  ${f.why}", .Dim)])
         for d in doubt_lines(f) { listed.push(d.clone()) }
     }
     for s in stuck_lines(stuck) { listed.push(s.clone()) }
