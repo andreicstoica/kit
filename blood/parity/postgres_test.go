@@ -4,6 +4,7 @@ package parity
 // that database's ID, in the fixture's HOME. No test may reach a real server.
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -251,6 +252,8 @@ func answerFake(s string) error {
 			for knob("drop-waits") {
 				time.Sleep(10 * time.Millisecond)
 			}
+			// bkit may be gone by now, so a test cannot learn this from it.
+			defer func() { _ = os.WriteFile(home("drop-ended"), nil, 0o600) }()
 		}
 		if knob("drop-fails") {
 			return failure{1, "ERROR:  database \"" + name + "\" is being accessed by other users\nDETAIL:  There is 1 other session using the database."}
@@ -400,10 +403,16 @@ func TestNoTestReachesARealPostgres(t *testing.T) {
 		t.Error("a link out of the fixture went unnoticed")
 	}
 	// bkit names these programs without a folder, so that PATH decides.
+	for _, dir := range []string{"../core", "../cli"} {
+		// grep says as little about a folder that is not there as about one without a match.
+		if found, _ := filepath.Glob(dir + "/*.blood"); len(found) == 0 {
+			t.Fatalf("no sources in %s", dir)
+		}
+	}
 	source, err := exec.Command("grep", "-rnE", `/(createdb|dropdb|pg_dump|pg_restore|psql)\b`, "../core", "../cli", "--include=*.blood").Output()
-	if len(source) > 0 {
-		t.Errorf("bkit names a Postgres program by its path:\n%s", source)
-	} else if err == nil {
-		t.Error("grep found nothing and did not say so")
+	// Only 1 means that it looked and found nothing.
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Errorf("bkit names a Postgres program by its path, or grep failed: %v\n%s", err, source)
 	}
 }

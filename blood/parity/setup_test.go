@@ -438,7 +438,7 @@ func TestUpdateKeepsTheOldBkitOnAnyFailure(t *testing.T) {
 		"does not start":  {"#!/bin/sh\nexit 1\n", "does not run as bkit", nil},
 		"not a program":   {"garbage", "does not run as bkit", nil},
 		"another version": {"#!/bin/sh\necho 0.1.0\n", "calls itself 0.1.0", nil},
-		"nothing built": {newBkit, "bkit", func(t *testing.T, f fixture) {
+		"nothing built": {newBkit, "bkit --version: No such file or directory", func(t *testing.T, f fixture) {
 			f.write(t, "bin/blood", "#!/bin/sh\nexit 0\n", 0o755)
 		}},
 		"no blood":   {newBkit, "blood is not installed", func(t *testing.T, f fixture) { f.remove(t, "bin/blood") }},

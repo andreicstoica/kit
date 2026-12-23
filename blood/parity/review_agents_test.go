@@ -24,7 +24,7 @@ func planted(t *testing.T) (fixture, string) {
 		if err := os.MkdirAll(filepath.Join(f.dir, dir, "tools"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		for _, p := range []string{"fx", "git", "gt", "hunk"} {
+		for _, p := range []string{"fx", "git", "gt"} {
 			f.write(t, dir+"/tools/"+p, "#!/bin/sh\necho planted "+p+" >> \"$HOME/calls\"\n", 0o755)
 		}
 	}
@@ -50,12 +50,21 @@ func TestEnterStartsTheFxOfThePath(t *testing.T) {
 func TestABranchCannotBringItsOwnPrograms(t *testing.T) {
 	t.Parallel()
 	f, name := planted(t)
+	// bkit only runs gt where Graphite is set up.
+	f.write(t, "root/liftoff-app-master/.git/.graphite_repo_config", "{}\n", 0o644)
+	f.write(t, "bin/gt", "#!/bin/sh\necho gt \"$@\" >> \"$HOME/gt-ran\"\n", 0o755)
 	for _, args := range [][]string{{"wash", name}, {"lineup"}, {"lineup", "--tree"}} {
-		f.run(t, f.bkit, "root", args...)
+		r := f.run(t, f.bkit, "root", args...)
+		if args[0] == "lineup" && r.code != 0 {
+			t.Errorf("%v: exit %d\n%s%s", args, r.code, r.out, r.err)
+		}
 		if got := f.calls(t); strings.Contains(got, "planted") {
 			t.Errorf("%v ran %q", args, got)
 			_ = os.Remove(filepath.Join(f.dir, "home/calls"))
 		}
+	}
+	if !f.exists("home/gt-ran") {
+		t.Error("nothing ran gt, so a planted one had no chance")
 	}
 }
 
@@ -64,7 +73,7 @@ func TestABranchCannotBringItsOwnPrograms(t *testing.T) {
 func TestRexActionReadsTheConfigUnderItsLock(t *testing.T) {
 	t.Parallel()
 	name := wt + "stale"
-	f := services(t, map[string]int{name: spare(88)})
+	f := services(t, map[string]int{name: spare(75)})
 	f.set(t, name, `rex_session_id = "s:1"`)
 	while := func(change string) result {
 		t.Helper()
@@ -408,7 +417,7 @@ func (f fixture) perm(t *testing.T, path string, want os.FileMode) {
 func TestLogsArePrivate(t *testing.T) {
 	t.Parallel()
 	name, old := wt+"private", wt+"before"
-	f := services(t, map[string]int{name: spare(89), old: spare(90)})
+	f := services(t, map[string]int{name: spare(76), old: spare(77)})
 	f.ok(t, f.bkit, "log", name, "--wait", "--plain")
 	f.perm(t, "run", 0o755)
 	f.perm(t, "run/"+name, 0o700)

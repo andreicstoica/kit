@@ -403,12 +403,14 @@ func TestIdleAsksCeleryFirst(t *testing.T) {
 
 func TestIdleRefusesAShortWait(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
-	f.write(t, "state/config.toml", "schema = 2\n", 0o600)
+	f := launchd(t)
 	for _, args := range [][]string{{"idle", "--after", "14m"}, {"idle", "enable", "--after", "14m"}, {"idle", "--after", "soon"}, {"idle", "--after", "2562048h"}} {
 		if r := f.run(t, f.bkit, "root", args...); r.code != 1 {
 			t.Errorf("%v: exit %d\n%s", args, r.code, r.out)
 		}
+	}
+	if f.exists("home/"+ownAgent) || f.exists("home/launchctl.log") {
+		t.Error("a refused wait installed the monitor")
 	}
 }
 
