@@ -181,8 +181,6 @@ pub fn scan_fetched(c: Config, l: Layout, name: str, here: str, fetched: bool) -
     let s = removable(c, l, name, here)?
     s.fetched = fetched
     l.measure(mut s)?
-    // Without a branch, an earlier run has dealt with the work already.
-    s.settled = s.head.is_empty() || (fetched && l.in_origin(s.head))
     s
 }
 
@@ -217,6 +215,8 @@ priv fn Layout.measure(l: Layout, mut s: WashScan) needs { std.sys.Env, std.sys.
     anywhere.push("--remotes")
     s.unpushed = l.count_commits(s.head, anywhere)?
     s.landed = if s.commits == 0 && !mains.is_empty() { .Some(true) } else { l.has_landed(s.head, mains) }
+    // Without a branch, an earlier run has dealt with the work already.
+    s.settled = s.head.is_empty() || (s.fetched && l.in_origin(s.head))
     if !s.branch.is_empty() && l.uses_graphite() {
         // When Graphite cannot answer, its record may well exist.
         s.tracked = true
