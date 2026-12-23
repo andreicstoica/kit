@@ -499,10 +499,17 @@ priv fn run(cmd: Command) -> u8
     }
 }
 
+/// A bar that stands out among other output. Without color it is one plain line for scripts.
+priv fn error_text(message: str, p: Paint) -> str {
+    if !p.on { return "error: $message" }
+    let lines = std.text.join(["  ${l}" for l in message.split("\n")], "\n")
+    "\n  ${p.badge(.Err, "ERROR")}\n\n$lines\n"
+}
+
 priv fn complain(message: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
     let auto = std.sys.ColorMode.Auto
     let p = Paint { on: auto.is_enabled(2), dark: true }
-    std.sys.Stdio.eprintln("${p.bold(.Err, "error:")} $message")
+    std.sys.Stdio.eprintln(error_text(message, p))
     1
 }
 
@@ -523,4 +530,10 @@ pub fn main() -> u8 {
         if std.os.args().is_empty() && interactive() { return run(Command.Menu) }
         cli.run<Command>() { cmd => run(cmd) }
     }
+}
+
+test "an error is a bar on a terminal and one line elsewhere" {
+    assert error_text("no such thing", Paint { on: false, dark: true }) == "error: no such thing"
+    let shown = error_text("one\ntwo", Paint { on: true, dark: true })
+    assert shown.contains("m ERROR \x1b[0m") && shown.contains("\n  one\n  two\n")
 }

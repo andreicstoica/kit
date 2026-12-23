@@ -52,7 +52,7 @@ priv fn cell_of(b: kitcore.Board, k: kitcore.Kit, c: Column) -> Bit {
         }
         .Terminal => {
             let text = k.terminal ?? "…"
-            inked(text, if text == "—" || text == "…" { .Dim } else { .Accent })
+            inked(text, .Dim)
         }
         .Branch => inked(kitcore.clip(k.branch, 32), .Muted)
         .Status => state_of(k)
@@ -67,6 +67,30 @@ priv fn row_of(cells_in: Vec<Bit>, widths: Vec<u64>) -> Vec<Bit> {
         let text = shorten(cells_in[i].text, widths[i])
         out.push(Bit { text: fit(text, widths[i]), ink: cells_in[i].ink, bold: cells_in[i].bold })
         if i + 1 < cells_in.len() { out.push(inked("  ", .Text)) }
+    }
+    out
+}
+
+/// Whose turn it is: red needs the user to go on, orange has finished and waits, green is at work.
+priv fn turn_ink(part: str) -> Ink {
+    if part.ends_with(" blocked") || part.ends_with(" error") { .Err }
+    else if part.ends_with(" done") { .Warn }
+    else if part.ends_with(" working") { .Ok }
+    else { .Dim }
+}
+
+/// [[row_of]], with every state in the session column in its own color.
+priv fn kit_row(cells_in: Vec<Bit>, columns: Vec<Column>, widths: Vec<u64>) -> Vec<Bit> {
+    let row = row_of(cells_in, widths)
+    let out: Vec<Bit> = []
+    for i in 0..row.len() {
+        // Every second one is the gap between two cells.
+        if i % 2 == 1 || columns[i / 2] != .Terminal { out.push(row[i].clone()); continue }
+        let parts = row[i].text.split(" · ")
+        for n in 0..parts.len() {
+            if n > 0 { out.push(inked(" · ", .Dim)) }
+            out.push(inked(parts[n], turn_ink(parts[n].trim())))
+        }
     }
     out
 }
@@ -91,7 +115,7 @@ pub fn table_lines(b: kitcore.Board) -> Vec<Vec<Bit>> {
     let columns = text_columns()
     let widths = [widest(b, c) for c in columns]
     let out: Vec<Vec<Bit>> = [row_of([strong(title_of(c, b.terminal), .Accent) for c in columns], widths)]
-    for k in b.kits { out.push(row_of([cell_of(b, k, c) for c in columns], widths)) }
+    for k in b.kits { out.push(kit_row([cell_of(b, k, c) for c in columns], columns, widths)) }
     if celery_line(b) is .Some(l) { out.push(l.clone()) }
     out
 }
@@ -283,4 +307,13 @@ priv fn lineup_text(c: kitcore.Config, l: kitcore.Layout, tree: bool, remote: bo
     if !remote { return }
     print(printed(remote_lines(b), p))?
     if !b.problem.is_empty() { fail kitcore.Problem { message: remote_trouble(b) } }
+}
+
+test "each state in the session column has its own color, and the text stays the same" {
+    let cells_in: Vec<Bit> = [inked("otter", .Text), inked("1 blocked · 2 done · 1 working · 1 idle", .Dim)]
+    let row = kit_row(cells_in, [.Name, .Terminal], [6, 42])
+    assert plain(row) == plain(row_of(cells_in, [6, 42]))
+    let inks = [b.ink for b in row if b.text != " · "]
+    assert inks == [.Text, .Text, .Err, .Warn, .Ok, .Dim]
+    assert turn_ink("unknown") == .Dim && turn_ink("1 error") == .Err
 }

@@ -408,13 +408,20 @@ func TestDesignOffersToOpen(t *testing.T) {
 	mustContain(t, f.calls(t), "rex simple "+name)
 }
 
-func TestKitEditorLeadsThePlaces(t *testing.T) {
+// Go Kit puts editors first. Here terminal workspaces lead, and `$KIT_EDITOR` leads the editors.
+func TestKitEditorLeadsTheEditors(t *testing.T) {
 	f, name := places(t)
+	f.use(t, "rex")
 	f.write(t, "bin/myed", "#!/bin/sh\necho \"myed $*\" >> \"$HOME/calls\"\n", 0o755)
 	f.env = append(f.env, "KIT_EDITOR=myed")
 	s := f.open(t, "open", name)
-	s.wait("from $KIT_EDITOR")
-	s.press("1")
+	s.wait("open in Zed")
+	text := s.text()
+	rex, mine, zed := strings.Index(text, "Rex workspace"), strings.Index(text, "from $KIT_EDITOR"), strings.Index(text, "open in Zed")
+	if rex < 0 || rex > mine || mine > zed {
+		t.Errorf("want Rex, then $KIT_EDITOR, then Zed:\n%s", text)
+	}
+	s.press("/myed\r\r")
 	s.end(0)
 	mustContain(t, f.calls(t), "myed "+filepath.Join("DIR/root", name))
 }

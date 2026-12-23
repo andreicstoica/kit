@@ -50,6 +50,14 @@ pub fn Paint.bold(p: Paint, i: Ink, s: str) -> str {
     if i == .Text { "\x1b[1m$s\x1b[0m" } else { "\x1b[1;${p.sgr(i)}m$s\x1b[0m" }
 }
 
+/// `s` on a bar of color `i`.
+pub fn Paint.badge(p: Paint, i: Ink, s: str) -> str {
+    if !p.on { return s.clone() }
+    let c = i.rgb(p.dark)
+    let text = if p.dark { "30;30;46" } else { "255;255;255" }
+    "\x1b[1;38;2;${text};48;2;${c >> 16};${(c >> 8) & 255};${c & 255}m $s \x1b[0m"
+}
+
 /// An OSC 8 link, which terminals make clickable.
 pub fn Paint.link(p: Paint, url: str) -> str {
     if !p.on { return url.clone() }

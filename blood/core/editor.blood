@@ -37,21 +37,32 @@ priv fn leading(first: OpenTarget, rest: Vec<OpenTarget>) -> Vec<OpenTarget> {
     out
 }
 
-/// Every place that can open a worktree, editors first. Known editors count when their app is
-/// installed, because a command like `code` may belong to another editor. Zed is always offered,
-/// and `$KIT_EDITOR` leads.
+/// Every place that can open a worktree, in the order to offer them: Rex and Herdr, the one from the
+/// config first, then Ghostty, then editors. Known editors count when their app is installed,
+/// because a command like `code` may belong to another editor. Zed is always offered, and
+/// `$KIT_EDITOR` leads the editors.
 pub fn open_targets() -> Vec<OpenTarget> needs { std.sys.Env, std.sys.Fs } {
-    let out: Vec<OpenTarget> = []
+    let editors: Vec<OpenTarget> = []
     for k in known_editors() {
-        if app_exists(k.app) { out.push(editor(k.name, k.binary, k.app, has_program(k.binary))) }
+        if app_exists(k.app) { editors.push(editor(k.name, k.binary, k.app, has_program(k.binary))) }
     }
-    if [t.name.clone() for t in out if t.name == "Zed"].is_empty() { out = leading(editor("Zed", "zed", "Zed.app", has_program("zed")), out) }
+    if [t.name.clone() for t in editors if t.name == "Zed"].is_empty() { editors = leading(editor("Zed", "zed", "Zed.app", has_program("zed")), editors) }
     if std.sys.Env.var_non_empty("KIT_EDITOR") is .Some(mine) && has_program(mine) {
-        out = leading(OpenTarget { name: mine.clone(), desc: "from $$KIT_EDITOR", program: mine.clone() }, out)
+        editors = leading(OpenTarget { name: mine.clone(), desc: "from $$KIT_EDITOR", program: mine.clone() }, editors)
     }
-    if app_exists("Ghostty.app") { out.push(OpenTarget { name: "Ghostty (pick layout next)", desc: "dev workspace, simple (2 tabs) or detailed (5 tabs)", kind: .Ghostty }) }
-    if rex_available() { out.push(OpenTarget { name: "Rex workspace", desc: "native persistent workspace: shell, logs and agents", kind: .Rex }) }
-    if herdr_available() { out.push(OpenTarget { name: "Herdr space", desc: "persistent terminal session, reachable from your phone", kind: .Herdr }) }
+    let places: Vec<OpenTarget> = []
+    if rex_available() { places.push(OpenTarget { name: "Rex workspace", desc: "native persistent workspace: shell, logs and agents", kind: .Rex }) }
+    if herdr_available() { places.push(OpenTarget { name: "Herdr space", desc: "persistent terminal session, reachable from your phone", kind: .Herdr }) }
+    if app_exists("Ghostty.app") { places.push(OpenTarget { name: "Ghostty (pick layout next)", desc: "dev workspace, simple (2 tabs) or detailed (5 tabs)", kind: .Ghostty }) }
+    let backend = try workspace_backend()
+    offered(places, backend is .Ok(b) && b == .Herdr, editors)
+}
+
+/// `places` before `editors`, with Herdr first when the config chose it.
+priv fn offered(places: Vec<OpenTarget>, herdr: bool, editors: Vec<OpenTarget>) -> Vec<OpenTarget> {
+    let out = [t.clone() for t in places if herdr && t.kind == .Herdr]
+    for t in places { if !(herdr && t.kind == .Herdr) { out.push(t.clone()) } }
+    for t in editors { out.push(t.clone()) }
     out
 }
 
@@ -173,4 +184,11 @@ test "the Ghostty script names every tab and quotes paths" {
         let d = gtab_script("a", "/w/a", ["shell", "frontend", "backend", "celery", "logs"], "x")
         assert d.contains("cfgSplit2 to \"/w/a/frontend/admin\"") && d.contains("set_tab_title:celery")
     }
+}
+
+test "terminal workspaces come before Ghostty, and editors come last" {
+    let places: Vec<OpenTarget> = [OpenTarget { name: "Rex", desc: "", kind: .Rex }, OpenTarget { name: "Herdr", desc: "", kind: .Herdr }, OpenTarget { name: "Ghostty", desc: "", kind: .Ghostty }]
+    let editors: Vec<OpenTarget> = [OpenTarget { name: "Zed", desc: "" }]
+    assert [t.name.clone() for t in offered(places, false, editors)] == ["Rex", "Herdr", "Ghostty", "Zed"]
+    assert [t.name.clone() for t in offered(places, true, editors)] == ["Herdr", "Rex", "Ghostty", "Zed"]
 }

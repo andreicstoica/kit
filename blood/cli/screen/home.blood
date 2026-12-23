@@ -85,8 +85,17 @@ priv fn actions(name: str, parked: bool) -> Vec<(str, str)> {
     out
 }
 
-priv fn action_picker(name: str, parked: bool) -> Picker {
-    Picker.new("bkit lineup · ${name}", [Choice { name: x.0.clone(), row: [inked(fit(x.0, 9), .Text), inked(x.1, .Dim)] } for x in actions(name, parked)])
+/// Whether `action` has nothing to work on. It keeps its place, so that a digit always means the same.
+priv fn pointless(action: str, idle: bool) -> bool { idle && (action == "pause" || action == "restart") }
+
+priv fn action_picker(name: str, parked: bool, idle: bool) -> Picker {
+    Picker.new("bkit lineup · ${name}", [Choice { name: x.0.clone(), row: if pointless(x.0, idle) { [inked(fit(x.0, 9), .Dim), inked("nothing is running", .Dim)] } else { [inked(fit(x.0, 9), .Text), inked(x.1, .Dim)] } } for x in actions(name, parked)])
+}
+
+/// Whether the lineup has seen that nothing runs for the chosen worktree.
+priv fn Home.idle(h: Home) -> bool {
+    if h.roster.board is .Some(b) { for k in b.kits { if k.name == h.chosen { return !k.services.is_empty() && k.running() == 0 } } }
+    false
 }
 
 priv fn Home.look(h: Home) -> Ask { if h.item == "design" { Ask.Names } else { Ask.Survey { dir: h.dir.clone() } } }
@@ -125,7 +134,7 @@ pub fn Home.key(mut h: Home, k: Key) -> Reply {
             .Look(ask) => .Do(ask.clone())
             .Open(name) => {
                 h.chosen = name.clone()
-                h.picker = action_picker(name, h.roster.parked)
+                h.picker = action_picker(name, h.roster.parked, h.idle())
                 h.page = .Act
                 .Redraw
             }
@@ -135,7 +144,9 @@ pub fn Home.key(mut h: Home, k: Key) -> Reply {
             .Redraw => .Redraw
             .Cancel => { h.page = .Lineup; .Redraw }
             .Chose(i) => {
-                h.item = actions(h.chosen, h.roster.parked)[i].0.clone()
+                let action = actions(h.chosen, h.roster.parked)[i].0.clone()
+                if pointless(action, h.idle()) { return .Nothing }
+                h.item = action
                 if h.item != "play" && h.item != "pause" { return h.settle(h.chosen.clone()) }
                 h.page = .Waiting
                 .Do(h.look())
@@ -342,4 +353,6 @@ test "lineup leads to the actions for the selected worktree, and back" {
 test "the lineup offers what fits the worktree" {
     assert [a.0.clone() for a in actions("master", false)] == ["play", "pause", "restart", "log", "links", "open"]
     assert [a.0.clone() for a in actions("otter", true)].contains("resume")
+    assert pointless("restart", true) && pointless("pause", true) && !pointless("play", true) && !pointless("restart", false)
+    assert text_of_lines(action_picker("otter", false, true).lines(100, 30)).contains("restart  nothing is running")
 }
