@@ -185,6 +185,23 @@ func TestDoctorShowsChecksAsTheyFinish(t *testing.T) {
 	}
 }
 
+// Go Kit's completion file stays behind when kit is updated, and only a new one works with this kit.
+func TestDoctorFindsGoKitsCompletion(t *testing.T) {
+	t.Parallel()
+	f := clinic(t)
+	f.mkdir(t, "home/.zfunc")
+	write := func(bin string) {
+		f.write(t, "home/.zfunc/_kit", f.ok(t, bin, "completion", "zsh"), 0o644)
+	}
+	write(f.kit)
+	file := f.dir + "/home/.zfunc/_kit"
+	mustContain(t, normalize(f.run(t, f.bkit, "root", "doctor").out), "fix: kit completion zsh > "+file)
+	write(f.bkit)
+	if out := f.run(t, f.bkit, "root", "doctor").out; strings.Contains(out, "completion") {
+		t.Errorf("its own file is reported too:\n%s", out)
+	}
+}
+
 func TestDoctorFromTheMenu(t *testing.T) {
 	t.Parallel()
 	f := clinic(t)

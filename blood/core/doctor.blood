@@ -23,15 +23,15 @@ pub struct Finding { health: Health, name: str, detail: str = "", fix: str = "",
 /// The checks in the order in which `kit setup` acts on them: Homebrew installs the rest, and
 /// cloning master needs Git, GitHub and Yarn.
 @derive(Copy, Eq)
-pub enum Check { Brew, BrewPath, KitPath, Git, Gh, NodeYarn, Python, Uv, Ruff, Redis, RabbitMq, Postgres, Ghostty, Herdr, Rex, Editors, LiftoffRepo, KitConfig, Graphite, Cleanups }
+pub enum Check { Brew, BrewPath, KitPath, Git, Gh, NodeYarn, Python, Uv, Ruff, Redis, RabbitMq, Postgres, Ghostty, Herdr, Rex, Editors, LiftoffRepo, KitConfig, Completion, Graphite, Cleanups }
 
 pub fn all_checks() -> Vec<Check> {
-    [.Brew, .BrewPath, .KitPath, .Git, .Gh, .NodeYarn, .Python, .Uv, .Ruff, .Redis, .RabbitMq, .Postgres, .Ghostty, .Herdr, .Rex, .Editors, .LiftoffRepo, .KitConfig, .Graphite, .Cleanups]
+    [.Brew, .BrewPath, .KitPath, .Git, .Gh, .NodeYarn, .Python, .Uv, .Ruff, .Redis, .RabbitMq, .Postgres, .Ghostty, .Herdr, .Rex, .Editors, .LiftoffRepo, .KitConfig, .Completion, .Graphite, .Cleanups]
 }
 
 /// The same checks by the names they report, which is how they are listed.
 pub fn listed_checks() -> Vec<Check> {
-    [.Brew, .BrewPath, .Cleanups, .Editors, .Gh, .Ghostty, .Git, .Graphite, .Herdr, .KitConfig, .KitPath, .LiftoffRepo, .NodeYarn, .Postgres, .Python, .RabbitMq, .Redis, .Rex, .Ruff, .Uv]
+    [.Brew, .BrewPath, .Cleanups, .Completion, .Editors, .Gh, .Ghostty, .Git, .Graphite, .Herdr, .KitConfig, .KitPath, .LiftoffRepo, .NodeYarn, .Postgres, .Python, .RabbitMq, .Redis, .Rex, .Ruff, .Uv]
 }
 
 test "every check is listed" {
@@ -189,9 +189,23 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
             if !exists(dir) { return warn("kit-config", "missing: ${dir}", "run `kit setup` (creates it)") }
             ok("kit-config", dir)
         }
+        .Completion => check_completion()
         .Graphite => check_graphite(k.layout)
         .Cleanups => check_cleanups(k.config, { w => half_washed(k.config, k.layout, w) })
     }
+}
+
+/// A completion script that Go Kit wrote to a file asks the program for a command that is gone, and
+/// then completes nothing.
+priv fn check_completion() -> Finding needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.home_dir() ?? "/"
+    for place in [("zsh", "${home}/.zfunc/_kit"), ("zsh", "/opt/homebrew/share/zsh/site-functions/_kit"), ("fish", "${home}/.config/fish/completions/kit.fish")] {
+        let got = try read_file(place.1)
+        if got is .Ok(text) && text.contains("__complete") {
+            return warn("completion", "${place.1} is from the Go version and completes nothing", "kit completion ${place.0} > ${place.1}")
+        }
+    }
+    skip("completion")
 }
 
 priv fn check_brew() -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
