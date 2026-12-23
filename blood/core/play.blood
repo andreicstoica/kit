@@ -184,15 +184,10 @@ pub fn orphan_workers(c: Config) -> Vec<str> needs { std.sys.Env, std.sys.Fs, st
 }
 
 /// Backend services need a database that Kit has finished creating.
-priv fn check_database(c: Config, plan: PlayPlan) fails { Problem } {
+priv fn check_database(c: Config, plan: PlayPlan) needs { std.sys.Env } fails { Problem } {
     if ![s for s in plan.services if s.is_backend()].is_empty() && c.find(plan.name) is .Some(w) {
-        let n = plan.name
-        if w.database_uncertain {
-            fail Problem { message: "database creation for ${n} is unverified; check it, then remove database_create_intent from config.toml" }
-        }
-        if w.database_deferred {
-            fail Problem { message: "${n} has an unprovisioned database; run `bkit db ${n} --mode empty` or `bkit db ${n} --mode copy` before starting backend services" }
-        }
+        let why = unready(w)
+        if !why.is_empty() { fail Problem { message: why } }
     }
 }
 

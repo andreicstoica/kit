@@ -75,17 +75,22 @@ priv fn matches(k: Checkout, w: Worktree) -> bool needs { std.sys.Fs } {
 }
 
 /// Cleans what is left of `name`, after looking again under its lock.
-pub fn reconcile(l: Layout, name: str, hear: |str| -> ())
+/// `halt` takes effect between two steps.
+pub fn reconcile(l: Layout, name: str, halt: || -> bool, hear: |str| -> ())
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
-    let held = lock_workspace("database:${name}")?
-    let done = try reconcile_locked(l, name, hear)
-    unlock(move held)
+    let held = lock_database(name)?
+    let done = try reconcile_locked(l, name, halt, hear)
+    held.release()
     done?
 }
 
-priv fn reconcile_locked(l: Layout, name: str, hear: |str| -> ())
+priv fn go_on(halt: || -> bool) fails { Problem } {
+    if halt() { fail Problem { message: "stopped; run `bkit reconcile` again to finish" } }
+}
+
+priv fn reconcile_locked(l: Layout, name: str, halt: || -> bool, hear: |str| -> ())
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
@@ -95,14 +100,19 @@ priv fn reconcile_locked(l: Layout, name: str, hear: |str| -> ())
     let .Some(o) = found else { fail Problem { message: "${name} has a worktree again, or its record is already gone" } }
     if !o.kept.is_empty() { fail Problem { message: o.kept.clone() } }
     let w = c.find(name) ?? Worktree { name: name.clone() }
+    go_on(halt)?
     // First, because a session that cannot be closed must keep its record.
     if o.resources.contains("terminal session") { close_workspaces(name, if w.path.is_empty() { l.new_path(name) } else { w.path.clone() })? }
+    go_on(halt)?
     if !o.git_path.is_empty() {
         run_logged(wash_log()?, l.master, ["git", "worktree", "remove", "--force", o.git_path.clone()], { => false }, hear)?
     }
+    go_on(halt)?
     stop_everything(name, w.slot, hear)?
+    go_on(halt)?
     remove_run_dir(name)?
     if o.resources.contains("gtab") { for f in l.tab_files(c, name) { remove_file(f)? } }
+    go_on(halt)?
     if o.database is .Some(d) { drop_database(l, name, if w.path.is_empty() { l.new_path(name) } else { w.path.clone() }, d, wash_log()?, hear)? }
     forget_worktree(name)?
 }

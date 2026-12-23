@@ -10,7 +10,7 @@ priv fn yes_to(question: str) -> bool needs { std.sys.Stdio } fails { std.sys.Io
 }
 
 priv fn reconcile(c: kitcore.Config, l: kitcore.Layout, yes: bool, p: Paint)
-    needs { Machine, std.sys.Stdio }
+    needs { Machine, std.sys.Signals, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
     let all = kitcore.find_orphans(c, l)?
@@ -27,24 +27,37 @@ priv fn reconcile(c: kitcore.Config, l: kitcore.Layout, yes: bool, p: Paint)
     for o in all {
         if !o.kept.is_empty() { say("  ${o.name} is left alone: ${o.kept}")? }
     }
-    // A database that could not be ruled out is a failure, not a choice.
-    let unsure = [o.name.clone() for o in all if o.kept.starts_with("cannot tell which database")]
     if !ours.is_empty() && !yes {
         if !interactive() { fail kitcore.Problem { message: "nothing was changed; add --yes to clean these records" } }
         if !yes_to("Clean these orphaned records? Their branches are kept.")? { return }
     }
+    // Not before the question, which ctrl+c has to end.
+    let stop = Interrupts.watch()
+    let went = try reconcile_each(l, ours, stop, p)
+    let stopped = stop.came()
+    Interrupts.close(move stop)
+    let failed = went?
+    if stopped { fail kitcore.Problem { message: "stopped; run `bkit reconcile` again to go on" } }
+    if failed > 0 { fail kitcore.Problem { message: "${kitcore.count(failed, "record")} could not be cleaned" } }
+    let kept = [o.name.clone() for o in all if !o.kept.is_empty()]
+    if !kept.is_empty() { fail kitcore.Problem { message: "left alone, for the reasons above: ${std.text.join(kept, ", ")}" } }
+}
+
+/// Cleans one after the other, and returns how many failed.
+priv fn reconcile_each(l: kitcore.Layout, ours: Vec<kitcore.Orphan>, stop: Interrupts, p: Paint) -> u64
+    needs { Machine, std.sys.Signals, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
     let failed: u64 = 0
     for o in ours {
-        let went = try kitcore.reconcile(l, o.name, { line => say_line(o.name, line, p) })
+        if stop.came() { break }
+        let went = try kitcore.reconcile(l, o.name, { => stop.came() }, { line => say_line(o.name, line, p) })
         match went {
-            .Ok(_) => {
-                say(p.ink(.Ok, "✓ cleaned ${o.name}"))?
-            }
+            .Ok(_) => say(p.ink(.Ok, "✓ cleaned ${o.name}"))?
             .Err(e) => { failed = failed + 1; say(p.ink(.Err, "✗ ${o.name}: ${e.message}"))? }
         }
     }
-    if failed > 0 { fail kitcore.Problem { message: "${kitcore.count(failed, "record")} could not be cleaned" } }
-    if !unsure.is_empty() { fail kitcore.Problem { message: "start Postgres and run this again for ${std.text.join(unsure, ", ")}" } }
+    failed
 }
 
 priv fn say_line(name: str, line: str, p: Paint) needs { std.sys.Stdio } {

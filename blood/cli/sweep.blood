@@ -20,7 +20,7 @@ priv fn run_sweep(d: Desk, known: Option<kitcore.Finds>, p: Paint)
 
 /// Without a screen, only what nothing speaks against is washed.
 priv fn sweep(c: kitcore.Config, l: kitcore.Layout, yes: bool, p: Paint)
-    needs { Machine, std.tasks.Tasks, std.sys.FsSys, std.sys.Stdio }
+    needs { Machine, std.tasks.Tasks, std.sys.Signals, std.sys.FsSys, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
     let here = std.sys.cwd()?
@@ -48,14 +48,29 @@ priv fn sweep(c: kitcore.Config, l: kitcore.Layout, yes: bool, p: Paint)
     if !yes {
         fail kitcore.Problem { message: if safe.is_empty() { "nothing was removed; run `bkit wash --merged` in a terminal to decide" } else { "nothing was removed; add --yes to wash the ${safe.len()} marked ✓" } }
     }
-    let failed: u64 = 0
-    for f in safe {
-        let .Some(seen) = f.scan.clone() else { continue }
-        let o = kitcore.wash_again(l, seen, here, { => false }, { move _ => })
-        if o.result != .Washed { failed = failed + 1 }
-        print(printed(outcome_lines([o.clone()]), p))?
-    }
+    let stop = Interrupts.watch()
+    let went = try sweep_each(l, safe, here, stop, p)
+    let stopped = stop.came()
+    Interrupts.close(move stop)
+    let failed = went?
+    if stopped { fail kitcore.Problem { message: "stopped; run `bkit wash --merged --yes` again to go on" } }
     if failed > 0 { fail kitcore.Problem { message: "${kitcore.count(failed, "worktree")} could not be washed" } }
     // Then nothing could be judged, which a script should not take for "nothing to do".
     if safe.is_empty() && !finds.warnings.is_empty() { fail kitcore.Problem { message: "nothing was removed, because not everything could be checked" } }
+}
+
+/// Washes one after the other, and returns how many failed.
+priv fn sweep_each(l: kitcore.Layout, safe: Vec<kitcore.Finished>, here: str, stop: Interrupts, p: Paint) -> u64
+    needs { Machine, std.sys.Signals, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let failed: u64 = 0
+    for f in safe {
+        if stop.came() { break }
+        let .Some(seen) = f.scan.clone() else { continue }
+        let o = kitcore.wash_again(l, seen, here, { => stop.came() }, { move _ => })
+        if o.result != .Washed { failed = failed + 1 }
+        print(printed(outcome_lines([o.clone()]), p))?
+    }
+    failed
 }

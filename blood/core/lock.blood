@@ -59,6 +59,28 @@ pub fn lock_workspace(key: str) -> std.os.Fd
     poll_lock(std.path.join(dir, lock_name(key)), 15000, 20, "workspace \"${key}\" is busy; retry after the other operation completes")?
 }
 
+/// What has to be held to create, provision or remove a worktree: the lock that Go Kit takes for
+/// its name, and one for its database, because `a-b` and `a_b` lead to the same one.
+pub struct DatabaseLock { worktree: std.os.Fd, database: std.os.Fd }
+
+pub fn lock_database(name: str) -> DatabaseLock
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock }
+    fails { Problem }
+{
+    let worktree = lock_workspace("database:${name}")?
+    let got = try lock_workspace("own-database:${database_name(name)}")
+    match move got {
+        .Ok(database) => DatabaseLock { worktree: move worktree, database: move database }
+        .Err(e) => { unlock(move worktree); fail e }
+    }
+}
+
+pub fn DatabaseLock.release(move d: DatabaseLock) needs { std.sys.Fs } {
+    let DatabaseLock { worktree, database } = move d
+    unlock(move database)
+    unlock(move worktree)
+}
+
 pub fn unlock(move fd: std.os.Fd) needs { std.sys.Fs } { std.sys.Fs.close_quiet(move fd) }
 
 test "lock names match Go" {

@@ -27,8 +27,15 @@ priv fn report(news: Vec<kitcore.Update>, p: Paint) -> bool needs { std.sys.Stdi
 }
 
 /// The port slot of a configured worktree.
-priv fn slot_of(c: kitcore.Config, name: str) -> u64 fails { kitcore.Problem } {
-    let .Some(slot) = c.slot_for(name) else { fail kitcore.Problem { message: "${name} has no kit slot yet; run `bkit adopt ${name}` first" } }
+priv fn slot_of(c: kitcore.Config, name: str) -> u64 needs { std.sys.Env } fails { kitcore.Problem } {
+    let .Some(slot) = c.slot_for(name) else {
+        // A setup that failed never got one.
+        if c.find(name) is .Some(w) && w.cleanup_pending {
+            let why = kitcore.unready(w)
+            fail kitcore.Problem { message: if why.is_empty() { "the setup of ${name} was never finished; remove the worktree with `bkit wash ${name}`" } else { why } }
+        }
+        fail kitcore.Problem { message: "${name} has no kit slot yet; run `bkit adopt ${name}` first" }
+    }
     slot
 }
 

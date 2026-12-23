@@ -73,8 +73,11 @@ priv fn wash_plan(s: kitcore.WashScan) -> Vec<Vec<Bit>> {
         if s.changes.len() > NAMED { out.push([inked("    and ${s.changes.len() - NAMED} more", .Dim)]) }
     }
     if lost.is_empty() {
-        let why = if s.commits == 0 { "it has no work of its own" } else { "${s.main} has the content of its ${kitcore.count(s.commits, "commit")}" }
-        out.push([strong("✓ ", .Ok), inked("nothing would be lost: no uncommitted changes, and ${why}", .Text)])
+        let landed = "${s.main} has the content of its ${kitcore.count(s.commits, "commit")}"
+        let drops = if s.database is .Some(d) { d.oid > 0 } else { false }
+        let why = if drops && s.commits > 0 { "its code has landed: no uncommitted changes, and ${landed}" }
+            else { "nothing ${if drops { "else " } else { "" }}would be lost: no uncommitted changes, and ${if s.commits == 0 { "it has no work of its own" } else { landed }}" }
+        out.push([strong("✓ ", .Ok), inked(why, .Text)])
     }
     if !s.fetched { out.push([inked("  ${s.main} could not be fetched, so this may be out of date", .Warn)]) }
     out.push([])

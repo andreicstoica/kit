@@ -254,24 +254,29 @@ priv fn check_graphite(l: Layout) -> Finding needs { std.sys.Env, std.sys.Fs, st
     ok("graphite", "${count(gone.len(), "branch record")} with no Git branch; `gt` hides them, so nothing needs doing")
 }
 
-/// A `wash` that was started and not finished, with the command that finishes each.
-priv fn check_cleanups(c: Config) -> Finding {
-    let left = [w.clone() for w in c.worktrees if w.cleanup_pending]
+/// Removals and databases that were started and not finished, with what finishes each.
+priv fn check_cleanups(c: Config) -> Finding needs { std.sys.Env } {
+    let left = [w.clone() for w in c.worktrees if w.cleanup_pending || w.database_uncertain || (w.database_deferred && !w.database_name.is_empty())]
     left.sort_by { a, b => a.name.cmp(b.name) }
     if left.is_empty() { return skip("cleanups") }
     let fix: Vec<str> = []
     for w in left {
-        fix.push("bkit wash ${w.name}")
+        if w.database_uncertain { fix.push(uncertain(w)) }
+        else if w.cleanup_pending || !w.database_proven { fix.push("bkit wash ${w.name}") }
+        else { fix.push("bkit db ${w.name} --mode empty, or --mode copy, to start it over; bkit wash ${w.name} to remove it") }
     }
     warn("cleanups", "unfinished: ${std.text.join([w.name.clone() for w in left], ", ")}", std.text.join(fix, "\n"))
 }
 
-test "each unfinished cleanup names the command that finishes it" {
-    let c = Config.parse("[worktrees.a]\ncleanup_pending = true\n[worktrees.b]\ncleanup_pending = true\n[worktrees.b.cleanup]\ndrop_db = true\n[worktrees.c]\ncleanup_pending = true\ndatabase_name = \"liftoff_c\"\n[worktrees.d]\nslot = 1\n")?
-    let f = check_cleanups(c)
-    assert f.health == .Warn && f.detail == "unfinished: a, b, c"
-    assert f.fix == "bkit wash a\nbkit wash b\nbkit wash c"
-    assert check_cleanups(Config.parse("")?).health == .Skip
+test "each unfinished cleanup and database names what finishes it" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("KIT_STATE_DIR", "/s")])?) } {
+        let c = Config.parse("[worktrees.a]\ncleanup_pending = true\n[worktrees.b]\ndatabase_deferred = true\ndatabase_name = \"liftoff_b\"\ndatabase_identity = { cluster_id = \"1\", oid = 2 }\n[worktrees.c]\ncleanup_pending = true\ndatabase_create_intent = { name = \"liftoff_c\", cluster_id = \"1\" }\n[worktrees.d]\ndatabase_deferred = true\n")?
+        let f = check_cleanups(c)
+        assert f.health == .Warn && f.detail == "unfinished: a, b, c"
+        let fix = [x.clone() for x in f.fix.lines()]
+        assert fix.len() == 3 && fix[0] == "bkit wash a" && fix[1].starts_with("bkit db b --mode empty") && fix[2].contains("remove database_create_intent of c")
+        assert check_cleanups(Config.parse("")?).health == .Skip
+    }
 }
 
 /// What `--self-test` tries on top of the checks: whether Kit can reach the repository, its own

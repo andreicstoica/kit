@@ -29,7 +29,7 @@ pub struct DatabaseFate {
     note: str = ""
 }
 
-priv struct Identity { cluster: str, oid: u64 }
+priv struct Identity { cluster: str, oid: u64, renamed: bool }
 
 priv fn sql_text(v: str) -> str { "'${std.text.replace(v, "'", "''")}'" }
 priv fn sql_name(v: str) -> str { "\"${std.text.replace(v, "\"", "\"\"")}\"" }
@@ -62,27 +62,28 @@ priv fn what_went_wrong(text: str) -> str {
     if error.is_empty() { last } else { error }
 }
 
-/// The server's ID, with that of the database that `which` selects.
-priv fn identity_where(which: str) -> Identity needs { std.sys.Env, std.sys.Process } fails { Problem } {
-    let query = "SELECT (pg_catalog.pg_control_system()).system_identifier::text, COALESCE((SELECT oid::text FROM pg_catalog.pg_database WHERE ${which}), '')"
+/// Which database is called `db`, and whether the one with the ID `known` has another name. One
+/// question, because a second one could reach another server.
+priv fn identity_of(db: str, known: u64) -> Identity needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    let query = "SELECT (pg_catalog.pg_control_system()).system_identifier::text, COALESCE((SELECT oid::text FROM pg_catalog.pg_database WHERE datname = ${sql_text(db)}), ''), (SELECT count(*) FROM pg_catalog.pg_database WHERE oid = ${known} AND datname <> ${sql_text(db)})"
     let asked = try ask_postgres(query, ANSWER_NS)
     let .Ok(answer) = asked else {
         let why = if asked is .Err(e) { e.message.clone() } else { "" }
-        fail Problem { message: "cannot tell which database is which: ${why}\nThis needs a role that may run pg_control_system()." }
+        fail Problem { message: "cannot tell which database is which: ${why}\n${if why.contains("permission denied") { "This needs a role that may run pg_control_system()." } else { "If it is not running, start Postgres and try again." }}" }
     }
     read_identity(answer)?
 }
 
 priv fn read_identity(answer: str) -> Identity fails { Problem } {
     let parts = answer.split("\t")
-    // Without a database, the trailing tab may be trimmed with the newline.
     let cluster = parts[0].trim().clone()
-    let oid = if parts.len() > 1 { parts[1].trim().clone() } else { "" }
-    if parts.len() > 2 || !is_number(cluster) || cluster == "0" { fail Problem { message: "Postgres gave no usable server ID" } }
-    if oid.is_empty() { return Identity { cluster, oid: 0 } }
+    if parts.len() != 3 || !is_number(cluster) || cluster == "0" || !is_number(parts[2].trim()) { fail Problem { message: "Postgres gave no usable server ID" } }
+    let oid = parts[1].trim().clone()
+    let renamed = parts[2].trim() != "0"
+    if oid.is_empty() { return Identity { cluster, oid: 0, renamed } }
     let n = std.num.parse_i64(oid) ?? 0
     if !is_number(oid) || n <= 0 || n > 4294967295 { fail Problem { message: "Postgres gave no usable database ID" } }
-    Identity { cluster, oid: n.to_u64() }
+    Identity { cluster, oid: n.to_u64(), renamed }
 }
 
 priv fn is_number(s: str) -> bool {
@@ -90,8 +91,6 @@ priv fn is_number(s: str) -> bool {
     for c in s.chars() { if c < '0' || c > '9' { return false } }
     true
 }
-
-priv fn identity_of(db: str) -> Identity needs { std.sys.Env, std.sys.Process } fails { Problem } { identity_where("datname = ${sql_text(db)}")? }
 
 /// Whether `db` can never belong to a worktree.
 priv fn is_shared_database(db: str) -> bool { !db.starts_with("liftoff_") || db.len() == "liftoff_".len() }
@@ -118,7 +117,10 @@ pub fn Layout.other_claim(l: Layout, c: Config, name: str, path: str, db: str) -
         if w.database_name == db || (w.database_name.is_empty() && database_name(w.name) == db) { return .Some(w.name.clone()) }
     }
     let ours = real_path(path)
-    for k in l.checkouts() {
+    let all = l.checkouts()
+    // Master is always one of them.
+    if all.is_empty() { fail Problem { message: "git cannot list the worktrees of ${l.master}, so nobody can tell who uses ${db}" } }
+    for k in all {
         if k.bare || real_path(k.path) == ours { continue }
         if database_setting(k.path)? is .Named(v) && v == db { return .Some(if real_path(k.path) == real_path(l.master) { "master" } else { k.name() }) }
     }
@@ -150,18 +152,18 @@ pub fn Layout.database_fate(l: Layout, c: Config, w: Worktree, path: str) -> Dat
         match says {
             .Named(v) => if v != db && !v.is_empty() { return DatabaseFate {} } else if v.is_empty() { return unproven(w.name, db)? }
             .Unset => {
-                let there = try identity_of(db)
+                let there = try identity_of(db, 0)
                 return DatabaseFate { note: if there is .Ok(i) && i.oid > 0 { "database ${db} stays, because ${w.name} does not use it" } else { "" } }
             }
             .NoFile => return unproven(w.name, db)?
         }
     }
     if l.other_claim(c, w.name, path, db)? is .Some(who) { fail Problem { message: "database ${db} is also claimed by ${who}, so ${w.name} was left alone; give ${who} another one first" } }
-    let now = identity_of(db)?
+    let now = identity_of(db, w.database_oid)?
     if w.database_proven {
         if now.cluster != w.database_cluster { fail Problem { message: "${db} was created on another Postgres server than the one that answers now; connect to that one, then try again" } }
         if now.oid != 0 && now.oid != w.database_oid { fail Problem { message: "${db} is no longer the database that Kit created for ${w.name}, so nothing was removed. ${keep_it(w.name)}" } }
-        if now.oid == 0 && identity_where("oid = ${w.database_oid}")?.oid != 0 { fail Problem { message: "the database of ${w.name} was renamed; it is no longer called ${db}, so nothing was removed. ${keep_it(w.name)}" } }
+        if now.renamed { fail Problem { message: "the database of ${w.name} was renamed; it is no longer called ${db}, so nothing was removed. ${keep_it(w.name)}" } }
     } else if now.oid == 0 {
         // Nothing to drop, and nothing to remember.
         return DatabaseFate {}
@@ -171,18 +173,29 @@ pub fn Layout.database_fate(l: Layout, c: Config, w: Worktree, path: str) -> Dat
 
 /// Nothing says whose `db` is. That matters only if it exists.
 priv fn unproven(name: str, db: str) -> DatabaseFate needs { std.sys.Env, std.sys.Process } fails { Problem } {
-    if identity_of(db)?.oid == 0 { return DatabaseFate {} }
+    if identity_of(db, 0)?.oid == 0 { return DatabaseFate {} }
     fail Problem { message: "database ${db} exists, but nothing proves that it belongs to ${name}, so nothing was removed. ${keep_it(name)}" }
 }
 
-/// How to go on without the database. Both Kits follow it.
+/// How to go on without the database. `kit wash` does not follow it, because it writes its own choice there.
 priv fn keep_it(name: str) -> str needs { std.sys.Env } {
-    "To remove ${name} and keep the database, set drop_db = false under [worktrees.${name}.cleanup] in ${config_path()}."
+    "To remove ${name} and keep the database, set drop_db = false under [${worktree_key(name)}.cleanup] in ${config_path()}, then run `bkit wash ${name}`."
+}
+
+/// Why the backend of `w` cannot start yet and what to do about it, or nothing.
+pub fn unready(w: Worktree) -> str needs { std.sys.Env } {
+    let n = w.name
+    if w.database_uncertain { return uncertain(w) }
+    if !w.database_deferred { return "" }
+    if w.cleanup_pending || (!w.database_name.is_empty() && !w.database_proven) { return "the database of ${n} was never finished; remove the worktree with `bkit wash ${n}`" }
+    let how = "`bkit db ${n} --mode empty` or `bkit db ${n} --mode copy`"
+    if w.database_proven { return "the database of ${n} was never finished; start it over with ${how}" }
+    "${n} has an unprovisioned database; run ${how} before starting backend services"
 }
 
 priv fn uncertain(w: Worktree) -> str needs { std.sys.Env } {
     let db = if w.intent_name.is_empty() { database_name(w.name) } else { w.intent_name.clone() }
-    "creating database ${db} for ${w.name} was never confirmed, so bkit neither uses nor drops it. Look for it on the Postgres server and drop it there if it exists, then remove database_create_intent of ${w.name} from ${config_path()}"
+    "creating database ${db} for ${w.name} was never confirmed, so bkit neither uses nor drops it. Look for it on the Postgres server and drop it there if it exists, then remove database_create_intent of ${w.name} from ${config_path()}. After that, `bkit wash ${w.name}` can remove the worktree."
 }
 
 /// Changes a worktree's record, if its database is still as `was` has it.
@@ -233,7 +246,7 @@ priv fn create_database(name: str, what: Database, allow_dump: bool, log: str, h
     let w = recorded(name)?
     if w.database_uncertain { fail Problem { message: uncertain(w) } }
     if w.database_proven || !w.database_name.is_empty() { fail Problem { message: "${name} already has a database" } }
-    let before = identity_of(db)?
+    let before = identity_of(db, 0)?
     if before.oid != 0 { fail Problem { message: "database ${db} already exists and nothing says that it belongs to ${name}, so it was left alone" } }
     change_ownership(w, [("database_deferred", "true"), ("database_create_intent.name", toml_text(db)), ("database_create_intent.cluster_id", toml_text(before.cluster))], [])?
 
@@ -269,7 +282,7 @@ priv fn settle_creation(name: str, ended: Ended, hint: str)
 {
     let w = recorded(name)?
     let why = match ended { .Done => "", .Refused(s) => s.clone(), .Unknown(s) => fail Problem { message: "${s}\n${uncertain(w)}" } }
-    let asked = try identity_of(w.intent_name)
+    let asked = try identity_of(w.intent_name, 0)
     let .Ok(now) = asked else { fail Problem { message: "${why}\n${uncertain(w)}".trim().clone() } }
     // Another server, or not what the end of the command says: someone else is at work here.
     if now.cluster != w.intent_cluster || (now.oid == 0) != (ended is .Refused(_)) { fail Problem { message: "${why}\n${uncertain(w)}".trim().clone() } }
@@ -277,7 +290,8 @@ priv fn settle_creation(name: str, ended: Ended, hint: str)
         change_ownership(w, [], ["database_create_intent"])?
         fail Problem { message: "${why}${hint}" }
     }
-    change_ownership(w, [("database_name", toml_text(w.intent_name)), ("database_identity.cluster_id", toml_text(now.cluster)), ("database_identity.oid", "${now.oid}")], ["database_create_intent"])?
+    let claimed = try change_ownership(w, [("database_name", toml_text(w.intent_name)), ("database_identity.cluster_id", toml_text(now.cluster)), ("database_identity.oid", "${now.oid}")], ["database_create_intent"])
+    if claimed is .Err(e) { fail Problem { message: "${e.message}\n${uncertain(w)}" } }
 }
 
 /// The backend may start from now on.
@@ -307,8 +321,8 @@ priv fn drop_database(l: Layout, name: str, path: str, own: OwnDatabase, log: st
     // One session checks and drops, so that a connection setting that changes in between cannot
     // lead the drop to another server.
     let db = sql_text(own.name)
-    let check = "DO $$kit$$ BEGIN IF (SELECT system_identifier::text FROM pg_catalog.pg_control_system()) <> ${sql_text(own.cluster)} OR EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = ${db} AND oid <> ${own.oid}) OR EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE oid = ${own.oid} AND datname <> ${db}) THEN RAISE EXCEPTION 'Kit PostgreSQL ownership changed; refusing database cleanup'; END IF; END $$kit$$"
-    match run_postgres(log, in_postgres([check, "DROP DATABASE IF EXISTS ${sql_name(own.name)}"]), Gauge.none(), { => false }, hear) {
+    let check = "BEGIN IF (SELECT system_identifier::text FROM pg_catalog.pg_control_system()) <> ${sql_text(own.cluster)} OR EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = ${db} AND oid <> ${own.oid}) OR EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE oid = ${own.oid} AND datname <> ${db}) THEN RAISE EXCEPTION 'Kit PostgreSQL ownership changed; refusing database cleanup'; END IF; END"
+    match run_postgres(log, in_postgres(["DO ${sql_text(check)}", "DROP DATABASE IF EXISTS ${sql_name(own.name)}"]), Gauge.none(), { => false }, hear) {
         .Done => {}
         .Refused(why) | .Unknown(why) => {
             let hint = if why.contains("being accessed by other users") { "\nClose what is still connected to it." } else { "" }
@@ -325,9 +339,9 @@ pub fn provision(l: Layout, name: str, what: Database, allow_dump: bool, halt: |
 {
     validate(name)?
     if database_name(name).len() > 63 { fail Problem { message: "${name} is too long for a database of its own (max 55 characters)" } }
-    let held = lock_workspace("database:${name}")?
+    let held = lock_database(name)?
     let done = try provision_locked(l, name, what, allow_dump, halt, hear)
-    unlock(move held)
+    held.release()
     done?
 }
 
@@ -339,7 +353,8 @@ priv fn provision_locked(l: Layout, name: str, what: Database, allow_dump: bool,
     let w = recorded(name)?
     let db = database_name(name)
     if w.database_uncertain { fail Problem { message: uncertain(w) } }
-    if w.database_proven || !w.database_name.is_empty() { fail Problem { message: "${name} already has a database" } }
+    let unfinished = w.database_proven && w.database_deferred
+    if !unfinished && (w.database_proven || !w.database_name.is_empty()) { fail Problem { message: "${name} already has a database" } }
     if w.cleanup_pending { fail Problem { message: "${name} is being removed; finish that with `bkit wash ${name}`" } }
     if !w.database_deferred { fail Problem { message: "${name} was not created with a database of its own, so there is none to create" } }
     let path = l.path_of(c, name)?
@@ -349,9 +364,20 @@ priv fn provision_locked(l: Layout, name: str, what: Database, allow_dump: bool,
     make_dirs(run_dir(name))?
     let log = std.path.join(run_dir(name), "database.log")
     write_private(log, "")?
+    // A run that was killed got this far, and the backend never had it.
+    if unfinished { discard(l, w, path, log)? }
     let went = try { create_database(name, what, allow_dump, log, halt, hear)?; database_is_ready(name)? }
     let .Err(e) = went else { return }
     fail Problem { message: "${e.message}${undo_provision(l, name, path, log)}" }
+}
+
+/// Drops a database that was never ready for use, so that another can be created.
+priv fn discard(l: Layout, w: Worktree, path: str, log: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    drop_database(l, w.name, path, OwnDatabase { name: w.database_name.clone(), cluster: w.database_cluster.clone(), oid: w.database_oid, proven: true }, log, { _ => })?
+    change_ownership(w, [("database_deferred", "true")], ["database_name", "database_identity"])?
 }
 
 /// Drops the database that this run created and could not fill. Returns what to add to the error.
@@ -361,11 +387,7 @@ priv fn undo_provision(l: Layout, name: str, path: str, log: str) -> str
     let read = try recorded(name)
     let .Ok(w) = read else { return "" }
     if w.database_uncertain || !w.database_proven { return "" }
-    let own = OwnDatabase { name: w.database_name.clone(), cluster: w.database_cluster.clone(), oid: w.database_oid, proven: true }
-    let undone = try {
-        drop_database(l, name, path, own, log, { _ => })?
-        change_ownership(w, [("database_deferred", "true")], ["database_name", "database_identity"])?
-    }
+    let undone = try discard(l, w, path, log)
     let .Err(e) = undone else { return "\nThe unfinished copy was dropped again." }
     let marked = try record(name, [("database_deferred", "true"), ("cleanup_pending", "true")])
     "\n${e.message}\n${if marked is .Err(_) { "It is" } else { "${name} is marked as unfinished, and its database is" }} still recorded as its own."
@@ -484,9 +506,9 @@ test "shared databases are never a worktree's own" {
 }
 
 test "an identity is read whole or not at all" {
-    assert read_identity("12345\t42")?.oid == 42
-    assert read_identity("12345\t")?.oid == 0 && read_identity("12345")?.cluster == "12345"
-    for bad in ["", "0\t1", "x\t1", "1\tx", "1\t0", "1\t99999999999", "1\t2\t3"] { assert (try read_identity(bad)) is .Err(_) }
+    assert read_identity("12345\t42\t0")?.oid == 42
+    assert read_identity("12345\t\t0")?.oid == 0 && read_identity("12345\t\t1")?.renamed
+    for bad in ["", "12345", "1\t2", "0\t1\t0", "x\t1\t0", "1\tx\t0", "1\t0\t0", "1\t99999999999\t0", "1\t2\t", "1\t2\t3\t4"] { assert (try read_identity(bad)) is .Err(_) }
 }
 
 test "names and values are quoted for SQL" {

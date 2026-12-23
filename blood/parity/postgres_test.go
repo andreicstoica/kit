@@ -161,6 +161,7 @@ func fakePostgres(program string, args []string) error {
 		note("pg_dump " + strings.Join(args, " "))
 		fmt.Println("-- data of master")
 		if knob("dump-hangs") {
+			_ = os.WriteFile(home("dump-pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 			time.Sleep(30 * time.Second)
 		}
 		if knob("dump-fails") {
@@ -177,6 +178,9 @@ func fakePostgres(program string, args []string) error {
 	}
 	if len(statements) == 0 {
 		note("restore into " + target)
+		for knob("restore-waits") && !knob("dump-pid") {
+			time.Sleep(10 * time.Millisecond)
+		}
 		if knob("restore-fails") {
 			return failure{3, "ERROR:  type \"vector\" does not exist"}
 		}
@@ -207,7 +211,14 @@ func fakePostgres(program string, args []string) error {
 func answerFake(s string) error {
 	all := listDatabases()
 	switch {
-	case strings.HasPrefix(s, "DO $kit$"):
+	case strings.HasPrefix(s, "DO "):
+		// Go Kit quotes with $kit$, which ends at the next one.
+		if body, ok := strings.CutPrefix(s, "DO $kit$"); ok && strings.Index(body, "$kit$") != len(body)-len("$kit$") {
+			return failure{1, "ERROR:  syntax error after $kit$"}
+		}
+		if strings.HasPrefix(s, "DO '") {
+			s = strings.ReplaceAll(s, "''", "'")
+		}
 		if data, err := os.ReadFile(home("swap-before-drop")); err == nil {
 			// Someone replaces the database after bkit looked and before it drops.
 			_ = os.WriteFile(home("databases/"+string(data)), []byte("999"), 0o600)
@@ -262,10 +273,27 @@ func answerFake(s string) error {
 		} else {
 			return failure{1, "ERROR:  fake psql does not know this question"}
 		}
-		if id == 0 {
-			fmt.Printf("%s\t\n", clusterID())
-		} else {
-			fmt.Printf("%s\t%d\n", clusterID(), id)
+		shown := ""
+		if id != 0 {
+			shown = strconv.Itoa(id)
+		}
+		// bkit asks in one go whether the database it knows has another name.
+		if m := regexp.MustCompile(`count\(\*\).*oid = (\d+) AND datname <> '([^']+)'`).FindStringSubmatch(s); m != nil {
+			renamed := 0
+			for n, have := range all {
+				if strconv.Itoa(have) == m[1] && n != m[2] {
+					renamed = 1
+				}
+			}
+			shown += fmt.Sprintf("\t%d", renamed)
+		}
+		fmt.Printf("%s\t%s\n", clusterID(), shown)
+		if data, err := os.ReadFile(home("next-cluster")); err == nil {
+			// The next connection reaches another server.
+			_ = os.WriteFile(home("cluster"), data, 0o600)
+			_ = os.RemoveAll(home("databases"))
+			_ = os.MkdirAll(home("databases"), 0o755)
+			_ = os.WriteFile(home("databases/liftoff"), []byte("100"), 0o600)
 		}
 	case sizeOf.MatchString(s):
 		fmt.Println(6_000_000_000)
@@ -321,6 +349,12 @@ func createFake(name string, template bool) error {
 	}
 	if err := os.WriteFile(home("databases/"+name), []byte(strconv.Itoa(next)), 0o600); err != nil {
 		return err
+	}
+	if knob("no-permission-after") {
+		_ = os.WriteFile(home("no-permission"), nil, 0o600)
+	}
+	if knob("read-only-after") {
+		_ = os.Chmod(os.Getenv("KIT_STATE_DIR"), 0o500)
 	}
 	if knob("connection-lost") {
 		return failure{2, "server closed the connection unexpectedly"}

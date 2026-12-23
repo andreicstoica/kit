@@ -47,8 +47,11 @@ pub struct WashScan {
     /// The database of its own that goes too, and what is worth knowing about one that stays.
     database: Option<OwnDatabase> = .None
     database_note: str = ""
-    /// Whether the work that the database was for is certain to be in origin's main.
-    settled: bool = false
+    /// Why its database may still be wanted. Empty when the work it was for is certain to be in
+    /// origin's main, or when nobody ever worked with it.
+    database_doubt: str = ""
+    /// Whether an earlier run has removed the folder and the branch, or the setup never finished.
+    unused: bool = false
     steps: Vec<WashStep>
 }
 
@@ -64,7 +67,7 @@ pub fn WashScan.losses(s: WashScan) -> Vec<str> {
     } else {
         out.push("could not check whether its ${count(s.commits, "commit")} reached ${s.main}")
     }
-    if s.database is .Some(d) && d.oid > 0 && out.is_empty() && !s.settled { out.push("database ${d.name} will be dropped, although it is not certain that the work is in origin/${s.main}") }
+    if s.database is .Some(d) && d.oid > 0 && !s.database_doubt.is_empty() { out.push("database ${d.name} will be dropped with everything in it, and ${s.database_doubt}") }
     if s.database is .Some(d) && !d.proven { out.push("database ${d.name} will be dropped, although only its name says that it belongs to ${s.name}") }
     out
 }
@@ -215,8 +218,11 @@ priv fn Layout.measure(l: Layout, mut s: WashScan) needs { std.sys.Env, std.sys.
     anywhere.push("--remotes")
     s.unpushed = l.count_commits(s.head, anywhere)?
     s.landed = if s.commits == 0 && !mains.is_empty() { .Some(true) } else { l.has_landed(s.head, mains) }
-    // Without a branch, an earlier run has dealt with the work already.
-    s.settled = s.head.is_empty() || (s.fetched && l.in_origin(s.head))
+    if !s.unused {
+        let there = s.fetched && !s.head.is_empty() && l.in_origin(s.head)
+        // A branch without changes is in main from the start, which says nothing about its database.
+        s.database_doubt = if !there { "it is not certain that the work is in origin/${s.main}" } else if s.commits == 0 || !l.changes_files(s.head, mains) { "no commits of its own show that the work is done" } else { "" }
+    }
     if !s.branch.is_empty() && l.uses_graphite() {
         // When Graphite cannot answer, its record may well exist.
         s.tracked = true
@@ -318,6 +324,7 @@ priv fn look_closely(c: Config, l: Layout, name: str) -> WashScan
         for k in l.checkouts() { if k.branch == s.branch && real_path(k.path) != real_path(s.path) { s.branch = ""; break } }
         s.head = l.tip_of(s.branch) ?? ""
     }
+    s.unused = w.database_deferred || (w.cleanup_pending && (s.head.is_empty() || w.slot == 0))
     if s.branch == l.main_branch { fail Problem { message: "${name} has ${l.main_branch} checked out, which bkit never deletes" } }
 
     s.steps = [.Services]
@@ -352,9 +359,9 @@ pub fn wash(l: Layout, seen: WashScan, halt: || -> bool, tell: |move WashNews| -
     fails { Problem }
 {
     // Kit holds this lock whenever it creates, provisions or removes the worktree.
-    let held = lock_workspace("database:${seen.name}")?
+    let held = lock_database(seen.name)?
     let got = try wash_locked(l, seen, halt, tell)
-    unlock(move held)
+    held.release()
     got?
 }
 
@@ -372,11 +379,6 @@ priv fn wash_locked(l: Layout, seen: WashScan, halt: || -> bool, tell: |move Was
     let tabs = if (w.cleanup_removes_tabs ?? true) { "true" } else { "false" }
     // Without a branch this says so, or a later run would take the old one for its own.
     let facts: Vec<(str, str)> = [("path", toml_text(now.path)), ("branch", toml_text(now.branch)), ("cleanup_pending", "true"), ("cleanup.drop_db", if now.database.is_some() { "true" } else { "false" }), ("cleanup.remove_gtab", tabs)]
-    if now.database is .Some(d) && !d.proven {
-        // The user has agreed to this one. Its settings go with the folder, so the record has to
-        // remember it for a later run, down to the ID that nothing created since can have.
-        for f in [("database_name", toml_text(d.name)), ("database_identity.cluster_id", toml_text(d.cluster)), ("database_identity.oid", "${d.oid}")] { facts.push((f.0.clone(), f.1.clone())) }
-    }
     record(now.name, facts)?
 
     let notes: Vec<str> = []
@@ -411,6 +413,11 @@ priv fn wash_step(c: Config, l: Layout, w: WashScan, seen: WashScan, s: WashStep
         .Logs => remove_run_dir(w.name)?
         .Tabs => { for f in l.tab_files(c, w.name) { remove_file(f)? } }
         .Folder => {
+            if w.database is .Some(d) && !d.proven {
+                // The user has agreed to this one. Its settings go with the folder, so the record has
+                // to remember it from here on, down to the ID that nothing created since can have.
+                record(w.name, [("database_name", toml_text(d.name)), ("database_identity.cluster_id", toml_text(d.cluster)), ("database_identity.oid", "${d.oid}")])?
+            }
             if l.owned_checkout(c, w.path, w.name, w.branch)?.is_some() {
                 run_logged(log, l.master, ["git", "worktree", "remove", "--force", w.path.clone()], { => false }, hear)?
             }

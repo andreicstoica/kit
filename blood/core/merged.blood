@@ -121,6 +121,8 @@ priv fn Layout.judge(l: Layout, c: Config, k: Checkout, pull: Pull, here: str, f
         else if !l.changes_files(head, mains) { f.doubts.push("its ${if s.commits == 1 { "commit changes" } else { "commits together change" }} no files, so nothing shows that the work landed") }
         else if pull.state == .None && !l.was_pushed(k.branch) { f.doubts.push("it was never pushed") }
     }
+    // These very commits were merged, also when main has them under the same IDs.
+    if pull.state == .Merged && pull.head == head && fetched && l.in_origin(head) { s.database_doubt = "" }
     for loss in s.losses() { f.doubts.push(loss.clone()) }
     if !fetched { f.doubts.push("${l.main_branch} could not be fetched") }
     else if s.landed is .Some(yes) && yes && !l.in_origin(s.head) { f.doubts.push("its work is not in origin/${l.main_branch}") }
@@ -135,7 +137,7 @@ pub fn Layout.in_origin(l: Layout, head: str) -> bool needs { std.sys.Env, std.s
 }
 
 /// Whether the branch differs from where it left main. When that cannot be told, it does not.
-priv fn Layout.changes_files(l: Layout, head: str, mains: Vec<str>) -> bool needs { std.sys.Env, std.sys.Process } {
+pub fn Layout.changes_files(l: Layout, head: str, mains: Vec<str>) -> bool needs { std.sys.Env, std.sys.Process } {
     let argv: Vec<str> = ["git", "merge-base", head.clone()]
     for m in mains { argv.push(m.clone()) }
     let .Some(base) = output_of(l.master, argv) else { return false }

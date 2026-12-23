@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -70,6 +71,23 @@ func owner(t *testing.T, name string) fixture {
 	f.postgres(t)
 	f.ok(t, f.bkit, "design", name, "--db", "empty")
 	mustContain(t, f.databases(t), owned(name))
+	return f
+}
+
+// finish gives a worktree work that has landed.
+func (f fixture) finish(t *testing.T, name string) {
+	t.Helper()
+	dir := filepath.Join(f.dir, "root", name)
+	f.commit(t, dir, "done-"+name+".txt", "work")
+	f.push(t, dir, name)
+	f.land(t, name)
+}
+
+// landedOwner is owner with work that has landed.
+func landedOwner(t *testing.T, name string) fixture {
+	t.Helper()
+	f := owner(t, name)
+	f.finish(t, name)
 	return f
 }
 
@@ -209,7 +227,7 @@ func TestUncertainDatabaseIsNeverUsedOrDropped(t *testing.T) {
 				t.Errorf("wash --merged offers it:\n%s", out)
 			}
 			f.git(t, filepath.Join(f.dir, "root/liftoff-app-master"), "worktree", "remove", "--force", filepath.Join(f.dir, "root", name))
-			mustContain(t, f.run(t, f.bkit, "root", "reconcile", "--yes").out, name+" is left alone: creating database")
+			f.fails(t, name+" is left alone: creating database", "reconcile", "--yes")
 			f.refuses(t, name, "never confirmed", "run")
 			if f.dropped() || !strings.Contains(f.databases(t), owned(name)) || f.table(t, name, ".database_create_intent") == "" {
 				t.Error("it dropped or forgot the database")
@@ -249,7 +267,7 @@ func TestOwnedDatabaseHasToBeTheSameOne(t *testing.T) {
 				t.Error("wash began all the same")
 			}
 			f.git(t, filepath.Join(f.dir, "root/liftoff-app-master"), "worktree", "remove", "--force", filepath.Join(f.dir, "root", name))
-			mustContain(t, f.run(t, f.bkit, "root", "reconcile", "--yes").out, c.why)
+			f.fails(t, c.why, "reconcile", "--yes")
 			if f.dropped() || f.databases(t) != had || f.read(t, "state/config.toml") != config {
 				t.Error("something was dropped or forgotten")
 			}
@@ -258,11 +276,11 @@ func TestOwnedDatabaseHasToBeTheSameOne(t *testing.T) {
 	t.Run("in the session that drops it", func(t *testing.T) {
 		t.Parallel()
 		name := wt + "swap"
-		f := owner(t, name)
+		f := landedOwner(t, name)
 		f.server(t, "swap-before-drop", owned(name))
 		f.refuses(t, name, "ownership changed", "home/databases/"+owned(name))
 		mustContain(t, f.table(t, name, ".database_identity"), "oid = 500")
-		if !regexp.MustCompile(`psql DO \$kit\$.* ;; DROP DATABASE`).MatchString(f.asked()) {
+		if !regexp.MustCompile(`psql DO '.* ;; DROP DATABASE`).MatchString(f.asked()) {
 			t.Errorf("the check and the drop were not one call:\n%s", f.asked())
 		}
 	})
@@ -308,6 +326,7 @@ func TestFailedDesignKeepsItsDatabaseUntilWash(t *testing.T) {
 			f.server(t, "source-busy", "")
 			switch c.name {
 			case "restore":
+				f.server(t, "restore-waits", "")
 				f.server(t, "restore-fails", "")
 				f.server(t, "dump-hangs", "")
 			case "dump":
@@ -319,6 +338,17 @@ func TestFailedDesignKeepsItsDatabaseUntilWash(t *testing.T) {
 			f.fails(t, c.why, "design", name, "--db", "copy", "--allow-pg-dump", "--backend-deps")
 			if time.Since(began) > 20*time.Second {
 				t.Error("it waited for a dump that nobody reads")
+			}
+			if c.name == "restore" {
+				pid, err := strconv.Atoi(f.read(t, "home/dump-pid"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for end := time.Now().Add(2 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
+					if time.Now().After(end) {
+						t.Fatal("pg_dump goes on without a reader")
+					}
+				}
 			}
 			if f.dropped() || !strings.Contains(f.databases(t), owned(name)) {
 				t.Fatal("it dropped the database")
@@ -510,7 +540,7 @@ func TestWashDropsTheOwnDatabase(t *testing.T) {
 	name := wt + "drops"
 	t.Run("last", func(t *testing.T) {
 		t.Parallel()
-		f := owner(t, name)
+		f := landedOwner(t, name)
 		mustContain(t, f.fails(t, "add --yes", "wash", name), "Its database "+owned(name)+" is dropped, with everything in it.")
 		out := f.run(t, f.bkit, "root", "wash", name, "--yes")
 		if out.code != 0 {
@@ -540,6 +570,7 @@ func TestWashDropsTheOwnDatabase(t *testing.T) {
 		f := repo(t)
 		f.postgres(t)
 		f.ok(t, f.kit, "design", name, "--non-interactive", "--db", "copy")
+		f.finish(t, name)
 		f.ok(t, f.bkit, "wash", name, "--yes")
 		f.gone(t, name)
 		if f.databases(t) != "liftoff" {
@@ -548,7 +579,7 @@ func TestWashDropsTheOwnDatabase(t *testing.T) {
 	})
 	t.Run("screen", func(t *testing.T) {
 		t.Parallel()
-		f := owner(t, name)
+		f := landedOwner(t, name)
 		s := f.open(t, "wash", name)
 		s.wait(owned(name))
 		s.wait("is dropped, with everything in it")
@@ -680,7 +711,7 @@ func (f fixture) forget(t *testing.T, name string) {
 func TestWashKeepsTheDatabaseWhenTheFolderStays(t *testing.T) {
 	t.Parallel()
 	name := wt + "stuck"
-	f := owner(t, name)
+	f := landedOwner(t, name)
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -703,7 +734,7 @@ func TestInterruptedDropIsFinishedByEitherKit(t *testing.T) {
 			t.Run(by+map[bool]string{true: " after the drop", false: " before the drop"}[landed], func(t *testing.T) {
 				t.Parallel()
 				name := wt + "cut"
-				f := owner(t, name)
+				f := landedOwner(t, name)
 				f.server(t, "drop-waits", "")
 				if !landed {
 					f.server(t, "drop-fails", "")

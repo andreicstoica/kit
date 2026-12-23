@@ -93,12 +93,12 @@ pub fn check_design(c: Config, l: Layout, p: DesignPlan) needs { std.sys.Env, st
         if p.database.is_created() && !has_program("psql") { fail Problem { message: "psql is not installed, so ${p.name} cannot get a database now" } }
         // Postgres cuts longer names, so two worktrees could end up on one database.
         if db.len() > 63 { fail Problem { message: "name too long for a database of its own (max 55 characters)" } }
-        for w in c.worktrees {
-            // Without a recorded name it may still have the one its own name leads to.
-            if w.database_name == db || (w.database_name.is_empty() && database_name(w.name) == db) { fail Problem { message: "database ${db} is reserved by worktree ${w.name}" } }
-        }
     }
     if !l.master_is_repo() { fail Problem { message: "master repo not found at ${l.master} (set KIT_ROOT or KIT_MASTER_DIR)" } }
+    if p.database != .Shared {
+        let db = database_name(p.name)
+        if l.other_claim(c, p.name, l.new_path(p.name), db)? is .Some(who) { fail Problem { message: "database ${db} is reserved by worktree ${who}" } }
+    }
     for path in [l.new_path(p.name), std.path.join(l.root, "liftoff-${p.name}")] {
         if exists(path) { fail Problem { message: "${path} already exists" } }
     }
@@ -123,9 +123,9 @@ pub fn design(c: Config, l: Layout, p: DesignPlan, stop: std.sync.WaitFlag, tell
     fails { Problem }
 {
     // Kit holds this lock whenever it creates, provisions or removes the worktree.
-    let held = lock_workspace("database:${p.name}")?
+    let held = lock_database(p.name)?
     let got = try design_locked(l, p, stop, tell)
-    unlock(move held)
+    held.release()
     got?
 }
 
@@ -136,7 +136,7 @@ priv fn design_locked(l: Layout, p: DesignPlan, stop: std.sync.WaitFlag, tell: |
     // Another Kit may have changed the config while this one waited for the lock.
     let c = load_config()?
     check_design(c, l, p)?
-    if p.database.is_created() && identity_of(database_name(p.name))?.oid != 0 { fail Problem { message: "database ${database_name(p.name)} already exists; choose another name" } }
+    if p.database.is_created() && identity_of(database_name(p.name), 0)?.oid != 0 { fail Problem { message: "database ${database_name(p.name)} already exists; choose another name" } }
     make_dirs(run_dir(p.name))?
     let d = Design { layout: l.clone(), settings: c.settings.clone(), plan: p.clone(), path: l.new_path(p.name), log: std.path.join(run_dir(p.name), "design.log") }
     write_private(d.log, "")?
@@ -165,10 +165,12 @@ priv fn Design.leave_behind(d: Design, at: DesignStep) -> str
     let known = ![k.path.clone() for k in d.layout.checkouts() if real_path(k.path) == real_path(d.path)].is_empty()
     if !known { return "\nGit left a folder at ${d.path} that it does not know as a worktree. Look inside, then remove it yourself." }
     // A database goes with the rest once its creation has begun.
-    let has = if (try recorded(n)) is .Ok(w) { w.database_uncertain || !w.database_name.is_empty() } else { false }
+    let now = try recorded(n)
+    let unsure = if now is .Ok(w) { w.database_uncertain } else { false }
+    let has = if now is .Ok(w) { unsure || !w.database_name.is_empty() } else { false }
     let marked = try record(n, [("path", toml_text(d.path)), ("branch", toml_text(n)), ("cleanup_pending", "true"), ("cleanup.drop_db", if has { "true" } else { "false" }), ("cleanup.remove_gtab", "true")])
     let note = if marked is .Err(e) { " It could not be marked as unfinished: ${e.message}." } else { "" }
-    "\nThe unfinished worktree is still at ${d.path}.${note} To remove it, run `bkit wash ${n}`."
+    "\nThe unfinished worktree is still at ${d.path}.${note}${if unsure { "" } else { " To remove it, run `bkit wash ${n}`." }}"
 }
 
 /// Does one step. Only the slot step returns a slot.

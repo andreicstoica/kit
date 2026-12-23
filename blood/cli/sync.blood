@@ -4,7 +4,7 @@ namespace bkit
 priv enum Migrated { NotAsked, OtherBranch(str), AtHead, Upgraded, Failed(str) }
 
 priv fn sync(c: kitcore.Config, l: kitcore.Layout, no_tear: bool, no_migrate: bool, d: Desk, p: Paint)
-    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    needs { Machine, Terminal, std.sys.Signals, std.sys.FsSys, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
     if !kitcore.has_program("gt") { fail kitcore.Problem { message: "gt is not installed; run `brew install withgraphite/tap/graphite`" } }
@@ -106,7 +106,7 @@ priv fn migrated_text(m: Migrated, l: kitcore.Layout, p: Paint) -> str {
 /// Offers to wash what has landed and to clean the records of what is gone. Without a terminal it
 /// only says what there is.
 priv fn tidy(c: kitcore.Config, l: kitcore.Layout, d: Desk, p: Paint)
-    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    needs { Machine, Terminal, std.sys.Signals, std.sys.FsSys, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
     let finds = kitcore.find_finished(c, l, std.sys.cwd()?)?
