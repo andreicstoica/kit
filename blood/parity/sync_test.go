@@ -466,6 +466,8 @@ func TestSyncGoesOnAfterAFailedWash(t *testing.T) {
 	f.pr(t, name, "MERGED", "7")
 	f.land(t, name)
 	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees."+wt+"lost]\nslot = 72\n", 0o600)
+	// Without an answer about databases, reconcile would leave the record alone and not ask.
+	f.postgres(t)
 	f.failGit(t, "worktree remove")
 	s := f.open(t, "sync", "--no-migrate")
 	s.wait(name)
@@ -475,7 +477,8 @@ func TestSyncGoesOnAfterAFailedWash(t *testing.T) {
 	s.wait("not completely washed")
 	s.press("\r")
 	s.wait(wt + "lost")
-	s.press("\x1b")
+	s.wait("[y/N]")
+	s.press("n\r")
 	s.end(1)
 	mustContain(t, s.text(), "wash --merged did not finish")
 }
