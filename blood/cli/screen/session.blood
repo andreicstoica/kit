@@ -134,6 +134,7 @@ priv fn choose_place(item: str, d: Desk) -> Option<str>
     fails { kitcore.Problem, std.sys.IoError }
 {
     let h = Home.new(item, [], kitcore.run_dir(""), std.sys.cwd()?, d.layout.root)
+    h.pick_only = true
     let opening = h.opening("")
     let _ = session(mut h, d, opening, 100,
         { st, v, dark => let a = area(mut v); let now = v.now(); show(mut v, st.lines(now, a.0, a.1), dark) },

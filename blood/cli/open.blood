@@ -21,26 +21,6 @@ priv fn ask_page(mut o: Opener, d: Desk) needs { Machine, Terminal } {
         { st, k => st.key(k) })
 }
 
-/// The worktree a command means: the one named, the current one, or one picked from a list.
-/// Nothing when the user leaves the list.
-priv fn chosen_name(command: str, name: Option<str>, d: Desk) -> Option<str>
-    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
-    fails { kitcore.Problem, std.sys.IoError }
-{
-    if name.is_some() { return .Some(wash_target(name, d.config, d.layout)?) }
-    if d.layout.containing(std.sys.cwd()?) is .Some(here) { return .Some(here) }
-    if !interactive() { fail kitcore.Problem { message: "which worktree? Pass a name, or run this inside one" } }
-    let h = Home.new(command, [], kitcore.run_dir(""), std.sys.cwd()?, d.layout.root)
-    h.pick_only = true
-    let opening = h.opening("")
-    let _ = session(mut h, d, opening, 100,
-        { st, v, dark => let a = area(mut v); let now = v.now(); show(mut v, st.lines(now, a.0, a.1), dark) },
-        { st, n => st.hear(n) },
-        { st, k => st.key(k) })
-    if !h.problem.is_empty() { fail kitcore.Problem { message: h.problem.clone() } }
-    if h.name.is_empty() { .None } else { .Some(h.name.clone()) }
-}
-
 /// The layout for a first Herdr workspace, asked only when nobody chose one and there is a
 /// terminal to ask in. Nothing when the user leaves the question.
 priv fn herdr_layout(name: str, path: str, asked: str, command: str, d: Desk) -> Option<str>
@@ -123,7 +103,7 @@ priv fn open(name: Option<str>, how: OpenWith, editor: Option<str>, rex: bool, h
         if !named.is_empty() { let _ = d.layout.path_of(d.config, named)? }
         return run_home(how.command, [], named, how.layout, d, p)?
     }
-    let .Some(who) = chosen_name(how.command, name, d)? else { return }
+    let .Some(who) = named(name, how.command, d)? else { return }
     let t = if editor is .Some(e) { editor_named(e)? }
         else if rex { kitcore.OpenTarget { name: "Rex", desc: "", kind: .Rex } }
         else if herdr { kitcore.OpenTarget { name: "Herdr", desc: "", kind: .Herdr } }
@@ -138,7 +118,7 @@ priv fn focus(name: Option<str>, editor: str, ghostty: bool, no_attach: bool, la
     needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
-    let .Some(who) = chosen_name("focus", name, d)? else { return }
+    let .Some(who) = named(name, "focus", d)? else { return }
     let path = d.layout.path_of(d.config, who)?
     let picked = if backend.is_empty() { kitcore.workspace_backend()? } else { kitcore.parse_backend(backend)? }
     if picked == .Rex {
@@ -156,7 +136,7 @@ priv fn close(name: Option<str>, backend: str, d: Desk)
     needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
-    let .Some(who) = chosen_name("close", name, d)? else { return }
+    let .Some(who) = named(name, "close", d)? else { return }
     // A session outlives a removed folder, so a recorded worktree can be closed without one.
     let found = try d.layout.path_of(d.config, who)
     let path = match found {
