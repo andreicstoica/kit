@@ -122,7 +122,7 @@ func TestOddNamesInTheConfig(t *testing.T) {
 	t.Parallel()
 	f := repo(t)
 	f.postgres(t)
-	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees.\"zz\\\"odd\"]\nslot = 71\n", 0o600)
+	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees.\"zz\\\"odd\"]\nslot = 60\n", 0o600)
 	f.ok(t, f.bkit, "reconcile", "--yes")
 	if strings.Contains(f.read(t, "state/config.toml"), "odd") {
 		t.Error("the record is still there")

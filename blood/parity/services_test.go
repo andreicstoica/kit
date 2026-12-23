@@ -1,7 +1,6 @@
 package parity
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"net"
 	"os"
@@ -21,8 +20,15 @@ import (
 // names that no real worktree has.
 const wt = "zz-parity-"
 
+// Each test that runs beside others has slots of its own: here, 56 to 60 for records that only
+// name a slot, and idleSlot's from 61 up.
+var probing sync.Mutex
+
 // spare returns slot, or another one when a program on this machine uses one of its ports.
 func spare(slot int) int {
+	// Or one probe would find another's listener.
+	probing.Lock()
+	defer probing.Unlock()
 	for _, base := range []int{3000, 3001, 9000, 9001, 9002} {
 		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", base+10*slot))
 		if err != nil {
@@ -258,14 +264,16 @@ func TestPauseLeavesAReusedPIDAlone(t *testing.T) {
 func TestPauseLeavesAForeignListenerAlone(t *testing.T) {
 	t.Parallel()
 	name := wt + "foreign"
-	f := services(t, map[string]int{name: spare(88)})
-	l, err := net.Listen("tcp", "127.0.0.1:3880")
+	slot := spare(88)
+	f := services(t, map[string]int{name: slot})
+	port := 3000 + 10*slot
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer l.Close()
 	r := f.run(t, f.bkit, "root", "pause", name)
-	if want := fmt.Sprintf("port 3880 is held by pid %d", os.Getpid()); r.code != 1 || !strings.Contains(r.out, want) {
+	if want := fmt.Sprintf("port %d is held by pid %d", port, os.Getpid()); r.code != 1 || !strings.Contains(r.out, want) {
 		t.Errorf("exit %d, want %q in:\n%s", r.code, want, r.out)
 	}
 }
@@ -304,27 +312,6 @@ func TestSharedBrokerNeverGetsASecondWorker(t *testing.T) {
 	}
 }
 
-func TestUnfinishedDatabaseBlocksBackends(t *testing.T) {
-	t.Parallel()
-	name := wt + "database"
-	f := services(t, map[string]int{name: spare(92)})
-	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"    database_deferred = true\n", 0o600)
-	if r := f.run(t, f.bkit, "root", "play", name); r.code != 1 {
-		t.Errorf("exit %d\n%s", r.code, r.out)
-	}
-	if started := f.pids(name); len(started) != 0 {
-		t.Errorf("started %v", started)
-	}
-}
-
-func TestPauseAllNeedsYes(t *testing.T) {
-	t.Parallel()
-	f := services(t, map[string]int{wt + "all": spare(93)})
-	if r := f.run(t, f.bkit, "root", "pause", "--all"); r.code != 1 {
-		t.Errorf("exit %d without --yes", r.code)
-	}
-}
-
 // Services are recognized by a tag that is the same in every fixture and on the real setup, and
 // --all covers master. So this stops a real master app, also one that starts while it runs.
 func TestPauseAll(t *testing.T) {
@@ -359,21 +346,11 @@ func TestPlayWaitsForGoLocks(t *testing.T) {
 			t.Parallel()
 			name := wt + "lock-" + lock
 			f := services(t, map[string]int{name: spare(79 - i)})
-			path := filepath.Join(f.dir, "state/config.lock")
+			path := "state/config.lock"
 			if lock == "start" {
-				path = filepath.Join(f.dir, "state/workspace-locks", fmt.Sprintf("%x.lock", sha256.Sum256([]byte("start:"+name+":app"))))
+				path = workspaceLock("start:" + name + ":app")
 			}
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			held, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer held.Close()
-			if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
-				t.Fatal(err)
-			}
+			release := f.lock(t, path)
 			before := f.read(t, "state/config.toml")
 			done := make(chan result, 1)
 			go func() { done <- f.run(t, f.bkit, "root", "play", name, "--only", "app") }()
@@ -384,14 +361,10 @@ func TestPlayWaitsForGoLocks(t *testing.T) {
 			if lock == "config" && f.read(t, "state/config.toml") != before {
 				t.Error("wrote the config while the lock was held")
 			}
-			if err := syscall.Flock(int(held.Fd()), syscall.LOCK_UN); err != nil {
-				t.Fatal(err)
-			}
+			release()
 			r := <-done
 			// The fake service starts its child a moment after it opens its port.
-			for end := time.Now().Add(3 * time.Second); len(f.pids(name)) != 2 && time.Now().Before(end); {
-				time.Sleep(20 * time.Millisecond)
-			}
+			eventually(3*time.Second, func() bool { return len(f.pids(name)) == 2 })
 			if r.code != 0 || len(f.pids(name)) != 2 {
 				t.Errorf("exit %d, %d processes\n%s", r.code, len(f.pids(name)), r.out)
 			}

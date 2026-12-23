@@ -3,11 +3,9 @@ package parity
 import (
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -44,27 +42,22 @@ func TestRenumberSeesASlotTakenMeanwhile(t *testing.T) {
 	}
 
 	f.write(t, "state/config.toml", from, 0o600)
-	lock, err := os.OpenFile(filepath.Join(f.dir, "state/config.lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(f.bkit, "slots", "renumber", "--yes")
-	cmd.Dir, cmd.Env = f.dir, f.env
-	var out strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &out
+	release := f.lock(t, "state/config.lock")
+	cmd := f.command(t, f.bkit, "slots", "renumber", "--yes")
+	cmd.Dir = f.dir
+	out := &sink{}
+	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(time.Second)
+	defer func() { _ = cmd.Process.Kill() }()
+	// It prints its plan before it asks for the lock.
+	if !eventually(10*time.Second, func() bool { return strings.Contains(out.String(), "renumber plan") }) {
+		t.Fatalf("no plan:\n%s", out.String())
+	}
 	taken := from + "[worktrees." + wt + "going]\nslot = " + slot + "\ncleanup_pending = true\n"
 	f.write(t, "state/config.toml", taken, 0o600)
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	if err := cmd.Wait(); err == nil || !strings.Contains(out.String(), "changed while you were looking") {
 		t.Errorf("%v\n%s", err, out.String())
 	}
@@ -143,7 +136,7 @@ func TestCompletionOffersOnlyNewWorktreesToAdopt(t *testing.T) {
 	for _, n := range []string{wt + "new", wt + "known"} {
 		f.git(t, dir, "worktree", "add", "-q", filepath.Join(f.dir, "root", n), "-b", n)
 	}
-	f.write(t, "state/config.toml", "schema = 2\n[worktrees."+wt+"known]\nslot = 70\n", 0o600)
+	f.write(t, "state/config.toml", "schema = 2\n[worktrees."+wt+"known]\nslot = 60\n", 0o600)
 	for _, shell := range []string{"zsh", "bash"} {
 		for _, word := range []string{"adopt", "register"} {
 			if got := f.complete(t, shell, "bkit", word, ""); got != wt+"new" {
@@ -180,8 +173,8 @@ func TestLogWaitsForAFirstStart(t *testing.T) {
 	f.write(t, "run/alpha/api.log", "kept\n", 0o644)
 	mustContain(t, f.ok(t, f.bkit, "log", "alpha", "--plain", "--wait"), "api kept")
 
-	cmd := exec.Command(f.bkit, "log", "login-fix", "--wait")
-	cmd.Dir, cmd.Env = f.dir, f.env
+	cmd := f.command(t, f.bkit, "log", "login-fix", "--wait")
+	cmd.Dir = f.dir
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -191,11 +184,7 @@ func TestLogWaitsForAFirstStart(t *testing.T) {
 	}
 	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
 	log := filepath.Join(f.dir, "run/login-fix/app.log")
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		if _, err := os.Stat(log); err == nil {
-			break
-		}
-	}
+	eventually(5*time.Second, func() bool { _, err := os.Stat(log); return err == nil })
 	f.write(t, "run/login-fix/app.log", "first line\n", 0o644)
 	buf := make([]byte, 200)
 	n, err := pipe.Read(buf)

@@ -1,8 +1,6 @@
 package parity
 
 import (
-	"crypto/sha256"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -252,12 +250,9 @@ func TestCtrlCStopsBetweenTwoSteps(t *testing.T) {
 	// interrupted sends a signal once `at` is there, lets the step end, and returns what bkit said.
 	interrupted := func(t *testing.T, f fixture, at, waits string, args ...string) string {
 		t.Helper()
-		if why := f.exposed(); why != "" {
-			t.Fatal(why)
-		}
 		var said strings.Builder
-		cmd := exec.Command(f.bkit, args...)
-		cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = filepath.Join(f.dir, "root"), f.env, &said, &said
+		cmd := f.command(t, f.bkit, args...)
+		cmd.Stdout, cmd.Stderr = &said, &said
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -340,7 +335,7 @@ func TestKeepingADatabaseWorksAsTheMessageSays(t *testing.T) {
 	f.postgres(t)
 	name := wt + "v1.x"
 	f.git(t, filepath.Join(f.dir, "root/liftoff-app-master"), "worktree", "add", "-q", filepath.Join(f.dir, "root", name), "-b", name)
-	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees.\""+name+"\"]\nslot = 86\ndatabase_name = \""+owned(name)+"\"\ndatabase_identity = { cluster_id = \""+testCluster+"\", oid = 7 }\n", 0o600)
+	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees.\""+name+"\"]\nslot = 56\ndatabase_name = \""+owned(name)+"\"\ndatabase_identity = { cluster_id = \""+testCluster+"\", oid = 7 }\n", 0o600)
 	f.database(t, owned(name), 8)
 	out := f.fails(t, "no longer the database", "wash", name, "--yes")
 	m := regexp.MustCompile(`set (drop_db = false) under (\[.*?\]) in`).FindStringSubmatch(out)
@@ -410,10 +405,11 @@ func TestPlayWaitsForTheDatabase(t *testing.T) {
 	t.Parallel()
 	name := wt + "waits"
 	f := deferred(t, name)
+	f.fails(t, "bkit db "+name, "play", name)
 	for _, s := range []string{"api", "admin-be", "mcp", "celery", "beat"} {
 		f.fails(t, "bkit db "+name, "play", name, "--only", "app,"+s)
 	}
-	if f.exists("bin/rabbitmqctl.log") || len(f.living(name)) != 0 {
+	if f.exists("bin/rabbitmqctl.log") || len(f.pids(name)) != 0 {
 		t.Error("it touched the broker or started something")
 	}
 	f.ok(t, f.bkit, "play", name, "--only", "app")
@@ -533,18 +529,7 @@ func TestEveryCommandRespectsBothLocks(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				path := fmt.Sprintf("state/workspace-locks/%x.lock", sha256.Sum256([]byte(key)))
-				if err := os.MkdirAll(filepath.Join(f.dir, "state/workspace-locks"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				lock, err := os.OpenFile(filepath.Join(f.dir, path), os.O_CREATE|os.O_RDWR, 0o600)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer lock.Close()
-				if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-					t.Fatal(err)
-				}
+				f.lock(t, workspaceLock(key))
 				config := f.read(t, "state/config.toml")
 				f.fails(t, "busy", args...)
 				if f.read(t, "state/config.toml") != config || strings.Contains(f.asked(), "CREATE") || f.dropped() {

@@ -3,7 +3,6 @@ package parity
 import (
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -107,8 +106,7 @@ func (f *fixture) remote(t *testing.T, url string, files map[string]string, tags
 // detached runs a command with no terminal at all, even when the tests have one.
 func (f fixture) detached(t *testing.T, bin string, args ...string) result {
 	t.Helper()
-	cmd := exec.Command(bin, args...)
-	cmd.Dir, cmd.Env = filepath.Join(f.dir, "root"), f.env
+	cmd := f.command(t, bin, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	out, err := cmd.CombinedOutput()
 	if cmd.ProcessState == nil {
@@ -440,13 +438,14 @@ func TestUpdateKeepsTheOldBkitOnAnyFailure(t *testing.T) {
 		"does not start":  {"#!/bin/sh\nexit 1\n", "does not run as bkit", nil},
 		"not a program":   {"garbage", "does not run as bkit", nil},
 		"another version": {"#!/bin/sh\necho 0.1.0\n", "calls itself 0.1.0", nil},
-		"nothing built": {newBkit, "bkit", func(t *testing.T, f fixture) {
+		"nothing built": {newBkit, "bkit --version: No such file or directory", func(t *testing.T, f fixture) {
 			f.write(t, "bin/blood", "#!/bin/sh\nexit 0\n", 0o755)
 		}},
 		"no blood":   {newBkit, "blood is not installed", func(t *testing.T, f fixture) { f.remove(t, "bin/blood") }},
 		"no network": {newBkit, "look for releases", func(t *testing.T, f fixture) { f.remove(t, "remote") }},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := releases(t, c.built, "bkit-v0.2.0")
 			if c.breakIt != nil {
 				c.breakIt(t, f)

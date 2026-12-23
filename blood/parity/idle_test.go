@@ -34,7 +34,13 @@ func idlers(t *testing.T, services_ map[string]string) fixture {
 		}
 		slots[name] = idleSlot()
 	}
-	f := services(t, slots)
+	return services(t, slots).idling(t, services_)
+}
+
+// idling is the part of idlers that comes after services, for a fixture that needed files in place
+// first.
+func (f fixture) idling(t *testing.T, services_ map[string]string) fixture {
+	t.Helper()
 	for i, v := range f.env {
 		if strings.HasPrefix(v, "PATH=") {
 			f.env[i] = v + ":/usr/sbin"
@@ -301,11 +307,7 @@ func (f fixture) stray(t *testing.T, tag string) int {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(dir, "pids")); err == nil {
-			break
-		}
-	}
+	eventually(5*time.Second, func() bool { _, err := os.Stat(filepath.Join(dir, "pids")); return err == nil })
 	return cmd.Process.Pid
 }
 
@@ -341,7 +343,7 @@ func TestIdleStopNeverEscalatesLongWork(t *testing.T) {
 	name := wt + "idle-long"
 	f := services(t, map[string]int{name: idleSlot()})
 	f.write(t, "root/"+name+"/frontend/app/stubborn", "", 0o644)
-	f = f.again(t, name, "app")
+	f = f.idling(t, map[string]string{name: "app"})
 	f.waited(t, name)
 	before := f.living(name)
 	r := f.run(t, f.bkit, "root", "idle", "--apply")
@@ -352,23 +354,6 @@ func TestIdleStopNeverEscalatesLongWork(t *testing.T) {
 		t.Errorf("went from %v to %v", before, now)
 	}
 	f.read(t, "run/"+name+"/app.pid")
-}
-
-// again is idlers for a fixture that needed files in place first.
-func (f fixture) again(t *testing.T, name, only string) fixture {
-	t.Helper()
-	for i, v := range f.env {
-		if strings.HasPrefix(v, "PATH=") {
-			f.env[i] = v + ":/usr/sbin"
-		}
-	}
-	f.rexShows(t, "")
-	dir := filepath.Join(f.dir, "root", name)
-	f.git(t, dir, "init", "-q")
-	f.git(t, dir, "commit", "-q", "--allow-empty", "-m", "one")
-	f.ok(t, f.bkit, "play", name, "--only", only)
-	f.unused(t, name)
-	return f
 }
 
 func TestIdleStopRejectsChangedPIDAndPreservesOtherServices(t *testing.T) {
@@ -418,12 +403,14 @@ func TestIdleAsksCeleryFirst(t *testing.T) {
 
 func TestIdleRefusesAShortWait(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
-	f.write(t, "state/config.toml", "schema = 2\n", 0o600)
+	f := launchd(t)
 	for _, args := range [][]string{{"idle", "--after", "14m"}, {"idle", "enable", "--after", "14m"}, {"idle", "--after", "soon"}, {"idle", "--after", "2562048h"}} {
 		if r := f.run(t, f.bkit, "root", args...); r.code != 1 {
 			t.Errorf("%v: exit %d\n%s", args, r.code, r.out)
 		}
+	}
+	if f.exists("home/"+ownAgent) || f.exists("home/launchctl.log") {
+		t.Error("a refused wait installed the monitor")
 	}
 }
 

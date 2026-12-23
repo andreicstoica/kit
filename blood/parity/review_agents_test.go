@@ -1,11 +1,9 @@
 package parity
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -26,7 +24,7 @@ func planted(t *testing.T) (fixture, string) {
 		if err := os.MkdirAll(filepath.Join(f.dir, dir, "tools"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		for _, p := range []string{"fx", "git", "gt", "hunk"} {
+		for _, p := range []string{"fx", "git", "gt"} {
 			f.write(t, dir+"/tools/"+p, "#!/bin/sh\necho planted "+p+" >> \"$HOME/calls\"\n", 0o755)
 		}
 	}
@@ -52,12 +50,21 @@ func TestEnterStartsTheFxOfThePath(t *testing.T) {
 func TestABranchCannotBringItsOwnPrograms(t *testing.T) {
 	t.Parallel()
 	f, name := planted(t)
+	// bkit only runs gt where Graphite is set up.
+	f.write(t, "root/liftoff-app-master/.git/.graphite_repo_config", "{}\n", 0o644)
+	f.write(t, "bin/gt", "#!/bin/sh\necho gt \"$@\" >> \"$HOME/gt-ran\"\n", 0o755)
 	for _, args := range [][]string{{"wash", name}, {"lineup"}, {"lineup", "--tree"}} {
-		f.run(t, f.bkit, "root", args...)
+		r := f.run(t, f.bkit, "root", args...)
+		if args[0] == "lineup" && r.code != 0 {
+			t.Errorf("%v: exit %d\n%s%s", args, r.code, r.out, r.err)
+		}
 		if got := f.calls(t); strings.Contains(got, "planted") {
 			t.Errorf("%v ran %q", args, got)
 			_ = os.Remove(filepath.Join(f.dir, "home/calls"))
 		}
+	}
+	if !f.exists("home/gt-ran") {
+		t.Error("nothing ran gt, so a planted one had no chance")
 	}
 }
 
@@ -66,29 +73,16 @@ func TestABranchCannotBringItsOwnPrograms(t *testing.T) {
 func TestRexActionReadsTheConfigUnderItsLock(t *testing.T) {
 	t.Parallel()
 	name := wt + "stale"
-	f := services(t, map[string]int{name: spare(88)})
+	f := services(t, map[string]int{name: spare(75)})
 	f.set(t, name, `rex_session_id = "s:1"`)
-	path := filepath.Join(f.dir, "state/workspace-locks", fmt.Sprintf("%x.lock", sha256.Sum256([]byte("rex-operation:"+name))))
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	held, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Close()
 	while := func(change string) result {
 		t.Helper()
-		if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
-			t.Fatal(err)
-		}
+		release := f.lock(t, workspaceLock("rex-operation:"+name))
 		done := make(chan result, 1)
 		go func() { done <- f.run(t, f.bkit, "root", "rex", "action", "play", "--session", "s:1") }()
 		time.Sleep(time.Second)
 		f.write(t, "state/config.toml", strings.Replace(f.read(t, "state/config.toml"), `rex_session_id = "s:1"`, change, 1), 0o600)
-		if err := syscall.Flock(int(held.Fd()), syscall.LOCK_UN); err != nil {
-			t.Fatal(err)
-		}
+		release()
 		return <-done
 	}
 	if r := while("parked = true\nrex_session_id = \"s:1\""); r.code == 0 || !strings.Contains(r.out, name+" is parked") {
@@ -168,7 +162,7 @@ func TestAnImportThatCannotBeCheckedIsReported(t *testing.T) {
 			f.write(t, "state/rex-import.json", `{"workspaces":`, 0o600)
 		} else {
 			f.imports(t, map[string]string{"w1": dir})
-			f.knob(t, "rex-down", true)
+			f.server(t, "rex-down", "")
 		}
 		f.refused(t, why, "close", name)
 		mustContain(t, f.ok(t, f.bkit, "wash", name, "--yes"), why)
@@ -280,7 +274,7 @@ func TestHerdrCloseCanFinishPastSnapshotTimeout(t *testing.T) {
 	t.Parallel()
 	f, name := places(t)
 	f.ok(t, f.bkit, "open", name, "--herdr")
-	f.knob(t, "herdr-slow-close", true)
+	f.server(t, "herdr-slow-close", "")
 	f.ok(t, f.bkit, "close", name, "--backend", "herdr")
 	mustContain(t, f.has("home/herdr.json"), `"workspaces":[]`)
 }
@@ -366,8 +360,7 @@ func TestAgentLaunchReadsABoundedRegularBrief(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{big, pipe, f.dir} {
-		cmd := exec.Command(f.bkit, "agent", "launch", name, "--brief", path)
-		cmd.Dir, cmd.Env = filepath.Join(f.dir, "root"), f.env
+		cmd := f.command(t, f.bkit, "agent", "launch", name, "--brief", path)
 		stuck := time.AfterFunc(20*time.Second, func() { _ = cmd.Process.Kill() })
 		out, err := cmd.CombinedOutput()
 		if !stuck.Stop() || err == nil || !strings.Contains(string(out), "brief") {
@@ -424,7 +417,7 @@ func (f fixture) perm(t *testing.T, path string, want os.FileMode) {
 func TestLogsArePrivate(t *testing.T) {
 	t.Parallel()
 	name, old := wt+"private", wt+"before"
-	f := services(t, map[string]int{name: spare(89), old: spare(90)})
+	f := services(t, map[string]int{name: spare(76), old: spare(77)})
 	f.ok(t, f.bkit, "log", name, "--wait", "--plain")
 	f.perm(t, "run", 0o755)
 	f.perm(t, "run/"+name, 0o700)
@@ -455,6 +448,24 @@ func TestLogsArePrivate(t *testing.T) {
 	f.ok(t, f.kit, "pause", old)
 	f.ok(t, f.kit, "play", name, "--only", "app")
 	f.ok(t, f.bkit, "pause", name)
+}
+
+func TestLogDeleteAllNeedsYes(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	logs := []string{"run/alpha/app.log", "run/alpha/api.log"}
+	for _, log := range logs {
+		f.write(t, log, "old\n", 0o644)
+	}
+	r := f.run(t, f.bkit, "root", "log", "alpha", "--delete-all")
+	if r.code != 1 || !strings.Contains(r.err, "add --yes") {
+		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
+	}
+	for _, log := range logs {
+		if got := f.read(t, log); got != "old\n" {
+			t.Errorf("%s holds %q", log, got)
+		}
+	}
 }
 
 // A running service keeps its log open, so clearing must not put another file in its place.

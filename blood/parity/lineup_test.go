@@ -199,7 +199,10 @@ func TestLineupSaysWhenRexDidNotAnswer(t *testing.T) {
 	f := lineupFixture(t)
 	f.rexAgent(t, "working")
 	f.write(t, "home/broken", "", 0o600)
-	for _, l := range strings.Split(f.ok(t, f.bkit, "lineup"), "\n") {
+	out := f.ok(t, f.bkit, "lineup")
+	mustContain(t, out, "alpha")
+	mustContain(t, out, "beta")
+	for _, l := range strings.Split(out, "\n") {
 		if strings.Contains(l, "alpha") && !strings.Contains(l, "?") || strings.Contains(l, "beta") && strings.Contains(l, "?") {
 			t.Error(l)
 		}

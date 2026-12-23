@@ -344,10 +344,8 @@ func TestFailedDesignKeepsItsDatabaseUntilWash(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for end := time.Now().Add(2 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
-					if time.Now().After(end) {
-						t.Fatal("pg_dump goes on without a reader")
-					}
+				if !eventually(2*time.Second, func() bool { return !alive(pid) }) {
+					t.Fatal("pg_dump goes on without a reader")
 				}
 			}
 			if f.dropped() || !strings.Contains(f.databases(t), owned(name)) {
@@ -494,12 +492,9 @@ func TestDatabaseStaysWithWorkThatMayBeLost(t *testing.T) {
 // waitFor blocks until the fake server has got as far as making this file.
 func (f fixture) waitFor(t *testing.T, path string) {
 	t.Helper()
-	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		if f.exists(path) {
-			return
-		}
+	if !eventually(15*time.Second, func() bool { return f.exists(path) }) {
+		t.Fatalf("%s never came to be; asked:\n%s", path, f.asked())
 	}
-	t.Fatalf("%s never came to be; asked:\n%s", path, f.asked())
 }
 
 // Go Kit: DatabaseProvisionSerializesCleanup, ProvisionDatabaseSerializesConcurrentRequests,
@@ -739,8 +734,8 @@ func TestInterruptedDropIsFinishedByEitherKit(t *testing.T) {
 				if !landed {
 					f.server(t, "drop-fails", "")
 				}
-				cmd := exec.Command(f.bkit, "wash", name, "--yes")
-				cmd.Dir, cmd.Env = f.dir, f.env
+				cmd := f.command(t, f.bkit, "wash", name, "--yes")
+				cmd.Dir = f.dir
 				if err := cmd.Start(); err != nil {
 					t.Fatal(err)
 				}
@@ -749,7 +744,7 @@ func TestInterruptedDropIsFinishedByEitherKit(t *testing.T) {
 				_ = cmd.Wait()
 				// The server goes on without bkit.
 				f.unknob(t, "drop-waits")
-				time.Sleep(200 * time.Millisecond)
+				f.waitFor(t, "home/drop-ended")
 				if !landed {
 					f.unknob(t, "drop-fails")
 				}
@@ -914,21 +909,21 @@ func TestCtrlCCancelsACopy(t *testing.T) {
 			if c.deaf {
 				f.server(t, "deaf", "")
 			}
-			var said strings.Builder
-			cmd := exec.Command(f.bkit, args...)
-			cmd.Dir, cmd.Env, cmd.Stderr = f.dir, f.env, &said
+			said := &sink{}
+			cmd := f.command(t, f.bkit, args...)
+			cmd.Dir, cmd.Stderr = f.dir, said
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
 			f.waitFor(t, "home/copying")
-			// Time for the first line of progress.
-			time.Sleep(300 * time.Millisecond)
+			if !eventually(10*time.Second, func() bool { return strings.Contains(said.String(), "GB") }) {
+				t.Errorf("no progress:\n%s", said.String())
+			}
 			_ = cmd.Process.Signal(c.sig)
 			_ = cmd.Wait()
 			if cmd.ProcessState.ExitCode() != 1 {
 				t.Errorf("exit %d", cmd.ProcessState.ExitCode())
 			}
-			mustContain(t, said.String(), "GB")
 			mustContain(t, said.String(), "stopped")
 			if c.deaf {
 				// Postgres may still be at it, so nobody may guess.

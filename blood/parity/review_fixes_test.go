@@ -18,15 +18,6 @@ func (f fixture) workspace(t *testing.T, id, label, checkout, cwd string) {
 	f.write(t, "home/herdr.json", fmt.Sprintf(`{"next":9,"workspaces":[{"workspace_id":%q,"label":%q,"worktree":{"checkout_path":%q}}],"tabs":[],"panes":[{"pane_id":"p1","workspace_id":%q,"cwd":%q}]}`, id, label, checkout, id, cwd), 0o600)
 }
 
-func (f fixture) knob(t *testing.T, name string, on bool) {
-	t.Helper()
-	if on {
-		f.write(t, "home/"+name, "", 0o600)
-	} else if err := os.Remove(filepath.Join(f.dir, "home", name)); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // hiding runs bkit where the given apps look as if they were not installed.
 func (f fixture) hiding(t *testing.T, apps []string, args ...string) result {
 	t.Helper()
@@ -86,16 +77,14 @@ func TestOpenHerdrNeedsARegisteredWorktree(t *testing.T) {
 func TestWashDuringAnOpenLeavesNothing(t *testing.T) {
 	t.Parallel()
 	f, name := places(t)
-	f.knob(t, "herdr-slow-focus", true)
+	f.server(t, "herdr-slow-focus", "")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		f.run(t, f.bkit, "root", "focus", name, "--backend", "herdr", "--no-attach")
 	}()
-	for end := time.Now().Add(10 * time.Second); !strings.Contains(f.has("home/calls"), "focusing"); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("it never opened")
-		}
+	if !eventually(10*time.Second, func() bool { return strings.Contains(f.has("home/calls"), "focusing") }) {
+		t.Fatal("it never opened")
 	}
 	f.ok(t, f.bkit, "wash", name, "--yes")
 	<-done
@@ -120,7 +109,7 @@ func TestOpenHerdrForAVanishedRecordClosesWhatItMade(t *testing.T) {
 func TestAFailedHerdrOpenCanBeClosed(t *testing.T) {
 	t.Parallel()
 	f, name := places(t)
-	f.knob(t, "herdr-fail-focus", true)
+	f.server(t, "herdr-fail-focus", "")
 	f.refused(t, "injected focus failure", "focus", name, "--backend", "herdr", "--no-attach")
 	mustContain(t, f.record(t, name), "herdr_workspace_id")
 	f.ok(t, f.bkit, "close", name)
@@ -143,7 +132,7 @@ func TestCloseMasterInHerdr(t *testing.T) {
 	mustContain(t, f.has("home/herdr.json"), "personal")
 
 	// A stopped Herdr stops only those who use it.
-	f.knob(t, "herdr-down", true)
+	f.server(t, "herdr-down", "")
 	f.ok(t, f.bkit, "close", "master")
 	f.refused(t, "herdr server", "close", "master", "--backend", "herdr")
 }
@@ -222,10 +211,10 @@ func TestWashSaysHowToGoOnWhenHerdrIsStopped(t *testing.T) {
 	t.Parallel()
 	f, name := places(t)
 	f.ok(t, f.bkit, "focus", name, "--backend", "herdr", "--no-attach")
-	f.knob(t, "herdr-down", true)
+	f.server(t, "herdr-down", "")
 	f.refuses(t, name, "start it with `herdr server`", "root/"+name)
 	mustContain(t, f.record(t, name), "herdr_workspace_id")
-	f.knob(t, "herdr-down", false)
+	f.unknob(t, "herdr-down")
 	f.ok(t, f.bkit, "wash", name, "--yes")
 	f.gone(t, name)
 	mustContain(t, f.has("home/herdr.json"), `"workspaces":[]`)
@@ -299,14 +288,11 @@ func TestLineupScreenForgetsADroppedDatabase(t *testing.T) {
 	f.write(t, "bin/psql", "#!/bin/sh\necho liftoff_alpha\n", 0o755)
 	s := f.open(t, "lineup", "--tree")
 	s.wait("liftoff_alpha")
-	f.write(t, "bin/psql", "#!/bin/sh\necho asked >> \"$HOME/psql\"\n", 0o755)
+	// The last row's answer is drawn after alpha's, so what matches next is new.
+	s.wait("shared from master")
+	f.write(t, "bin/psql", "#!/bin/sh\n", 0o755)
 	s.press("r")
-	for end := time.Now().Add(10 * time.Second); f.has("home/psql") == ""; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("it did not ask again")
-		}
-	}
-	time.Sleep(500 * time.Millisecond)
+	s.wait("shared from master")
 	before := len(s.text())
 	s.press("\x1b")
 	s.end(0)

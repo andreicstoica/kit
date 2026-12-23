@@ -4,7 +4,9 @@ package parity
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -12,7 +14,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const config = `schema = 2
@@ -60,6 +65,65 @@ type fixture struct {
 	env  []string
 	// real is set only for a fixture that uses the server this test run started.
 	real *server
+}
+
+// eventually reports whether ok came true within limit.
+func eventually(limit time.Duration, ok func() bool) bool {
+	for end := time.Now().Add(limit); ; time.Sleep(10 * time.Millisecond) {
+		if ok() {
+			return true
+		}
+		if time.Now().After(end) {
+			return false
+		}
+	}
+}
+
+// sink collects what a running program writes, to be read while it runs.
+type sink struct {
+	mu   sync.Mutex
+	text bytes.Buffer
+}
+
+func (s *sink) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.text.Write(p)
+}
+
+func (s *sink) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.text.String()
+}
+
+// lock takes one of Kit's file locks and returns how to let it go.
+func (f fixture) lock(t *testing.T, name string) (release func()) {
+	t.Helper()
+	path := filepath.Join(f.dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	// Closing the file lets the lock go.
+	return func() {
+		t.Helper()
+		if err := held.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// workspaceLock is the file that Kit locks for key.
+func workspaceLock(key string) string {
+	return fmt.Sprintf("state/workspace-locks/%x.lock", sha256.Sum256([]byte(key)))
 }
 
 type result struct {
@@ -111,19 +175,34 @@ func (f fixture) write(t *testing.T, name, body string, mode os.FileMode) {
 	}
 }
 
-func (f fixture) run(t *testing.T, bin, cwd string, args ...string) result {
+// command is how every Kit is started, and every program that starts one. It refuses an
+// environment that could reach the real setup. It runs in the fixture's root.
+func (f fixture) command(t *testing.T, bin string, args ...string) *exec.Cmd {
 	t.Helper()
-	for _, key := range []string{"HOME=", "KIT_STATE_DIR=", "KIT_RUN_DIR=", "KIT_ROOT="} {
-		if !strings.Contains(strings.Join(f.env, "\n"), key+f.dir) {
-			t.Fatalf("refusing to run without an isolated %s", key)
+	// Of two entries with one name, the program gets the last.
+	env := map[string]string{}
+	for _, kv := range f.env {
+		k, v, _ := strings.Cut(kv, "=")
+		env[k] = v
+	}
+	for _, key := range []string{"HOME", "KIT_STATE_DIR", "KIT_RUN_DIR", "KIT_ROOT"} {
+		if !strings.HasPrefix(filepath.Clean(env[key]), f.dir+"/") {
+			// Not Fatal, which only the test's own goroutine may call.
+			panic(t.Name() + ": refusing to run without an isolated " + key)
 		}
 	}
 	if why := f.exposed(); why != "" {
-		t.Fatal("refusing to run near a real Postgres: " + why)
+		panic(t.Name() + ": refusing to run near a real Postgres: " + why)
 	}
 	cmd := exec.Command(bin, args...)
+	cmd.Dir, cmd.Env = filepath.Join(f.dir, "root"), f.env
+	return cmd
+}
+
+func (f fixture) run(t *testing.T, bin, cwd string, args ...string) result {
+	t.Helper()
+	cmd := f.command(t, bin, args...)
 	cmd.Dir = filepath.Join(f.dir, cwd)
-	cmd.Env = f.env
 	var out, errs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	err := cmd.Run()
