@@ -1,7 +1,7 @@
 /// Replacing the running `kit`, which betas installed as `bkit`, with a newer release. A release is a tag `bkit-vX.Y.Z` of Kit's
 /// repository, or `bkit-vX.Y.Z-beta.N` for a beta, with the built program and its checksum attached.
 /// The new program is downloaded beside the old one and has to start before it takes its place, and
-/// the old one is kept for a rollback.
+/// a beta keeps the one before it for a rollback.
 namespace kitcore
 
 priv const RELEASES: str = "https://github.com/andreicstoica/kit"

@@ -183,7 +183,7 @@ pub enum Command {
         @cli.Command(help: "Install and clone without asking; startup files are still only changed on your answer")
         yes: bool,
     },
-    @cli.Command(help: "Replace this kit with the newest release; the old one is kept")
+    @cli.Command(help: "Replace this kit with the newest release")
     Update {
         @cli.Command(help: "Only say whether there is a newer release")
         check: bool,

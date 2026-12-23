@@ -11,7 +11,7 @@
 - **One command to set up.** `kit design` creates the worktree, copies env files, handles dependencies and reserves ports.
 - **Agents in view.** Each worktree opens in [Rex](https://www.superlogical.com/rex) with a shell and an agent. `kit lineup` shows which agents are working, done or blocked.
 
-Kit is built for Liftoff's macOS dev environment. It expects the Liftoff repo, so it won't run other projects as is.
+Kit is built for Liftoff's macOS setup and expects the Liftoff repo, so it won't run other projects as is.
 
 ## Install
 
@@ -19,35 +19,25 @@ Kit is built for Liftoff's macOS dev environment. It expects the Liftoff repo, s
 curl -fsSL https://raw.githubusercontent.com/andreicstoica/kit/main/install.sh | bash
 ```
 
-The installer runs `kit setup`. Kit needs an Apple silicon Mac with macOS 15 or newer. Older Macs get the last version written in Go. Open a new terminal and run `kit doctor` to check your tools. For guided setup, [open onboarding in Claude Code](https://claude.ai/claude-code/onboard/adfUH5YojkA_).
+This also runs `kit setup`. Open a new terminal and check your tools with `kit doctor`, or [let Claude Code guide you](https://claude.ai/claude-code/onboard/adfUH5YojkA_). You need an Apple silicon Mac with macOS 15 or newer. Older Macs get the last version written in Go.
 
-## Work on a feature
+## Use
 
 ```sh
-kit design login-fix     # Create a worktree and choose its setup
+kit design login-fix     # Create a worktree
 kit play login-fix       # Start its services
 kit links login-fix      # Show its local URLs
-kit log login-fix        # Follow its logs
 kit pause login-fix      # Stop its services
+kit wash login-fix       # Remove it when you are done
 ```
 
-Run `kit` for the interactive menu. Use `kit lineup` to see your worktrees, or `kit lineup --tree` to inspect their stacks and services. Use `kit open login-fix` to return to its terminal workspace. Rex is the default terminal provider.
-
-While `kit design` works, it plays one of five animations:
+Run `kit` for a menu, `kit lineup` to see every worktree and `kit --help` for the rest. `kit update` gets the newest version.
 
 ![Five terminal animations from the kit design wizard](vhs/anim.gif)
 
-## Reference
+## Develop
 
-`kit --help` lists every command, and `kit <command> --help` explains one. `kit doctor` checks your requirements. `kit agent` prints the agent kickoff guide.
-
-## Development
-
-Kit is written in [Blood](https://blood-lang.org), in `blood/`. Install Blood, then run `make blood` to build `blood/kit` and `make blood-check` to run every check. `blood/release.sh` publishes a release.
-
-The folders `cmd/` and `internal/` hold the older Go version, which still serves Macs that cannot run the new one. `make test` and `make vet` check it, `make test-race` runs the race detector, and `make test-live` runs the opt-in Twig and Rex live tests, which create and remove disposable Rex sessions.
-
-`kit update` moves the Go version to the new one. Versions before `v0.17.0` build the highest `v*` tag themselves, so the last Go release has to stay the highest `v*` tag. Run `make demo` with VHS installed to record the animation gallery.
+Kit is written in [Blood](https://blood-lang.org). The code is in `blood/`: `make blood` builds it and `make blood-check` tests it. The Go version in `cmd/` and `internal/` stays for older Macs, with `make test` to test it.
 
 ## License
 
