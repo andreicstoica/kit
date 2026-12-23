@@ -445,6 +445,7 @@ func TestUpdateKeepsTheOldBkitOnAnyFailure(t *testing.T) {
 		"no network": {newBkit, "look for releases", func(t *testing.T, f fixture) { f.remove(t, "remote") }},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := releases(t, c.built, "bkit-v0.2.0")
 			if c.breakIt != nil {
 				c.breakIt(t, f)

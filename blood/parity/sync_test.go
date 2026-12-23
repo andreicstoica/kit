@@ -72,23 +72,24 @@ func TestSyncMigratesMaster(t *testing.T) {
 		name, want string
 		args       []string
 		code       int
-		prepare    func(f fixture)
+		prepare    func(t *testing.T, f fixture)
 	}{
-		{"new migration", "1 new migration(s) on master", nil, 0, func(f fixture) { f.arrive(t, "backend/api/migrations/versions/a4b8_add.py") }},
-		{"behind", "master DB behind head", nil, 0, func(fixture) {}},
-		{"at head", "already at head", nil, 0, func(f fixture) { f.write(t, "home/revision", "a4b8 (head)\n", 0o644) }},
-		{"skipped", "skipped (--no-migrate)", []string{"--no-migrate"}, 0, func(fixture) {}},
-		{"other branch", "master on side, want master", nil, 0, func(f fixture) { f.git(t, filepath.Join(f.dir, master), "checkout", "-qb", "side") }},
-		{"failure", "✗ master DB migration failed", nil, 1, func(f fixture) { f.write(t, "home/broken", "", 0o644) }},
-		{"feature database", "refusing alembic", nil, 1, func(f fixture) {
+		{"new migration", "1 new migration(s) on master", nil, 0, func(t *testing.T, f fixture) { f.arrive(t, "backend/api/migrations/versions/a4b8_add.py") }},
+		{"behind", "master DB behind head", nil, 0, func(*testing.T, fixture) {}},
+		{"at head", "already at head", nil, 0, func(t *testing.T, f fixture) { f.write(t, "home/revision", "a4b8 (head)\n", 0o644) }},
+		{"skipped", "skipped (--no-migrate)", []string{"--no-migrate"}, 0, func(*testing.T, fixture) {}},
+		{"other branch", "master on side, want master", nil, 0, func(t *testing.T, f fixture) { f.git(t, filepath.Join(f.dir, master), "checkout", "-qb", "side") }},
+		{"failure", "✗ master DB migration failed", nil, 1, func(t *testing.T, f fixture) { f.write(t, "home/broken", "", 0o644) }},
+		{"feature database", "refusing alembic", nil, 1, func(t *testing.T, f fixture) {
 			f.write(t, master+"/backend/.env", "SQLALCHEMY_DATABASE_NAME=liftoff_x\n", 0o600)
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			var outs []string
 			for _, bkit := range []bool{false, true} {
 				f := synced(t, "test \"$(git branch --show-current)\" = master || exit 0\n"+pull)
-				c.prepare(f)
+				c.prepare(t, f)
 				bin := f.kit
 				if bkit {
 					bin = f.bkit
@@ -168,19 +169,22 @@ func TestSyncMigratesOnlyTheDatabaseOnThisMachine(t *testing.T) {
 		{"backend/.env", "SQLALCHEMY_DATABASE_HOST=hunter2.example", "SQLALCHEMY_DATABASE_HOST"},
 		{"backend/.env", "SQLALCHEMY_DATABASE_HOST=localhost\nDATABASE_URL=postgresql://me:hunter2@localhost:5432/liftoff", ""},
 	} {
-		f := synced(t, pull)
-		f.write(t, master+"/"+c.file, c.line+"\n", 0o600)
-		r := f.run(t, f.bkit, "root", "sync", "--no-tear")
-		if strings.Contains(r.out+r.err, "hunter2") {
-			t.Errorf("%s: printed a secret:\n%s%s", c.line, r.out, r.err)
-		}
-		if c.key == "" {
-			if r.code != 0 || !f.exists("home/alembic.log") {
+		t.Run(c.line, func(t *testing.T) {
+			t.Parallel()
+			f := synced(t, pull)
+			f.write(t, master+"/"+c.file, c.line+"\n", 0o600)
+			r := f.run(t, f.bkit, "root", "sync", "--no-tear")
+			if strings.Contains(r.out+r.err, "hunter2") {
+				t.Errorf("%s: printed a secret:\n%s%s", c.line, r.out, r.err)
+			}
+			if c.key == "" {
+				if r.code != 0 || !f.exists("home/alembic.log") {
+					t.Errorf("%s: exit %d\n%s%s", c.line, r.code, r.out, r.err)
+				}
+			} else if r.code != 1 || !strings.Contains(r.err, "refusing alembic: "+c.key+" in master's "+c.file) || f.exists("home/alembic.log") {
 				t.Errorf("%s: exit %d\n%s%s", c.line, r.code, r.out, r.err)
 			}
-		} else if r.code != 1 || !strings.Contains(r.err, "refusing alembic: "+c.key+" in master's "+c.file) || f.exists("home/alembic.log") {
-			t.Errorf("%s: exit %d\n%s%s", c.line, r.code, r.out, r.err)
-		}
+		})
 	}
 }
 
@@ -196,13 +200,16 @@ func TestSyncMigratesUntilEveryHead(t *testing.T) {
 		{"one never seen", "aaa111 (head)\n", "aaa111 (head)\nccc333 (head)\n", false},
 		{"both", "ccc333 (head)\naaa111 (head)\n", "aaa111 (head)\nccc333 (head)\n", true},
 	} {
-		f := synced(t, pull)
-		f.write(t, "home/revision", c.current, 0o644)
-		f.write(t, "home/heads", c.heads, 0o644)
-		out := f.ok(t, f.bkit, "sync", "--no-tear")
-		if strings.Contains(out, "already at head") != c.done || strings.Contains(f.read(t, "home/alembic.log"), "upgrade head") == c.done {
-			t.Errorf("%s:\n%s", c.name, out)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := synced(t, pull)
+			f.write(t, "home/revision", c.current, 0o644)
+			f.write(t, "home/heads", c.heads, 0o644)
+			out := f.ok(t, f.bkit, "sync", "--no-tear")
+			if strings.Contains(out, "already at head") != c.done || strings.Contains(f.read(t, "home/alembic.log"), "upgrade head") == c.done {
+				t.Errorf("%s:\n%s", c.name, out)
+			}
+		})
 	}
 }
 
@@ -419,6 +426,7 @@ func TestSyncWithRealGraphiteLosesNothing(t *testing.T) {
 }
 
 func TestSyncOffersWhatHasLanded(t *testing.T) {
+	t.Parallel()
 	name := wt + "landed"
 	f := synced(t, pull)
 	dir := f.feature(t, name)
@@ -459,13 +467,14 @@ func TestSyncDoesNotCountWhatCannotBeWashed(t *testing.T) {
 
 // What is left of other worktrees is still offered for cleaning when a wash fails.
 func TestSyncGoesOnAfterAFailedWash(t *testing.T) {
+	t.Parallel()
 	name := wt + "landed"
 	f := synced(t, pull)
 	dir := f.feature(t, name)
 	f.push(t, dir, name)
 	f.pr(t, name, "MERGED", "7")
 	f.land(t, name)
-	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees."+wt+"lost]\nslot = 72\n", 0o600)
+	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees."+wt+"lost]\nslot = 59\n", 0o600)
 	// Without an answer about databases, reconcile would leave the record alone and not ask.
 	f.postgres(t)
 	f.failGit(t, "worktree remove")

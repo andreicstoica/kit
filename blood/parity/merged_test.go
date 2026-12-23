@@ -404,6 +404,7 @@ func TestMergedCustomMergeDriverIsUnverified(t *testing.T) {
 }
 
 func TestMergedScreen(t *testing.T) {
+	t.Parallel()
 	f := repo(t)
 	f.github(t)
 	done, shut := wt+"done", wt+"shut"
@@ -443,6 +444,7 @@ func TestMergedScreen(t *testing.T) {
 
 // Graphite's merge queue lands the work as a new commit and closes the pull request.
 func TestClosedByTheMergeQueueCountsAsLanded(t *testing.T) {
+	t.Parallel()
 	f := repo(t)
 	f.github(t)
 	queued, dirty, shut := wt+"queued", wt+"dirty", wt+"shut"
