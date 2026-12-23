@@ -153,7 +153,7 @@ priv fn offer_wash(c: kitcore.Config, l: kitcore.Layout, d: Desk, p: Paint)
 }
 
 priv fn offer_reconcile(l: kitcore.Layout, p: Paint)
-    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    needs { Machine, Terminal, std.sys.Signals, std.sys.FsSys, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
     let now = kitcore.load_config()?
