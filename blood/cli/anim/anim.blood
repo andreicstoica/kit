@@ -2,9 +2,9 @@
 namespace bkit
 
 @derive(Copy, Eq)
-pub enum Show { Soccer, Basketball, Race, Rocket, Factory }
+pub enum Show { Soccer, Basketball, Race, Rocket, Factory, Loom, Drizzle, Sweep }
 
-priv fn all_shows() -> Vec<Show> { [.Soccer, .Basketball, .Race, .Rocket, .Factory] }
+priv fn all_shows() -> Vec<Show> { [.Soccer, .Basketball, .Race, .Rocket, .Factory, .Loom, .Drizzle, .Sweep] }
 
 /// One animation, advanced by the clock so that it runs at the same speed at any frame rate.
 pub struct Anim {
@@ -42,6 +42,7 @@ priv fn Anim.step(mut a: Anim) {
         .Race => a.race.step(mut a.rng)
         .Rocket => a.rocket.step(mut a.rng)
         .Factory => a.factory.step()
+        .Loom | .Drizzle | .Sweep => {}
     }
 }
 
@@ -59,6 +60,9 @@ pub fn Anim.lines(mut a: Anim, now: u64) -> Vec<Vec<Bit>> {
         .Race => a.race.paint(mut a.canvas)
         .Rocket => a.rocket.paint(mut a.canvas)
         .Factory => a.factory.paint(mut a.canvas)
+        .Loom => Light.Loom.paint(a.frame, mut a.canvas)
+        .Drizzle => Light.Drizzle.paint(a.frame, mut a.canvas)
+        .Sweep => Light.Sweep.paint(a.frame, mut a.canvas)
     }
     a.canvas.lines()
 }

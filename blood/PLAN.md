@@ -62,6 +62,16 @@ Pause and decide together if any of these happens:
 - Safe Blood code corrupts memory, or writes wrong data to a state file.
 - A Blood upgrade needs more rework than the milestone it interrupts.
 
+`wash` has to clean up at least as well as Go Kit, and better where Git and Graphite disagree:
+
+- Work counts as merged by its content, as in Go Kit, because a merge queue rewrites the commits. Graphite's own idea of what is merged is never proof.
+- Go Kit deletes the Git branch and leaves Graphite's record of it. `bkit` removes the record too.
+- Branches stacked on the deleted one get its parent as their new parent in Graphite. Their commits are not rewritten.
+- If Graphite is missing or fails, the Git cleanup still finishes, and `bkit` says what is left to do.
+- The tests use the real `gt` on throwaway repositories, with squash, rebase and merge-queue merges, a stack merged from the bottom, and a branch with local work after the merge.
+
+Neon reviews each milestone through `agy` before you do.
+
 M7 does not start until M4's five days have passed. Blood is pre-alpha, and M7 deletes worktrees and databases.
 
 ## Contributing upstream

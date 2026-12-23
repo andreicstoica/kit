@@ -2,7 +2,13 @@
 namespace bkit
 
 @derive(Copy, Eq)
-pub enum Ink { Text, Accent, Muted, Dim, Ok, Warn, Err, Api, AdminBe }
+pub enum Ink { Text, Accent, Muted, Dim, Ok, Warn, Err, Api, AdminBe, Glow(u8) }
+
+/// One color channel, `n` sixteenths of the way from `a` to `b`.
+priv fn mix(a: u32, b: u32, shift: u32, n: u8) -> u32 {
+    let k = std.num.min(n.to_u32(), 16)
+    ((((a >> shift) & 255) * (16 - k) + ((b >> shift) & 255) * k) / 16) << shift
+}
 
 /// Text for a terminal, or the same text without escapes for a pipe or `NO_COLOR`.
 @derive(Copy)
@@ -20,6 +26,12 @@ pub fn Ink.rgb(i: Ink, dark: bool) -> u32 {
         .Err => if dark { 0xF38BA8 } else { 0xB91C1C }
         .Api => if dark { 0x89DCEB } else { 0x0060C0 }
         .AdminBe => if dark { 0xCBA6F7 } else { 0x8B4FC6 }
+        // From an unlit tile at 0 to the accent at 16.
+        .Glow(n) => {
+            let off: u32 = if dark { 0x2B2F3A } else { 0xE3E8E6 }
+            let lit = Ink.Accent.rgb(dark)
+            mix(off, lit, 16, n) | mix(off, lit, 8, n) | mix(off, lit, 0, n)
+        }
     }
 }
 
