@@ -17,6 +17,8 @@ pub struct Worktree {
     slot: u64 = 0
     branch: str = ""
     path: str = ""
+    /// The database that Go Kit created for it.
+    database_name: str = ""
     parked: bool = false
     /// Go Kit has not created this worktree's database yet.
     database_deferred: bool = false
@@ -59,6 +61,7 @@ pub fn Config.parse(text: str) -> Config fails { toml.Error } {
                 slot: count_of(e.value, "slot")
                 branch: text_of(e.value, "branch")
                 path: text_of(e.value, "path")
+                database_name: text_of(e.value, "database_name")
                 parked: e.value.get_bool("parked") ?? false
                 database_deferred: e.value.get_bool("database_deferred") ?? false
                 database_uncertain: e.value.get("database_create_intent").is_some()

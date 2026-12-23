@@ -174,7 +174,7 @@ pub fn Flow.hear(mut f: Flow, news: News) -> Reply {
         }
         .Blocked { owner, pid } => f.owner = .Some((owner.clone(), pid))
         .Finished => { f.stage = if f.owner.is_some() { .Takeover } else { .Over } }
-        .Lines(_) | .Surveyed(_) => return .Nothing
+        .Lines(_) | .Surveyed(_) | .Names { .. } | .Making(_) | .Made(_) => return .Nothing
         .Trouble(why) => { f.problem = why.clone(); f.stage = .Over }
     }
     .Redraw
@@ -189,10 +189,10 @@ pub fn Flow.failed(f: Flow) -> bool {
 /// A ring as tall and wide as the two cells that a terminal gives the check mark.
 priv const SPIN: [str; 12] = ["⠉⣹", "⢈⣹", "⣀⣹", "⣄⣸", "⣆⣰", "⣇⣠", "⣏⣀", "⣏⡁", "⣏⠉", "⡏⠙", "⠏⠹", "⠋⢹"]
 
-priv fn Flow.mark(f: Flow, step: Option<kitcore.Step>) -> Bit {
+priv fn step_mark(step: Option<kitcore.Step>, now: u64) -> Bit {
     let .Some(s) = step else { return inked("○ ", .Dim) }
     match s {
-        .Running => inked(SPIN[(f.now / 100_000_000) % 12], .Accent)
+        .Running => inked(SPIN[(now / 100_000_000) % 12], .Accent)
         .Done => inked("✓ ", .Ok)
         .Skipped => inked("· ", .Dim)
         .Failed => inked("✗ ", .Err)
@@ -202,7 +202,7 @@ priv fn Flow.mark(f: Flow, step: Option<kitcore.Step>) -> Bit {
 priv fn Flow.task_lines(f: Flow) -> Vec<Vec<Bit>> {
     let out: Vec<Vec<Bit>> = []
     for t in f.tasks {
-        let row: Vec<Bit> = [inked("  ", .Text), f.mark(t.step), inked(" ${fit(t.service.label(), 15)}", .Text)]
+        let row: Vec<Bit> = [inked("  ", .Text), step_mark(t.step, f.now), inked(" ${fit(t.service.label(), 15)}", .Text)]
         if !t.url.is_empty() { row.push(inked(t.url, .Muted)) }
         out.push(row)
         if !t.reason.is_empty() { out.push([inked("      ${t.reason}", .Err)]) }

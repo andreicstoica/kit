@@ -44,3 +44,17 @@ test "slots offset every port by ten" {
     assert p.app == 3030 && p.admin == 3031 && p.api == 9030 && p.admin_be == 9031 && p.mcp == 9032
     assert Ports.for_slot(0).app == 3000
 }
+
+/// Whether every port could be opened right now, on both loopback addresses.
+pub fn Ports.free(p: Ports) -> bool needs { std.sys.Net } {
+    for port in [p.app, p.admin, p.api, p.admin_be, p.mcp] {
+        for addr in [std.sys.SocketAddr.localhost(port), std.sys.SocketAddr.localhost_v6(port)] {
+            let opened = try std.sys.Net.listen(addr, std.sys.ListenOptions {})
+            match move opened {
+                .Ok(fd) => std.sys.Net.close_quiet(move fd)
+                .Err(_) => return false
+            }
+        }
+    }
+    true
+}

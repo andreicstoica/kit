@@ -1,0 +1,48 @@
+/// `design` without a screen, for scripts and agents.
+namespace bkit
+
+/// The result as Go Kit prints it, so that callers can use either.
+@derive(std.Json)
+priv struct DesignResult {
+    name: str
+    path: str
+    branch: str
+    database_mode: str
+    backend_deps: bool
+    symlink_frontend: bool
+    graphite: bool
+    dry_run: bool
+    slot: u64
+    ports: Option<PortList>
+}
+
+@derive(std.Json)
+priv struct PortList { slot: u64, app: u64, admin: u64, api: u64, admin_be: u64, mcp: u64 }
+
+priv fn design(c: kitcore.Config, l: kitcore.Layout, plan: kitcore.DesignPlan, mode: str, dry_run: bool, json: bool)
+    needs { Machine, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let r = DesignResult {
+        name: plan.name.clone(), path: l.new_path(plan.name), branch: plan.name.clone(), database_mode: mode.clone()
+        backend_deps: plan.backend_deps, symlink_frontend: plan.share_frontend, graphite: plan.graphite, dry_run, slot: 0, ports: .None
+    }
+    if dry_run { kitcore.check_design(c, l, plan)? } else {
+        let stop = std.sync.WaitFlag.new()
+        let got = try kitcore.design(c, l, plan, stop, { move n =>
+            match n.state {
+                .Running => {}
+                .Done => std.sys.Stdio.eprintln("  ✓ ${n.step.title()}")
+                .Skipped => {}
+                .Failed => std.sys.Stdio.eprintln("  ✗ ${n.step.title()}")
+            }
+        })
+        std.sync.WaitFlag.close(move stop)
+        r.slot = got?
+        let p = kitcore.Ports.for_slot(r.slot)
+        r.ports = .Some(PortList { slot: p.slot, app: p.app.to_u64(), admin: p.admin.to_u64(), api: p.api.to_u64(), admin_be: p.admin_be.to_u64(), mcp: p.mcp.to_u64() })
+    }
+    if json { return say(std.json.encode(r))? }
+    if dry_run { say("plan: ${r.name} at ${r.path} (db=${mode}, backend-deps=${r.backend_deps}, frontend-reuse=${r.symlink_frontend}, graphite=${r.graphite})")? }
+    else { say("ready: ${r.name} at ${r.path} (slot ${r.slot}, db=${mode})")? }
+}

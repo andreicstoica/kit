@@ -31,8 +31,11 @@ priv fn setting(words: Vec<str>) -> str needs { std.sys.Process } {
     if out is .Some(o) && (o.status == std.sys.Exit.Code { code: 0 }) { o.stdout.trim().clone() } else { "" }
 }
 
+/// What is known once a screen has closed: whether the terminal turned out to be dark, and what the
+/// worker still said while it wound down.
+priv struct Ending { dark: bool, late: Vec<News> }
+
 /// Runs a screen until it quits. `hear` gets what the worker reports, and `key` gets key presses.
-/// Returns whether the terminal turned out to be dark.
 priv fn session<S: std.Storable>(
     mut s: S,
     d: Desk,
@@ -41,7 +44,7 @@ priv fn session<S: std.Storable>(
     draw: |mut S, mut tui.View<News>, bool| -> (),
     hear: |mut S, News| -> Reply,
     key: |mut S, Key| -> Reply,
-) -> bool
+) -> Ending
     needs { Machine, Terminal }
 {
     // Without mouse capture the wheel arrives as arrow keys, and text stays selectable.
@@ -56,7 +59,7 @@ priv fn session<S: std.Storable>(
     if opening is .Some(first) { let _ = asks.try_send(first.clone()) }
     scope {
         let t = fork {
-            work(d.config, d.layout, asks, stop, { move n =>
+            work(d.layout, asks, stop, { move n =>
                 let _ = news.try_send(move n)
                 let _ = waker.wake()
             })
@@ -70,9 +73,9 @@ priv fn session<S: std.Storable>(
     }
     std.sync.WaitFlag.close(move stop)
     let _ = std.sync.Channel.into_vec(move asks)
-    let _ = std.sync.Channel.into_vec(move news)
+    let late = std.sync.Channel.into_vec(move news)
     terminal.WakeChannel.close(move wake)
-    d.dark ?? (rt.theme().mode is .Dark)
+    Ending { dark: d.dark ?? (rt.theme().mode is .Dark), late }
 }
 
 priv fn act(r: Reply, asks: std.sync.Channel<Ask>) -> tui.Action {
@@ -101,18 +104,25 @@ priv fn printed(lines: Vec<Vec<Bit>>, p: Paint) -> str {
 }
 
 /// Opens the menu, or the page of `item`, and does what the user settles on.
-priv fn run_home(item: str, only: Vec<kitcore.Service>, d: Desk, p: Paint)
+priv fn run_home(item: str, only: Vec<kitcore.Service>, name: str, d: Desk, p: Paint)
     needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
-    let h = Home.new(item, only, kitcore.run_dir(""), std.sys.cwd()?)
+    let h = Home.new(item, only, kitcore.run_dir(""), std.sys.cwd()?, d.layout.root)
+    let _ = h.wizard.name.paste(name)
     let opening = h.opening()
-    let dark = session(mut h, d, opening, 100,
+    let end = session(mut h, d, opening, 100,
         { st, v, dark => let a = area(mut v); let now = v.now(); show(mut v, st.lines(now, a.0, a.1), dark) },
         { st, n => st.hear(n) },
         { st, k => st.key(k) })
-    let ink = Paint { on: p.on, dark }
+    for n in end.late { let _ = h.hear(n) }
+    let ink = Paint { on: p.on, dark: end.dark }
     if h.page == .Flow { return conclude(h.flow, ink)? }
+    if h.page == .Design && h.wizard.stage != .Ask {
+        print(printed(h.wizard.summary(), ink))?
+        if !h.wizard.problem.is_empty() { fail kitcore.Problem { message: "bkit design did not finish" } }
+        return
+    }
     if !h.problem.is_empty() { fail kitcore.Problem { message: h.problem.clone() } }
     match h.item {
         "slots" => print(slots_text(d.config, ink))?
@@ -137,7 +147,7 @@ priv fn run_flow(mut f: Flow, d: Desk, opening: Option<Ask>, p: Paint)
     fails { kitcore.Problem, std.sys.IoError }
 {
     let runs = kitcore.run_dir("")
-    let dark = session(mut f, d, opening, 100,
+    let end = session(mut f, d, opening, 100,
         { st, v, dark =>
             st.clock(v.now())
             let a = area(mut v)
@@ -145,7 +155,7 @@ priv fn run_flow(mut f: Flow, d: Desk, opening: Option<Ask>, p: Paint)
         },
         { st, n => st.hear(n) },
         { st, k => st.key(k) })
-    conclude(f, Paint { on: p.on, dark })?
+    conclude(f, Paint { on: p.on, dark: end.dark })?
 }
 
 priv fn run_logs(name: str, only: Vec<kitcore.Service>, d: Desk)

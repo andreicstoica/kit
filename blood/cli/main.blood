@@ -65,6 +65,25 @@ pub enum Command {
         @cli.Command(help: "Confirm --delete-all")
         yes: bool,
     },
+    @cli.Command(help: "Create a worktree with its own branch and port slot", alias: "new")
+    Design {
+        @cli.Command(positional: true, help: "Name of the worktree and its branch")
+        name: Option<str>,
+        @cli.Command(long: "non-interactive", help: "Create without the form; so do all the options below")
+        non_interactive: bool,
+        @cli.Command(help: "Print one JSON result; progress goes to stderr")
+        json: bool,
+        @cli.Command(long: "dry-run", help: "Check and print the plan without changing anything")
+        dry_run: bool,
+        @cli.Command(help: "none: a name of its own, created later with `kit db`; shared: master's database [default: none]")
+        db: Option<str>,
+        @cli.Command(long: "backend-deps", help: "Install backend dependencies into the Python environment")
+        backend_deps: bool,
+        @cli.Command(long: "no-symlink-frontend", help: "Do not share master's node_modules")
+        no_symlink_frontend: bool,
+        @cli.Command(long: "no-graphite", help: "Do not add the branch to Graphite")
+        no_graphite: bool,
+    },
     @cli.Command(help: "List worktree names, one per line", hidden: true)
     Names,
     @cli.Command(help: "Show the animations", hidden: true)
@@ -126,9 +145,25 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
     let l = kitcore.Layout.resolve(c.settings)
     let d = Desk { config: c.clone(), layout: l.clone(), dark }
     match cmd {
-        .Menu => run_home("", [], d, p)?
+        .Menu => run_home("", [], "", d, p)?
         .Slots => print(slots_text(c, p))?
         .Links { name } => print(links(c, target(name, l)?, p))?
+        .Design { name, non_interactive, json, dry_run, db, backend_deps, no_symlink_frontend, no_graphite } => {
+            let asked = non_interactive || json || dry_run || db.is_some() || backend_deps || no_symlink_frontend || no_graphite
+            if !asked && interactive() {
+                if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
+                return run_home("design", [], name ?? "", d, p)?
+            }
+            let .Some(n) = name else { fail kitcore.Problem { message: "which name? Use `bkit design <name>`" } }
+            let mode = db ?? "none"
+            if mode == "empty" || mode == "copy" { fail kitcore.Problem { message: "bkit cannot create databases yet; use `kit design ${n} --db ${mode}`" } }
+            if mode != "none" && mode != "shared" { fail kitcore.Problem { message: "--db must be none or shared" } }
+            let plan = kitcore.DesignPlan {
+                name: kitcore.normalize(n), database: if mode == "none" { .Later } else { .Shared }
+                backend_deps, share_frontend: !no_symlink_frontend, graphite: !no_graphite && kitcore.has_program("gt")
+            }
+            design(c, l, plan, mode, dry_run, json)?
+        }
         .Names => say(std.text.join(kitcore.known_names(c, l), "\n"))?
         .Gallery => run_gallery(d)
         .Play { name, only, no_celery } => {
@@ -148,7 +183,7 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
         .Log { name, only, lines, follow, plain, delete_all, yes } => {
             if !delete_all && !follow && !plain && interactive() {
                 let asked = kitcore.parse_services(only ?? "")?
-                if name.is_none() { return run_home("log", asked, d, p)? }
+                if name.is_none() { return run_home("log", asked, "", d, p)? }
                 return run_logs(target(name, l)?, asked, d)
             }
             let who = target(name, l)?

@@ -35,3 +35,4 @@ Tested with Blood 0.0.19 on macOS arm64. Each entry says what happened, what we 
 |---|---|
 | One package with a `ui` dependency links the GUI frameworks into every binary | Separate packages in a workspace |
 | A symlink anywhere in a package stops it loading | Build test fixtures in temporary directories |
+| `blood check` accepts a closure parameter used again after another closure captured it, and `blood build` then refuses it | Build after every check; return the leftovers and let the caller handle them |

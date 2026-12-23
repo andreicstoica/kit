@@ -1,0 +1,286 @@
+/// The `design` screens: every choice for a new worktree on one page, then its progress.
+namespace bkit
+
+@derive(Copy, Eq)
+pub enum WizardStage { Ask, Work, Over }
+
+@derive(Copy, Eq)
+priv enum Choose { Frontend, Backend, Graphite, Database }
+
+priv struct Doing { step: kitcore.DesignStep, state: Option<kitcore.Step>, line: str, ms: u64 }
+
+pub struct Wizard {
+    stage: WizardStage = .Ask
+    name: tui.TextInputState
+    root: str
+    /// Names that are in use.
+    taken: Vec<str>
+    choices: Vec<Choose>
+    on: Vec<bool>
+    /// 0 is the name, and the choices follow.
+    at: u64 = 0
+    /// Whether enter was refused, which is when an empty name becomes a mistake.
+    tried: bool = false
+    doing: Vec<Doing>
+    slot: u64 = 0
+    problem: str = ""
+    anim: Anim
+    now: u64 = 0
+    began: u64 = 0
+    ended: u64 = 0
+}
+
+pub fn Wizard.new(root: str) -> Wizard {
+    Wizard { name: tui.TextInputState.single_line(), root: root.clone(), taken: [], choices: [.Frontend, .Backend, .Database], on: [true, true, false], doing: [], anim: Anim.any(0) }
+}
+
+/// The name as it will be used. Spaces and underscores become dashes, as they would be typed anyway.
+priv fn Wizard.wanted(w: Wizard) -> str {
+    kitcore.normalize(std.text.replace(std.text.replace(w.name.text().trim(), " ", "-"), "_", "-"))
+}
+
+pub fn Wizard.path(w: Wizard) -> str { std.path.join(w.root, w.wanted()) }
+
+/// Whether the worktree is ready to use.
+pub fn Wizard.done(w: Wizard) -> bool { w.stage == .Over && w.problem.is_empty() }
+
+priv fn Wizard.picked(w: Wizard, c: Choose) -> bool {
+    for i in 0..w.choices.len() { if w.choices[i] == c { return w.on[i] } }
+    false
+}
+
+/// What is wrong with the name, or nothing.
+priv fn Wizard.mistake(w: Wizard) -> str {
+    let n = w.wanted()
+    if n.is_empty() { return if w.tried { "type a name first" } else { "" } }
+    let wrong = try { kitcore.validate(n)?; "" } catch { kitcore.Problem { message } => message }
+    if !wrong.is_empty() { return wrong }
+    if w.taken.contains(n) { return "${n} is already a worktree, folder or branch" }
+    if w.picked(.Database) && kitcore.database_name(n).len() > 63 { return "too long for a database of its own (max 55 characters)" }
+    ""
+}
+
+priv fn Wizard.plan(w: Wizard) -> kitcore.DesignPlan {
+    kitcore.DesignPlan {
+        name: w.wanted(), database: if w.picked(.Database) { .Later } else { .Shared }
+        backend_deps: w.picked(.Backend), share_frontend: w.picked(.Frontend), graphite: w.picked(.Graphite)
+    }
+}
+
+pub fn Wizard.key(mut w: Wizard, k: Key) -> Reply {
+    if k.is_interrupt() { return .Quit }
+    match w.stage {
+        .Work => .Nothing
+        .Over => if k.code == terminal.KEY_ENTER || k.code == terminal.KEY_ESCAPE || k.code == 'q' { .Quit } else { .Nothing }
+        .Ask => {
+            if k.code == terminal.KEY_ESCAPE { return .Quit }
+            if k.code == terminal.KEY_ENTER {
+                w.tried = true
+                if !w.mistake().is_empty() || w.wanted().is_empty() { w.at = 0; return .Redraw }
+                let plan = w.plan()
+                w.doing = [Doing { step: s, state: .None, line: "", ms: 0 } for s in plan.steps()]
+                w.stage = .Work
+                return .Do(Ask.Design(plan))
+            }
+            // Letters belong to the name, so only the arrows and tab leave it.
+            if k.code == terminal.KEY_UP || (w.at > 0 && k.is_up()) { if w.at > 0 { w.at = w.at - 1 } }
+            else if k.code == terminal.KEY_DOWN || k.code == terminal.KEY_TAB || (w.at > 0 && k.is_down()) { w.at = if w.at < w.choices.len() { w.at + 1 } else if k.code == terminal.KEY_TAB { 0 } else { w.at } }
+            else if w.at == 0 { if !edit(mut w.name, k) { return .Nothing } }
+            else if k.code == ' ' { w.on[w.at - 1] = !w.on[w.at - 1] }
+            else { return .Nothing }
+            .Redraw
+        }
+    }
+}
+
+pub fn Wizard.hear(mut w: Wizard, news: News) -> Reply {
+    match news {
+        .Names { taken, graphite } => {
+            w.taken = [t.clone() for t in taken]
+            if graphite { w.choices = [.Frontend, .Backend, .Graphite, .Database]; w.on = [true, true, true, false] }
+        }
+        .Making(n) => {
+            for i in 0..w.doing.len() {
+                if w.doing[i].step != n.step { continue }
+                w.doing[i].state = .Some(n.state)
+                w.doing[i].ms = n.ms
+                if !n.line.is_empty() { w.doing[i].line = n.line.clone() }
+            }
+        }
+        .Made(slot) => { w.slot = slot; w.stage = .Over; w.ended = w.now }
+        .Trouble(why) => { w.problem = why.clone(); w.stage = .Over; w.ended = w.now }
+        _ => return .Nothing
+    }
+    .Redraw
+}
+
+priv fn Choose.label(c: Choose) -> (str, str) {
+    match c {
+        .Frontend => ("share master's frontend packages", "saves about 2 GB and a slow install")
+        .Backend => ("install backend dependencies", "into the shared Python environment")
+        .Graphite => ("add the branch to Graphite", "")
+        .Database => ("give it a database of its own", "you create it later with `kit db`")
+    }
+}
+
+priv fn Wizard.ask_lines(w: Wizard, width: u64) -> Vec<Vec<Bit>> {
+    let n = w.wanted()
+    let wrong = w.mistake()
+    let typed = w.name.text()
+    let out: Vec<Vec<Bit>> = [[strong("bkit design · create a worktree", .Accent)], []]
+    let field: Vec<Bit> = [strong(if w.at == 0 { "> " } else { "  " }, .Accent), inked("name  ", .Muted), inked("${typed}${if w.at == 0 { "▏" } else { "" }}", .Text)]
+    if typed.is_empty() { field.push(inked(" login-fix", .Dim)) }
+    out.push(field)
+    out.push([if !wrong.is_empty() { inked("        ${wrong}", .Err) } else if n.is_empty() { inked("        used for the folder and the branch", .Dim) } else { inked("        ${w.path()} · branch ${n}", .Dim) }])
+    out.push([])
+    for i in 0..w.choices.len() {
+        let l = w.choices[i].label()
+        let here = w.at == i + 1
+        out.push([strong(if here { "> " } else { "  " }, .Accent), inked(if w.on[i] { "[x] " } else { "[ ] " }, if w.on[i] { .Ok } else { .Text }), Bit { text: fit(l.0, 34), ink: .Text, bold: here }, inked(l.1, .Dim)])
+    }
+    out.push([])
+    for f in footer([hint("enter", "create"), hint("↑/↓", "move"), hint("space", "change"), hint("esc", "cancel")], width) { out.push(f.clone()) }
+    out
+}
+
+priv fn seconds(ms: u64) -> str { "${ms / 1000}.${ms % 1000 / 100}s" }
+
+priv fn Wizard.step_lines(w: Wizard) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = []
+    for d in w.doing {
+        let row: Vec<Bit> = [inked("  ", .Text), step_mark(d.state, w.now), inked(" ${d.step.title()}", .Text)]
+        let done = if d.state is .Some(s) { s == .Done } else { false }
+        if done && d.ms >= 100 { row.push(inked("  ${seconds(d.ms)}", .Dim)) }
+        out.push(row)
+        // A command's output matters while it runs. What packages lack matters afterwards too.
+        if !d.line.is_empty() && (!done || d.step == .Frontend) { out.push([inked("      ${d.line}", .Dim)]) }
+    }
+    out
+}
+
+/// The outcome. It is also printed after the screen closes.
+pub fn Wizard.summary(w: Wizard) -> Vec<Vec<Bit>> {
+    let n = w.wanted()
+    if w.stage == .Over && w.problem.is_empty() {
+        let p = kitcore.Ports.for_slot(w.slot)
+        let out: Vec<Vec<Bit>> = [[strong("✓ ${n} is ready", .Ok), inked("  slot ${w.slot}", .Dim)]]
+        out.push([inked("  ${w.path()}", .Text)])
+        out.push([inked("  app ${p.app} · admin ${p.admin} · api ${p.api} · admin api ${p.admin_be}", .Dim)])
+        if w.picked(.Database) { out.push([inked("  before starting the backend, run `kit db ${n} --mode empty` or `--mode copy`", .Warn)]) }
+        for d in w.doing { if d.step == .Frontend && !d.line.is_empty() { out.push([inked("  ${d.line}", .Warn)]) } }
+        out.push([inked("  start it with `bkit play ${n}` · open it with `kit open ${n}`", .Dim)])
+        return out
+    }
+    let out: Vec<Vec<Bit>> = [[strong("✗ ${n} was not finished", .Err)]]
+    for l in w.problem.lines() { out.push([inked("  ${l}", .Text)]) }
+    out
+}
+
+pub fn Wizard.lines(mut w: Wizard, now: u64, width: u64, height: u64) -> Vec<Vec<Bit>> {
+    w.now = now
+    if w.stage == .Ask { return w.ask_lines(width) }
+    // A different animation each time.
+    if w.began == 0 { w.began = now; w.anim = Anim.any(now) }
+    let until = if w.stage == .Over && w.ended > 0 { w.ended } else { now }
+    let left: Vec<Vec<Bit>> = [[strong("bkit design · ${w.wanted()}", .Accent), inked("  ${(until - w.began) / 1_000_000_000}s", .Dim)], []]
+    for l in w.step_lines() { left.push(l.clone()) }
+    let hints: Vec<Hint> = [hint("ctrl+c", "stop")]
+    if w.stage == .Over {
+        left.push([])
+        for l in w.summary() { left.push(l.clone()) }
+        hints = if w.done() { [hint("p", "start its services"), hint("enter", "exit")] } else { [hint("enter", "exit")] }
+    }
+    left.push([])
+    for f in footer(hints, width) { left.push(f.clone()) }
+    // Once the outcome is in, it gets the whole width.
+    if w.stage == .Over || width < 40 + FRAME_WIDE || height < 18 { return left }
+    beside(left, framed(w.anim.lines(now)), width)
+}
+
+priv const FRAME_WIDE: u64 = 44
+
+/// An animation inside a border, [[FRAME_WIDE]] cells wide.
+priv fn framed(rows: Vec<Vec<Bit>>) -> Vec<Vec<Bit>> {
+    let bar = std.text.repeat("─", FRAME_WIDE - 2)
+    let out: Vec<Vec<Bit>> = [[inked("╭${bar}╮", .Accent)]]
+    for r in rows {
+        let row: Vec<Bit> = [inked("│  ", .Accent)]
+        for b in r { row.push(b.clone()) }
+        row.push(inked("  │", .Accent))
+        out.push(row)
+    }
+    out.push([inked("╰${bar}╯", .Accent)])
+    out
+}
+
+/// `left` with `right` pinned to the right edge, so that a growing line on the left never moves it.
+priv fn beside(left: Vec<Vec<Bit>>, right: Vec<Vec<Bit>>, width: u64) -> Vec<Vec<Bit>> {
+    let room = width - FRAME_WIDE - 1
+    let out: Vec<Vec<Bit>> = []
+    for i in 0..std.num.max(left.len(), right.len()) {
+        let row: Vec<Bit> = if i < left.len() { cut(left[i], room) } else { [] }
+        if i < right.len() {
+            row.push(inked(fit("", room + 1 - cells(plain(row))), .Text))
+            for b in right[i] { row.push(b.clone()) }
+        }
+        out.push(row)
+    }
+    out
+}
+
+/// The first `room` cells of `l`.
+priv fn cut(l: Vec<Bit>, room: u64) -> Vec<Bit> {
+    if cells(plain(l)) <= room { return l.clone() }
+    let out: Vec<Bit> = []
+    let used: u64 = 0
+    for b in l {
+        let text = ""
+        for c in b.text.chars() {
+            let longer = text.clone()
+            std.text.push_scalar(mut longer, c)
+            if used + cells(longer) + 1 > room { out.push(inked("${text}…", b.ink)); return out }
+            text = longer
+        }
+        used = used + cells(text)
+        out.push(Bit { text, ink: b.ink, bold: b.bold })
+    }
+    out
+}
+
+priv fn typed(name: str) -> Wizard {
+    let w = Wizard.new("/w")
+    let _ = w.hear(News.Names { taken: ["master", "otter"], graphite: true })
+    let _ = w.key(Key { pasted: name.clone() })
+    w
+}
+
+test "the name is cleaned up while typing, and mistakes show at once" {
+    let w = typed("Liftoff-Login fix_two")
+    assert w.wanted() == "login-fix-two" && w.mistake() == ""
+    assert text_of_lines(w.lines(0, 90, 30)).contains("/w/login-fix-two · branch login-fix-two")
+    assert typed("otter").mistake().contains("already")
+    let empty = typed("")
+    assert empty.mistake() == ""
+    assert empty.key(Key { code: terminal.KEY_ENTER }) is .Redraw
+    assert empty.mistake() == "type a name first"
+}
+
+test "enter creates with the ticked choices" {
+    let w = typed("fix")
+    let _ = w.key(Key { code: terminal.KEY_DOWN })
+    let _ = w.key(Key { code: ' ' })
+    assert w.key(Key { code: terminal.KEY_ENTER }) is .Do(.Design(p)) && p.name == "fix" && !p.share_frontend && p.backend_deps && p.graphite && p.database == .Shared
+    let _ = w.hear(News.Making(kitcore.DesignNews { step: .Fetch, state: .Done, ms: 1240 }))
+    assert text_of_lines(w.lines(1, 80, 30)).contains("✓  get the latest main code  1.2s")
+    let _ = w.hear(News.Made(4))
+    assert w.done() && text_of_lines(w.lines(1, 80, 30)).contains("app 3040")
+}
+
+test "the animation stays at the right edge" {
+    let w = typed("fix")
+    let _ = w.key(Key { code: terminal.KEY_ENTER })
+    let _ = w.hear(News.Making(kitcore.DesignNews { step: .Fetch, state: .Running, line: std.text.repeat("long ", 40) }))
+    let rows = w.lines(1, 100, 30)
+    for i in 0..18 { assert cells(plain(rows[i])) == 100 }
+    assert text_of_lines(w.lines(1, 70, 30)).contains("╭") == false
+}

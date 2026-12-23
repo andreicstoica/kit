@@ -5,6 +5,9 @@ namespace bkit
 pub enum Ask {
     /// Every worktree, and which one contains `dir`.
     Survey { dir: str },
+    /// What the new-worktree form has to know.
+    Names,
+    Design(kitcore.DesignPlan),
     /// Which services of a worktree run.
     Look { name: str, slot: u64 },
     Play { name: str, services: Vec<kitcore.Service> },
@@ -17,6 +20,9 @@ pub enum Ask {
 /// What the worker reports back.
 pub enum News {
     Surveyed(Survey),
+    Names { taken: Vec<str>, graphite: bool },
+    Making(kitcore.DesignNews),
+    Made(u64),
     Live(Vec<kitcore.Service>),
     Steps(Vec<kitcore.Update>),
     /// Another worktree's worker holds the shared broker.
@@ -32,13 +38,13 @@ priv const TICK_MS: i64 = 50
 priv const PAST: u64 = 200
 
 /// Answers `asks` until `stop` is set.
-priv fn work(c: kitcore.Config, l: kitcore.Layout, asks: std.sync.Channel<Ask>, stop: std.sync.WaitFlag, tell: |move News| -> ())
+priv fn work(l: kitcore.Layout, asks: std.sync.Channel<Ask>, stop: std.sync.WaitFlag, tell: |move News| -> ())
     needs { Machine }
 {
     while !stop.is_set() {
         match asks.recv_timeout(50_000_000) {
             .Ok(ask) => {
-                try { answer(c, l, ask, stop, tell)? } catch {
+                try { answer(l, ask, stop, tell)? } catch {
                     kitcore.Problem { message } => tell(News.Trouble(message))
                 }
             }
@@ -47,11 +53,15 @@ priv fn work(c: kitcore.Config, l: kitcore.Layout, asks: std.sync.Channel<Ask>, 
     }
 }
 
-priv fn answer(c: kitcore.Config, l: kitcore.Layout, ask: Ask, stop: std.sync.WaitFlag, tell: |move News| -> ())
+priv fn answer(l: kitcore.Layout, ask: Ask, stop: std.sync.WaitFlag, tell: |move News| -> ())
     needs { Machine }
     fails { kitcore.Problem }
 {
+    // Read again for each ask, because a new worktree changes it.
+    let c = kitcore.load_config()?
     match ask {
+        .Names => tell(News.Names { taken: kitcore.taken_names(c, l), graphite: kitcore.has_program("gt") })
+        .Design(plan) => tell(News.Made(kitcore.design(c, l, plan, stop, { move n => tell(News.Making(move n)) })?))
         .Survey { dir } => {
             let problem = if l.master_is_repo() { "" } else { no_master(l) }
             tell(News.Surveyed(Survey { places: kitcore.places(c, l), here: l.containing(dir) ?? "", problem }))
