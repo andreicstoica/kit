@@ -154,6 +154,35 @@ pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } fails { Problem
     }
 }
 
+/// One change to the config: a TOML value to set, or nothing to delete the key.
+priv struct Change { key: str, value: Option<str> }
+
+/// The config's text, or what a new one starts with.
+priv fn config_or_new() -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let path = config_path()
+    if exists(path) { read_file(path)? } else { "schema = 2\n" }
+}
+
+/// Replaces the config once with `text`, edited. Each key in `gone` has to be there; a change that
+/// deletes does not mind. Call it under the config lock.
+priv fn rewrite_config(text: str, gone: Vec<str>, changes: Vec<Change>) needs { std.sys.Env, std.os.Libc } fails { Problem } {
+    let path = config_path()
+    let next = text.clone()
+    try {
+        for key in gone { next = toml.delete_path(next, key)? }
+        for x in changes {
+            match x.value {
+                .Some(v) => next = toml.set_value(next, x.key, v)?
+                .None => next = toml.delete_path_with(next, x.key, true, .V1_1)?
+            }
+        }
+        replace_private(path, next)?
+    } catch {
+        std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
+        e => fail Problem { message: "edit ${path}: ${std.text.show(e)}" }
+    }
+}
+
 /// Records that `name` was used just now. A worktree that is not configured stays that way.
 /// Every other byte of the file, comments included, is kept.
 pub fn touch_last_used(name: str)

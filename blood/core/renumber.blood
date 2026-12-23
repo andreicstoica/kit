@@ -65,21 +65,8 @@ pub fn renumber(moves: Vec<SlotMove>)
     let now = plan_for(load_config()?)?
     let same = now.len() == moves.len() && moves.all({ m => now.any({ n => n.name == m.name && n.from == m.from && n.to == m.to }) })
     if !same { fail Problem { message: "the worktrees or their ports changed while you were looking; run `bkit slots renumber` again" } }
-    record_locked_all([("${worktree_key(m.name)}.slot", "${m.to}") for m in moves if m.from != m.to])?
-}
-
-/// Sets values in the config and replaces it once. Every other byte stays.
-priv fn record_locked_all(values: Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
-    let path = config_path()
-    try {
-        let text = read_file(path)?
-        for v in values { text = toml.set_value(text, v.0, v.1)? }
-        replace_private(path, text)?
-    } catch {
-        std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
-        Problem { message } => fail Problem { message }
-        e => fail Problem { message: "edit ${path}: ${std.text.show(e)}" }
-    }
+    let changes = [Change { key: "${worktree_key(m.name)}.slot", value: .Some("${m.to}") } for m in moves if m.from != m.to]
+    rewrite_config(read_file(config_path())?, [], changes)?
 }
 
 test "slots close their gaps in order, around ports in use" {

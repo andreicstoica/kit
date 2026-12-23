@@ -211,16 +211,9 @@ priv fn change_ownership(was: Worktree, facts: Vec<(str, str)>, gone: Vec<str>)
             && w.database_proven == was.database_proven && w.database_cluster == was.database_cluster && w.database_oid == was.database_oid
     } else { false }
     if !same { fail Problem { message: "the record of ${was.name}'s database changed in the meantime" } }
-    let path = config_path()
-    let text = read_file(path)?
-    try {
-        for g in gone { text = toml.delete_path(text, "${worktree_key(was.name)}.${g}")? }
-        for f in facts { text = toml.set_value(text, "${worktree_key(was.name)}.${f.0}", f.1)? }
-        replace_private(path, text)?
-    } catch {
-        std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
-        e => fail Problem { message: "edit ${path}: ${std.text.show(e)}" }
-    }
+    let keys = ["${worktree_key(was.name)}.${g}" for g in gone]
+    let changes = [Change { key: "${worktree_key(was.name)}.${f.0}", value: .Some(f.1.clone()) } for f in facts]
+    rewrite_config(read_file(config_path())?, keys, changes)?
 }
 
 priv fn recorded(name: str) -> Worktree needs { std.sys.Env, std.sys.Fs } fails { Problem } {

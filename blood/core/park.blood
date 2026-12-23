@@ -56,13 +56,5 @@ priv fn set_parked(l: Layout, name: str, parked: bool)
     if (c.find(name) ?? Worktree { name: name.clone() }).parked == parked { return }
     if parked { return record_locked(name, [("parked", "true")])? }
     // Go Kit leaves the key out rather than writing false.
-    let path = config_path()
-    let text = read_file(path)?
-    try {
-        let less = toml.delete_path(text, "${worktree_key(name)}.parked")?
-        replace_private(path, less)?
-    } catch {
-        std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
-        e => fail Problem { message: "edit ${path}: ${std.text.show(e)}" }
-    }
+    rewrite_config(read_file(config_path())?, ["${worktree_key(name)}.parked"], [])?
 }
