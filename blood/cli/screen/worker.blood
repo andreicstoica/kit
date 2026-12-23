@@ -11,6 +11,9 @@ pub enum Ask {
     /// What washing `name` would remove. `here` is the current directory.
     Scan { name: str, here: str },
     Wash(kitcore.WashScan),
+    /// Which worktrees are done with.
+    Find { here: str },
+    Sweep { chosen: Vec<kitcore.WashScan>, here: str },
     /// Which services of a worktree run.
     Look { name: str, slot: u64 },
     Play { name: str, services: Vec<kitcore.Service> },
@@ -29,6 +32,11 @@ pub enum News {
     Scanned(kitcore.WashScan),
     Washing(kitcore.WashNews),
     Washed(Vec<str>),
+    Found(kitcore.Finds),
+    /// The worktree that the steps reported next belong to.
+    Sweeping(str),
+    Swept(kitcore.Outcome),
+    SweepOver,
     Live(Vec<kitcore.Service>),
     Steps(Vec<kitcore.Update>),
     /// Another worktree's worker holds the shared broker.
@@ -45,7 +53,7 @@ priv const PAST: u64 = 200
 
 /// Answers `asks` until `stop` is set.
 priv fn work(l: kitcore.Layout, asks: std.sync.Channel<Ask>, stop: std.sync.WaitFlag, tell: |move News| -> ())
-    needs { Machine }
+    needs { Machine, std.tasks.Tasks }
 {
     while !stop.is_set() {
         match asks.recv_timeout(50_000_000) {
@@ -60,7 +68,7 @@ priv fn work(l: kitcore.Layout, asks: std.sync.Channel<Ask>, stop: std.sync.Wait
 }
 
 priv fn answer(l: kitcore.Layout, ask: Ask, stop: std.sync.WaitFlag, tell: |move News| -> ())
-    needs { Machine }
+    needs { Machine, std.tasks.Tasks }
     fails { kitcore.Problem }
 {
     // Read again for each ask, because a new worktree changes it.
@@ -70,6 +78,14 @@ priv fn answer(l: kitcore.Layout, ask: Ask, stop: std.sync.WaitFlag, tell: |move
         .Design(plan) => tell(News.Made(kitcore.design(c, l, plan, stop, { move n => tell(News.Making(move n)) })?))
         .Scan { name, here } => tell(News.Scanned(kitcore.scan_wash(c, l, name, here)?))
         .Wash(seen) => tell(News.Washed(kitcore.wash(l, seen, { => stop.is_set() }, { move n => tell(News.Washing(move n)) })?))
+        .Find { here } => tell(News.Found(kitcore.find_finished(c, l, here)?))
+        .Sweep { chosen, here } => {
+            for seen in chosen {
+                tell(News.Sweeping(seen.name.clone()))
+                tell(News.Swept(kitcore.wash_again(l, seen, here, { => stop.is_set() }, { move n => tell(News.Washing(move n)) })))
+            }
+            tell(News.SweepOver)
+        }
         .Survey { dir } => {
             let problem = if l.master_is_repo() { "" } else { no_master(l) }
             tell(News.Surveyed(Survey { places: kitcore.places(c, l), here: l.containing(dir) ?? "", problem }))

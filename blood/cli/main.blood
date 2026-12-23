@@ -90,6 +90,13 @@ pub enum Command {
         name: Option<str>,
         @cli.Command(help: "Do it without asking, but only when no work would be lost")
         yes: bool,
+        @cli.Command(help: "Choose among the worktrees whose work has landed or whose pull request was closed")
+        merged: bool,
+    },
+    @cli.Command(help: "Clean config records left by removed worktrees; branches and databases are kept")
+    Reconcile {
+        @cli.Command(help: "Clean every record that can be, without asking")
+        yes: bool,
     },
     @cli.Command(help: "List worktree names, one per line", hidden: true)
     Names,
@@ -180,7 +187,12 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
             }
             design(c, l, plan, mode, dry_run, json)?
         }
-        .Wash { name, yes } => {
+        .Wash { name, yes, merged } => {
+            if merged {
+                if name.is_some() { fail kitcore.Problem { message: "--merged takes no name" } }
+                if !yes && interactive() { return run_sweep(d, p)? }
+                return sweep(c, l, yes, p)?
+            }
             if name is .Some(n) && n == "master" { fail kitcore.Problem { message: "that is the master checkout, which bkit never removes" } }
             if !yes && interactive() {
                 if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
@@ -189,6 +201,7 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
             if name is .None { fail kitcore.Problem { message: "which worktree? Use `bkit wash <name>`" } }
             wash(c, l, wash_target(name, c, l)?, yes, p)?
         }
+        .Reconcile { yes } => reconcile(c, l, yes, p)?
         .Names => say(std.text.join(kitcore.known_names(c, l), "\n"))?
         .Gallery => run_gallery(d)
         .Play { name, only, no_celery } => {

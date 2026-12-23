@@ -1,0 +1,259 @@
+/// Finding the worktrees whose work is over, and washing the chosen ones one after another.
+namespace kitcore
+
+/// What GitHub says about a branch. `Unknown` is never taken to mean that nothing is open.
+@derive(Copy, Eq)
+pub enum PrState { None, Open, Merged, Closed, Unknown }
+
+priv struct Pull { branch: str, state: PrState, number: u64 = 0, head: str = "" }
+
+/// A worktree whose work has landed, or whose pull request was closed.
+pub struct Finished {
+    name: str
+    emoji: str = ""
+    /// Why it is listed, such as `PR #12 merged`.
+    why: str
+    /// What washing would remove. None when `bkit` must not do it, and then `refused` says why.
+    scan: Option<WashScan> = .None
+    refused: str = ""
+    /// Why it is not washed without being chosen. Empty means that nothing speaks against it.
+    doubts: Vec<str>
+}
+
+pub fn Finished.safe(f: Finished) -> bool { f.scan.is_some() && f.doubts.is_empty() }
+
+pub struct Finds {
+    found: Vec<Finished>
+    /// What could not be checked.
+    warnings: Vec<str>
+}
+
+/// Looks at every worktree, and changes nothing but the fetched main. `here` is the current
+/// directory.
+pub fn find_finished(c: Config, l: Layout, here: str) -> Finds
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
+    fails { Problem }
+{
+    let homes = l.other_checkouts()?
+    let fetched = fetch_main(l)?
+    let warnings: Vec<str> = []
+    if !fetched { warnings.push("${l.main_branch} could not be fetched, so nothing is ticked: it may be out of date") }
+    let branches = [k.branch.clone() for k in homes if !k.branch.is_empty() && k.branch != l.main_branch]
+    let pulls: Vec<Pull> = []
+    let asked = try l.pulls(branches)
+    match asked {
+        .Ok(got) => { for p in got { pulls.push(p.clone()) } }
+        .Err(e) => warnings.push("pull requests are unknown, so nothing is ticked and closed ones are not listed: ${e.message}")
+    }
+
+    // Git and Postgres answer for one worktree at a time, so ask about all of them at once.
+    let asks: Vec<Pull> = []
+    for k in homes {
+        let pull = Pull { branch: k.branch.clone(), state: .Unknown }
+        for p in pulls { if p.branch == k.branch { pull = p.clone() } }
+        asks.push(pull)
+    }
+    let results = std.sync.Channel.new<(u64, Option<Finished>)>(0)
+    scope {
+        let running: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        for i in 0..homes.len() {
+            running.push_linear(fork {
+                let _ = results.try_send((i, l.judge(c, homes[i], asks[i], here, fetched)))
+            })
+        }
+        for t in move running { let _ = std.tasks.Task.join(move t) }
+    }
+    let got = std.sync.Channel.into_vec(move results)
+    got.sort_by { a, b => a.0.cmp(b.0) }
+    let found: Vec<Finished> = []
+    for g in got { if g.1 is .Some(f) { found.push(f.clone()) } }
+    found.sort_by { a, b => a.name.cmp(b.name) }
+    Finds { found, warnings }
+}
+
+/// Every worktree but master's. Fails rather than returning none when Git cannot list them.
+priv fn Layout.other_checkouts(l: Layout) -> Vec<Checkout> needs { std.sys.Process, std.sys.Fs } fails { Problem } {
+    if !l.master_is_repo() { fail Problem { message: "master repo not found at ${l.master}" } }
+    let all = l.checkouts()
+    if all.is_empty() { fail Problem { message: "git cannot list the worktrees of ${l.master}" } }
+    let master = real_path(l.master)
+    [k.clone() for k in all if !k.bare && real_path(k.path) != master]
+}
+
+/// Whether `k` belongs on the list, and if so what speaks against washing it.
+priv fn Layout.judge(l: Layout, c: Config, k: Checkout, pull: Pull, here: str, fetched: bool) -> Option<Finished>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    let name = k.name()
+    if k.branch == l.main_branch {
+        return .Some(Finished { name, emoji: emoji_for(k.name()), why: "has ${l.main_branch} checked out", refused: "${k.name()} has ${l.main_branch} checked out, which bkit never deletes", doubts: [] })
+    }
+    // Without a branch there is no pull request to ask about, and nothing to delete but the folder.
+    if k.branch.is_empty() || pull.state == .Open { return .None }
+    let .Some(head) = l.tip_of(k.branch) else { return .None }
+    let mains = l.trunks()
+    let ahead = try l.count_commits(head, mains)
+    let closed = pull.state == .Closed && pull.head == head
+    let why = if pull.state == .Merged { "PR #${pull.number} merged" } else if closed { "PR #${pull.number} closed without merging" } else {
+        let .Ok(n) = ahead else { return .None }
+        // A branch with no commits of its own has only landed if it was pushed and main has since
+        // moved past it. A new worktree looks the same otherwise.
+        if n == 0 { if !l.was_pushed(k.branch) || l.is_a_tip(head, mains) { return .None } }
+        else if !(l.has_landed(head, mains) ?? false) { return .None }
+        "landed in ${l.main_branch}"
+    }
+    let f = Finished { name: name.clone(), emoji: emoji_for(name), why, doubts: [] }
+    let looked = try scan_fetched(c, l, name, here, fetched)
+    let .Ok(s) = looked else {
+        if looked is .Err(e) { f.refused = e.message.clone() }
+        return .Some(f)
+    }
+    if real_path(s.path) != real_path(k.path) || s.head != head {
+        f.refused = "bkit takes the name ${name} to mean ${s.path}, not ${k.path}"
+        return .Some(f)
+    }
+    if pull.state == .Closed { f.doubts.push("PR #${pull.number} was closed without merging") }
+    if pull.state == .Unknown { f.doubts.push("its pull request is unknown") }
+    for loss in s.losses() { f.doubts.push(loss.clone()) }
+    if !fetched { f.doubts.push("${l.main_branch} could not be fetched") }
+    else if s.landed is .Some(yes) && yes && !l.in_origin(s.head) { f.doubts.push("its work is not in origin/${l.main_branch}") }
+    f.scan = .Some(s.clone())
+    .Some(f)
+}
+
+priv fn Layout.in_origin(l: Layout, head: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let theirs = "refs/remotes/origin/${l.main_branch}"
+    if output_of(l.master, ["git", "merge-base", "--is-ancestor", head.clone(), theirs.clone()]).is_some() { return true }
+    l.has_landed(head, [theirs.clone()]) ?? false
+}
+
+/// Whether the branch tracks a remote branch of its own name. One that tracks `origin/master` was
+/// never pushed.
+priv fn Layout.was_pushed(l: Layout, branch: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let upstream = output_of(l.master, ["git", "rev-parse", "--abbrev-ref", "--verify", "--quiet", "${branch}@{upstream}"]) ?? ""
+    upstream.ends_with("/${branch}")
+}
+
+/// Whether `head` is exactly where one of `mains` is, or that cannot be told.
+priv fn Layout.is_a_tip(l: Layout, head: str, mains: Vec<str>) -> bool needs { std.sys.Env, std.sys.Process } {
+    if mains.is_empty() { return true }
+    for m in mains {
+        let .Some(tip) = output_of(l.master, ["git", "rev-parse", m.clone()]) else { return true }
+        if tip == head { return true }
+    }
+    false
+}
+
+/// The newest pull request of each branch, except that an open one always wins. One call to `gh`
+/// answers for all of them.
+priv fn Layout.pulls(l: Layout, branches: Vec<str>) -> Vec<Pull>
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs }
+    fails { Problem }
+{
+    if branches.is_empty() { return [] }
+    if !has_program("gh") { fail Problem { message: "gh is not installed" } }
+    let declared = "$$owner: String!, $$name: String!"
+    let asked = ""
+    for i in 0..branches.len() {
+        declared.push(", $$b${i}: String!")
+        asked.push(" b${i}: pullRequests(headRefName: $$b${i}, first: 100, orderBy: {field: CREATED_AT, direction: DESC}) { totalCount nodes { number state headRefOid headRepository { nameWithOwner } } }")
+    }
+    let query = "query(${declared}) { repository(owner: $$owner, name: $$name) { nameWithOwner${asked} } }"
+    let cmd = std.sys.command("gh")
+    for a in ["api", "graphql", "-f", "query=${query}", "-F", "owner={owner}", "-F", "name={repo}"] { std.sys.arg(mut cmd, a) }
+    for i in 0..branches.len() {
+        std.sys.arg(mut cmd, "-f")
+        std.sys.arg(mut cmd, "b${i}=${branches[i]}")
+    }
+    cmd.cwd = l.master.clone()
+    cmd.env = .Some(environment(["GH_PROMPT_DISABLED=1"]))
+    cmd.timeout_ns = 30_000_000_000
+    let ran = try std.sys.Process.run_status(cmd)
+    let .Ok(out) = ran else { fail Problem { message: "gh did not answer" } }
+    if !(out.status == std.sys.Exit.Code { code: 0 }) {
+        let said = lines_of(out.stderr)
+        fail Problem { message: "gh failed${if said.is_empty() { "" } else { ": ${said[said.len() - 1].trim()}" }}" }
+    }
+    let read: Option<Vec<Pull>> = try parse_pulls(out.stdout, branches)
+    let .Some(pulls) = read else { fail Problem { message: "gh answered with something bkit cannot read" } }
+    pulls
+}
+
+priv fn parse_pulls(text: str, branches: Vec<str>) -> Vec<Pull> fails { std.json.Bad, std.NotFound } {
+    let doc = std.json.decode_value_bytes(std.bytes.of_str(text).view_of(), 16)?
+    let repo = doc.get("data")?.get("repository")?
+    let ours = std.text.ascii_lower_str(repo.get("nameWithOwner")?.as_str() ?? "")
+    let out: Vec<Pull> = []
+    for i in 0..branches.len() {
+        let found = repo.get("b${i}")?
+        let best = Pull { branch: branches[i].clone(), state: .None }
+        let seen: u64 = 0
+        if found.get("nodes")? is .List { items } {
+            seen = items.len()
+            for j in 0..items.len() {
+                let pr = items.get(j)
+                let from = if (try pr.get("headRepository")?.get("nameWithOwner")) is .Ok(v) { v.as_str() ?? "" } else { "" }
+                // A fork can use the same branch name.
+                if std.text.ascii_lower_str(from) != ours { continue }
+                let word = pr.get("state")?.as_str() ?? ""
+                let state = if word == "OPEN" { PrState.Open } else if word == "MERGED" { PrState.Merged } else if word == "CLOSED" { PrState.Closed } else { PrState.Unknown }
+                let number = pr.get("number")?.as_u64() ?? 0
+                let wins = state == .Open || (best.state != .Open && number > best.number)
+                if wins { best = Pull { branch: branches[i].clone(), state, number, head: pr.get("headRefOid")?.as_str() ?? "" } }
+            }
+        }
+        // With pages left unread, one of them may be open.
+        if best.state != .Open && (found.get("totalCount")?.as_u64() ?? 0) > seen { best = Pull { branch: branches[i].clone(), state: .Unknown } }
+        out.push(best)
+    }
+    out
+}
+
+@derive(Copy, Eq)
+pub enum Swept { Washed, Failed, Left }
+
+/// What became of one of the chosen worktrees.
+pub struct Outcome {
+    name: str
+    result: Swept
+    reason: str = ""
+    notes: Vec<str>
+    /// The command that brings its commits back, once the branch is gone.
+    restore: str = ""
+}
+
+/// Washes what `seen` describes, after looking again, because washing the one before may have
+/// changed the stack. It never fails, so that one worktree does not stop the others.
+pub fn wash_again(l: Layout, seen: WashScan, here: str, halt: || -> bool, tell: |move WashNews| -> ()) -> Outcome
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
+{
+    if halt() { return Outcome { name: seen.name.clone(), result: .Left, reason: "stopped before it began", notes: [] } }
+    let went = try {
+        let c = load_config()?
+        let now = scan_fetched(c, l, seen.name, here, seen.fetched)?
+        if now.path != seen.path || now.branch != seen.branch || now.head != seen.head || now.changes != seen.changes || now.landed != seen.landed {
+            fail Problem { message: "${seen.name} has changed since it was listed, so it was left alone" }
+        }
+        wash(l, now, halt, tell)?
+    }
+    let restore = if seen.commits > 0 && !seen.branch.is_empty() && l.tip_of(seen.branch).is_none() {
+        "git branch ${seen.branch} ${seen.head[0..std.num.min(seen.head.len(), 12)]}"
+    } else { "" }
+    match went {
+        .Ok(notes) => Outcome { name: seen.name.clone(), result: .Washed, notes: [n.clone() for n in notes], restore }
+        .Err(e) => Outcome { name: seen.name.clone(), result: .Failed, reason: e.message.clone(), notes: [], restore }
+    }
+}
+
+priv fn test_pr(n: u64, state: str) -> str {
+    "{\"number\": ${n}, \"state\": \"${state}\", \"headRefOid\": \"a\", \"headRepository\": {\"nameWithOwner\": \"T/Repo\"}}"
+}
+
+test "an open pull request beats a newer closed one, and unread pages are unknown" {
+    let fork = "{\"number\": 9, \"state\": \"OPEN\", \"headRefOid\": \"a\", \"headRepository\": {\"nameWithOwner\": \"x/repo\"}}"
+    let one = "{\"totalCount\": 3, \"nodes\": [${fork}, ${test_pr(2, "CLOSED")}, ${test_pr(1, "OPEN")}]}"
+    let two = "{\"totalCount\": 101, \"nodes\": [${test_pr(3, "MERGED")}]}"
+    let three = "{\"totalCount\": 0, \"nodes\": []}"
+    let all = parse_pulls("{\"data\": {\"repository\": {\"nameWithOwner\": \"t/repo\", \"b0\": ${one}, \"b1\": ${two}, \"b2\": ${three}}}}", ["a", "b", "c"])?
+    assert [p.state for p in all] == [.Open, .Unknown, .None]
+}

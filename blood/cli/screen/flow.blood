@@ -175,6 +175,7 @@ pub fn Flow.hear(mut f: Flow, news: News) -> Reply {
         .Blocked { owner, pid } => f.owner = .Some((owner.clone(), pid))
         .Finished => { f.stage = if f.owner.is_some() { .Takeover } else { .Over } }
         .Lines(_) | .Surveyed(_) | .Names { .. } | .Making(_) | .Made(_) | .Scanned(_) | .Washing(_) | .Washed(_) => return .Nothing
+        .Found(_) | .Sweeping(_) | .Swept(_) | .SweepOver => return .Nothing
         .Trouble(why) => { f.problem = why.clone(); f.stage = .Over }
     }
     .Redraw
