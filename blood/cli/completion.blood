@@ -7,15 +7,15 @@ priv const ZSH_NAMES: str = r#"_bkit() {
     local i named=0
     if (( CURRENT > 2 )) && [[ ${words[CURRENT]} != -* ]]; then
         case ${words[2]} in
-            links|ports|urls|play|start|pause|stop|restart|bounce|log|logs|wash|rm|remove)
+            links|ports|urls|play|start|pause|stop|restart|bounce|log|logs|db|wash|rm|remove)
                 for (( i = 3; i < CURRENT; i++ )); do
                     case ${words[i]} in
-                        --only|--lines|-n) (( i++ )) ;;
+                        --only|--lines|--mode|-n) (( i++ )) ;;
                         -*) ;;
                         *) named=1 ;;
                     esac
                 done
-                if (( ! named )) && [[ ${words[CURRENT-1]} != (--only|--lines|-n) ]]; then
+                if (( ! named )) && [[ ${words[CURRENT-1]} != (--only|--lines|--mode|-n) ]]; then
                     local -a names
                     names=(${(f)"$(bkit names 2>/dev/null)"})
                     [[ ${words[2]} == (wash|rm|remove) ]] && names=(${names:#master})
@@ -37,15 +37,15 @@ priv const BASH_NAMES: str = r#"_bkit() {
     local cur="${COMP_WORDS[COMP_CWORD]}" prev="${COMP_WORDS[COMP_CWORD-1]}" i name named=0
     if (( COMP_CWORD > 1 )) && [[ $cur != -* ]]; then
         case "${COMP_WORDS[1]}" in
-            links|ports|urls|play|start|pause|stop|restart|bounce|log|logs|wash|rm|remove)
+            links|ports|urls|play|start|pause|stop|restart|bounce|log|logs|db|wash|rm|remove)
                 for (( i = 2; i < COMP_CWORD; i++ )); do
                     case "${COMP_WORDS[i]}" in
-                        --only|--lines|-n) (( i++ )); [[ ${COMP_WORDS[i]} == = ]] && (( i++ )) ;;
+                        --only|--lines|--mode|-n) (( i++ )); [[ ${COMP_WORDS[i]} == = ]] && (( i++ )) ;;
                         -*) ;;
                         *) named=1 ;;
                     esac
                 done
-                case "$prev" in --only|--lines|-n|=) named=1 ;; esac
+                case "$prev" in --only|--lines|--mode|-n|=) named=1 ;; esac
                 if (( ! named )); then
                     COMPREPLY=()
                     while IFS= read -r name; do
@@ -64,11 +64,11 @@ complete -o default -F _bkit bkit
 priv const FISH_NAMES: str = r#"function __bkit_needs_name
     set -l words (commandline -opc)
     test (count $words) -ge 2; or return 1
-    contains -- $words[2] links ports urls play start pause stop restart bounce log logs wash rm remove; or return 1
+    contains -- $words[2] links ports urls play start pause stop restart bounce log logs db wash rm remove; or return 1
     set -l i 3
     while test $i -le (count $words)
         switch $words[$i]
-            case --only --lines -n
+            case --only --lines --mode -n
                 set i (math $i + 1)
             case '-*'
             case '*'

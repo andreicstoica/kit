@@ -5,9 +5,16 @@ namespace kitcore
 pub enum Database {
     /// Master's database, through the copied settings.
     Shared,
-    /// A name of its own, which `kit db` creates later.
+    /// A name of its own, which `db` creates later.
     Later,
+    /// One of its own, without tables.
+    Empty,
+    /// One of its own, with what master's holds.
+    Copy,
 }
+
+/// Whether creating the worktree also creates its database.
+priv fn Database.is_created(d: Database) -> bool { d == .Empty || d == .Copy }
 
 pub struct DesignPlan {
     name: str
@@ -15,10 +22,12 @@ pub struct DesignPlan {
     backend_deps: bool
     share_frontend: bool
     graphite: bool
+    /// Whether a copy may fall back to dumping and restoring, which is much slower.
+    allow_dump: bool = false
 }
 
 @derive(Copy, Eq)
-pub enum DesignStep { Fetch, Checkout, Settings, Database, Backend, Frontend, Graphite, Slot }
+pub enum DesignStep { Fetch, Checkout, Settings, Database, Empty, Copy, Backend, Frontend, Graphite, Slot }
 
 pub fn DesignStep.title(s: DesignStep) -> str {
     match s {
@@ -26,6 +35,8 @@ pub fn DesignStep.title(s: DesignStep) -> str {
         .Checkout => "create the worktree and branch"
         .Settings => "copy app settings"
         .Database => "reserve a database name"
+        .Empty => "create an empty database"
+        .Copy => "copy master's database"
         .Backend => "install backend dependencies"
         .Frontend => "share master's frontend packages"
         .Graphite => "add the branch to Graphite"
@@ -38,7 +49,9 @@ pub struct DesignNews { step: DesignStep, state: Step, line: str = "", ms: u64 =
 
 pub fn DesignPlan.steps(p: DesignPlan) -> Vec<DesignStep> {
     let out: Vec<DesignStep> = [.Fetch, .Checkout, .Settings]
-    if p.database == .Later { out.push(.Database) }
+    if p.database != .Shared { out.push(.Database) }
+    if p.database == .Empty { out.push(.Empty) }
+    if p.database == .Copy { out.push(.Copy) }
     if p.share_frontend { out.push(.Frontend) }
     if p.backend_deps { out.push(.Backend) }
     if p.graphite { out.push(.Graphite) }
@@ -72,10 +85,12 @@ priv fn git_lines(l: Layout, words: Vec<str>) -> Vec<str> needs { std.sys.Proces
 pub fn has_program(name: str) -> bool needs { std.sys.Env, std.sys.Fs } { std.sys.which(name, .AllowScripts).is_some() }
 
 /// Fails when `p` cannot be created. Nothing has changed at that point.
-pub fn check_design(c: Config, l: Layout, p: DesignPlan) needs { std.sys.Process, std.sys.Fs } fails { Problem } {
+pub fn check_design(c: Config, l: Layout, p: DesignPlan) needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Problem } {
     validate(p.name)?
-    if p.database == .Later {
+    if c.find(p.name).is_some() { fail Problem { message: "${p.name} is already registered; see `bkit lineup`" } }
+    if p.database != .Shared {
         let db = database_name(p.name)
+        if p.database.is_created() && !has_program("psql") { fail Problem { message: "psql is not installed, so ${p.name} cannot get a database now" } }
         // Postgres cuts longer names, so two worktrees could end up on one database.
         if db.len() > 63 { fail Problem { message: "name too long for a database of its own (max 55 characters)" } }
         for w in c.worktrees {
@@ -84,7 +99,6 @@ pub fn check_design(c: Config, l: Layout, p: DesignPlan) needs { std.sys.Process
         }
     }
     if !l.master_is_repo() { fail Problem { message: "master repo not found at ${l.master} (set KIT_ROOT or KIT_MASTER_DIR)" } }
-    if c.find(p.name).is_some() { fail Problem { message: "${p.name} is already registered; see `kit lineup`" } }
     for path in [l.new_path(p.name), std.path.join(l.root, "liftoff-${p.name}")] {
         if exists(path) { fail Problem { message: "${path} already exists" } }
     }
@@ -105,7 +119,7 @@ priv struct Design {
 /// Creates a worktree and returns its port slot. After a failure nothing is deleted: a worktree
 /// that was already made stays, marked so that Kit's cleanup knows it is unfinished.
 pub fn design(c: Config, l: Layout, p: DesignPlan, stop: std.sync.WaitFlag, tell: |move DesignNews| -> ()) -> u64
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.os.Libc }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
     // Kit holds this lock whenever it creates, provisions or removes the worktree.
@@ -116,12 +130,13 @@ pub fn design(c: Config, l: Layout, p: DesignPlan, stop: std.sync.WaitFlag, tell
 }
 
 priv fn design_locked(l: Layout, p: DesignPlan, stop: std.sync.WaitFlag, tell: |move DesignNews| -> ()) -> u64
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.os.Libc }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
     // Another Kit may have changed the config while this one waited for the lock.
     let c = load_config()?
     check_design(c, l, p)?
+    if p.database.is_created() && identity_of(database_name(p.name))?.oid != 0 { fail Problem { message: "database ${database_name(p.name)} already exists; choose another name" } }
     make_dirs(run_dir(p.name))?
     let d = Design { layout: l.clone(), settings: c.settings.clone(), plan: p.clone(), path: l.new_path(p.name), log: std.path.join(run_dir(p.name), "design.log") }
     write_private(d.log, "")?
@@ -149,15 +164,16 @@ priv fn Design.leave_behind(d: Design, at: DesignStep) -> str
     let n = d.plan.name
     let known = ![k.path.clone() for k in d.layout.checkouts() if real_path(k.path) == real_path(d.path)].is_empty()
     if !known { return "\nGit left a folder at ${d.path} that it does not know as a worktree. Look inside, then remove it yourself." }
-    // `design` never creates a database, so there is none to drop.
-    let marked = try record(n, [("path", toml_text(d.path)), ("branch", toml_text(n)), ("cleanup_pending", "true"), ("cleanup.drop_db", "false"), ("cleanup.remove_gtab", "true")])
+    // A database goes with the rest once its creation has begun.
+    let has = if (try recorded(n)) is .Ok(w) { w.database_uncertain || !w.database_name.is_empty() } else { false }
+    let marked = try record(n, [("path", toml_text(d.path)), ("branch", toml_text(n)), ("cleanup_pending", "true"), ("cleanup.drop_db", if has { "true" } else { "false" }), ("cleanup.remove_gtab", "true")])
     let note = if marked is .Err(e) { " It could not be marked as unfinished: ${e.message}." } else { "" }
     "\nThe unfinished worktree is still at ${d.path}.${note} To remove it, run `bkit wash ${n}`."
 }
 
 /// Does one step. Only the slot step returns a slot.
 priv fn Design.run(d: Design, s: DesignStep, stop: std.sync.WaitFlag, tell: |move DesignNews| -> ()) -> u64
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.os.Libc }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
     if stop.is_set() { fail Problem { message: "stopped" } }
@@ -169,7 +185,7 @@ priv fn Design.run(d: Design, s: DesignStep, stop: std.sync.WaitFlag, tell: |mov
         .Checkout => {
             d.command(s, "", ["git", "-C", master, "worktree", "add", d.path.clone(), "-b", n.clone(), "origin/${main}"], stop, tell)?
             // Recorded at once, so that a crash never leaves a worktree Kit does not know.
-            let own = d.plan.database == .Later
+            let own = d.plan.database != .Shared
             let facts: Vec<(str, str)> = [("path", toml_text(d.path)), ("branch", toml_text(n))]
             if own { facts.push(("database_deferred", "true")) }
             record(n, facts)?
@@ -184,6 +200,10 @@ priv fn Design.run(d: Design, s: DesignStep, stop: std.sync.WaitFlag, tell: |mov
             make_dirs(std.path.join(d.path, "backend"))?
             let old = if exists(env) { read_file(env)? } else { "" }
             write_private(env, set_env(old, "SQLALCHEMY_DATABASE_NAME", database_name(n)))?
+        }
+        .Empty | .Copy => {
+            create_database(n, d.plan.database, d.plan.allow_dump, d.log, { => stop.is_set() }, { line => tell(DesignNews { step: s, state: .Running, line: line.clone() }) })?
+            database_is_ready(n)?
         }
         .Backend => {
             let own = std.path.join(venv(d.settings), "bin/python")
@@ -399,4 +419,6 @@ test "set_env replaces every assignment and keeps the rest" {
 test "only the chosen steps run" {
     let p = DesignPlan { name: "a", database: .Shared, backend_deps: false, share_frontend: false, graphite: false }
     assert p.steps() == [.Fetch, .Checkout, .Settings, .Slot]
+    p.database = .Copy
+    assert p.steps() == [.Fetch, .Checkout, .Settings, .Database, .Copy, .Slot]
 }

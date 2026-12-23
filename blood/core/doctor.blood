@@ -250,11 +250,7 @@ priv fn check_cleanups(c: Config) -> Finding {
     if left.is_empty() { return skip("cleanups") }
     let fix: Vec<str> = []
     for w in left {
-        // Only Go Kit drops databases.
-        let command = if (w.cleanup_drops_database ?? false) { "kit reconcile" }
-            else if w.database_uncertain || w.database_proven || !w.database_name.is_empty() { "kit wash ${w.name}" }
-            else { "bkit wash ${w.name}" }
-        if !fix.contains(command) { fix.push(command) }
+        fix.push("bkit wash ${w.name}")
     }
     warn("cleanups", "unfinished: ${std.text.join([w.name.clone() for w in left], ", ")}", std.text.join(fix, "\n"))
 }
@@ -263,7 +259,7 @@ test "each unfinished cleanup names the command that finishes it" {
     let c = Config.parse("[worktrees.a]\ncleanup_pending = true\n[worktrees.b]\ncleanup_pending = true\n[worktrees.b.cleanup]\ndrop_db = true\n[worktrees.c]\ncleanup_pending = true\ndatabase_name = \"liftoff_c\"\n[worktrees.d]\nslot = 1\n")?
     let f = check_cleanups(c)
     assert f.health == .Warn && f.detail == "unfinished: a, b, c"
-    assert f.fix == "bkit wash a\nkit reconcile\nkit wash c"
+    assert f.fix == "bkit wash a\nbkit wash b\nbkit wash c"
     assert check_cleanups(Config.parse("")?).health == .Skip
 }
 

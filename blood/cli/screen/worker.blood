@@ -30,7 +30,7 @@ pub enum Ask {
 /// What the worker reports back.
 pub enum News {
     Surveyed(Survey),
-    Names { taken: Vec<str>, graphite: bool },
+    Names { taken: Vec<str>, graphite: bool, postgres: bool },
     Making(kitcore.DesignNews),
     Made(u64),
     Scanned(kitcore.WashScan),
@@ -82,7 +82,7 @@ priv fn answer(l: kitcore.Layout, ask: Ask, stop: std.sync.WaitFlag, newer: || -
     // Read again for each ask, because a new worktree changes it.
     let c = kitcore.load_config()?
     match ask {
-        .Names => tell(News.Names { taken: kitcore.taken_names(c, l), graphite: kitcore.has_program("gt") })
+        .Names => tell(News.Names { taken: kitcore.taken_names(c, l), graphite: kitcore.has_program("gt"), postgres: kitcore.has_program("psql") })
         .Design(plan) => tell(News.Made(kitcore.design(c, l, plan, stop, { move n => tell(News.Making(move n)) })?))
         .Scan { name, here } => tell(News.Scanned(kitcore.scan_wash(c, l, name, here)?))
         .Wash(seen) => tell(News.Washed(kitcore.wash(l, seen, { => stop.is_set() }, { move n => tell(News.Washing(move n)) })?))

@@ -19,17 +19,21 @@ pub struct Worktree {
     slot: u64 = 0
     branch: str = ""
     path: str = ""
-    /// The database that Go Kit created for it.
+    /// The database that Kit created for it.
     database_name: str = ""
     parked: bool = false
     /// The record says when it was created.
     dated: bool = false
-    /// Go Kit has not created this worktree's database yet.
+    /// Its database is not ready: not created yet, or only partly copied.
     database_deferred: bool = false
-    /// Go Kit started creating a database and never confirmed it.
+    /// Kit started creating a database and never confirmed it. The next two say which and where.
     database_uncertain: bool = false
-    /// Go Kit knows exactly which Postgres database belongs to it.
+    intent_name: str = ""
+    intent_cluster: str = ""
+    /// Kit recorded exactly which Postgres database belongs to it: the server and its ID there.
     database_proven: bool = false
+    database_cluster: str = ""
+    database_oid: u64 = 0
     /// It has a Rex or Herdr session that Go Kit manages.
     terminal: bool = false
     cleanup_pending: bool = false
@@ -93,7 +97,11 @@ pub fn Config.parse(text: str) -> Config fails { toml.Error } {
                 dated: e.value.get("created").is_some()
                 database_deferred: e.value.get_bool("database_deferred") ?? false
                 database_uncertain: e.value.get("database_create_intent").is_some()
+                intent_name: if e.value.get_table("database_create_intent") is .Some(k) { text_of(k, "name") } else { "" }
+                intent_cluster: if e.value.get_table("database_create_intent") is .Some(k) { text_of(k, "cluster_id") } else { "" }
                 database_proven: e.value.get("database_identity").is_some()
+                database_cluster: if e.value.get_table("database_identity") is .Some(k) { text_of(k, "cluster_id") } else { "" }
+                database_oid: if e.value.get_table("database_identity") is .Some(k) { count_of(k, "oid") } else { 0 }
                 terminal: !(text_of(e.value, "rex_session_id").is_empty() && text_of(e.value, "herdr_workspace_id").is_empty() && text_of(e.value, "space").is_empty())
                 cleanup_pending: e.value.get_bool("cleanup_pending") ?? false
                 cleanup_drops_database: if e.value.get_table("cleanup") is .Some(k) { k.get_bool("drop_db") } else { .None }

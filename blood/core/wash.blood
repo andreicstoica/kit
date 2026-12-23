@@ -2,7 +2,7 @@
 namespace kitcore
 
 @derive(Copy, Eq)
-pub enum WashStep { Services, Terminal, Logs, Tabs, Folder, Branch, Slot }
+pub enum WashStep { Services, Terminal, Logs, Tabs, Folder, Branch, Database, Slot }
 
 pub fn WashStep.title(s: WashStep) -> str {
     match s {
@@ -12,6 +12,7 @@ pub fn WashStep.title(s: WashStep) -> str {
         .Tabs => "remove its saved Ghostty tabs"
         .Folder => "remove the folder"
         .Branch => "delete the branch"
+        .Database => "drop its database"
         .Slot => "free its ports"
     }
 }
@@ -43,6 +44,9 @@ pub struct WashScan {
     tracked: bool = false
     children: Vec<str>
     loose: Vec<str>
+    /// The database of its own that goes too, and what is worth knowing about one that stays.
+    database: Option<OwnDatabase> = .None
+    database_note: str = ""
     steps: Vec<WashStep>
 }
 
@@ -58,6 +62,7 @@ pub fn WashScan.losses(s: WashScan) -> Vec<str> {
     } else {
         out.push("could not check whether its ${count(s.commits, "commit")} reached ${s.main}")
     }
+    if s.database is .Some(d) && !d.proven { out.push("database ${d.name} will be dropped, although only its name says that it belongs to ${s.name}") }
     out
 }
 
@@ -107,30 +112,6 @@ priv fn Layout.custom_merge(l: Layout, head: str, trunk: str) -> bool needs { st
     let .Some(found) = output_of(l.master, argv) else { return true }
     for f in lines_of(found) { if !f.ends_with(": merge: unspecified") { return true } }
     false
-}
-
-/// Why `bkit` leaves this worktree to Go Kit, or nothing. Only Go Kit can drop a database.
-priv fn database_reason(w: Worktree, path: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
-    let own = "${w.name} has a database of its own, which bkit cannot delete yet; use `kit wash ${w.name}`"
-    if w.database_uncertain || w.database_proven || !w.database_name.is_empty() { return own }
-    if (w.cleanup_drops_database ?? false) { return "`kit wash` has started on ${w.name}; finish it with `kit reconcile`" }
-    if w.database_deferred || w.cleanup_drops_database.is_some() { return "" }
-    if !exists(path) { return "the folder of ${w.name} is gone, so its database is unknown; use `bkit reconcile`" }
-    let env = std.path.join(path, "backend/.env")
-    let named = ""
-    if exists(env) {
-        let text = try read_file(env)
-        let .Ok(settings) = text else { return "cannot read ${env}, which may name its database" }
-        for line in settings.lines() { if dotenv_value(line, "SQLALCHEMY_DATABASE_NAME") is .Some(v) { named = v } }
-    }
-    let ours = database_name(w.name)
-    if !named.is_empty() { return if named == ours { own } else { "" } }
-    // Shared settings often name none. Then only Postgres knows whether there is one to leave behind.
-    let query = "SELECT datname FROM pg_database WHERE datname = '${std.text.replace(ours, "'", "''")}'"
-    match output_of("/", ["psql", "-d", "postgres", "-Atc", query]) {
-        .Some(found) => if found.trim().is_empty() { "" } else { own }
-        .None => "cannot ask Postgres whether ${w.name} has a database of its own; start it, or use `kit wash ${w.name}`"
-    }
 }
 
 pub fn Layout.tab_files(l: Layout, c: Config, name: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
@@ -301,10 +282,9 @@ priv fn look_closely(c: Config, l: Layout, name: str) -> WashScan
     if at.is_none() && found.is_none() { fail Problem { message: "worktree not found: ${l.new_path(name)}" } }
     let path = at ?? l.new_path(name)
     let entry = l.owned_checkout(c, path, name, w.branch)?
-    let reason = database_reason(w, path)
-    if !reason.is_empty() { fail Problem { message: reason } }
+    let fate = l.database_fate(c, w, path)?
 
-    let s = WashScan { name: name.clone(), main: l.main_branch.clone(), path, slot: w.slot, changes: [], children: [], loose: [], steps: [] }
+    let s = WashScan { name: name.clone(), main: l.main_branch.clone(), path, slot: w.slot, changes: [], children: [], loose: [], database: fate.drops.clone(), database_note: fate.note.clone(), steps: [] }
     if exists(s.path) {
         let .Some(head) = output_of(s.path, ["git", "rev-parse", "HEAD"]) else { fail Problem { message: "git cannot read ${s.path}" } }
         let .Some(changes) = output_of(s.path, ["git", "status", "--porcelain", "--untracked-files=normal"]) else { fail Problem { message: "git cannot read the changes in ${s.path}" } }
@@ -326,6 +306,8 @@ priv fn look_closely(c: Config, l: Layout, name: str) -> WashScan
     if (w.cleanup_removes_tabs ?? true) && !l.tab_files(c, name).is_empty() { s.steps.push(.Tabs) }
     s.steps.push(.Folder)
     if !s.branch.is_empty() { s.steps.push(.Branch) }
+    // Last of what can be lost, so that a failure before it leaves the database whole.
+    if s.database.is_some() { s.steps.push(.Database) }
     s.steps.push(.Slot)
     s
 }
@@ -362,14 +344,20 @@ priv fn wash_locked(l: Layout, seen: WashScan, halt: || -> bool, tell: |move Was
 {
     let c = load_config()?
     let now = look_closely(c, l, seen.name)?
-    if now.path != seen.path || now.branch != seen.branch || now.head != seen.head || now.changes != seen.changes {
+    if now.path != seen.path || now.branch != seen.branch || now.head != seen.head || now.changes != seen.changes || now.database != seen.database {
         fail Problem { message: "${seen.name} has changed since you looked at it, so nothing was removed" }
     }
     // From here on, both Kits know that this worktree is on its way out.
     let w = c.find(now.name) ?? Worktree { name: now.name.clone() }
     let tabs = if (w.cleanup_removes_tabs ?? true) { "true" } else { "false" }
     // Without a branch this says so, or a later run would take the old one for its own.
-    record(now.name, [("path", toml_text(now.path)), ("branch", toml_text(now.branch)), ("cleanup_pending", "true"), ("cleanup.drop_db", "false"), ("cleanup.remove_gtab", tabs)])?
+    let facts: Vec<(str, str)> = [("path", toml_text(now.path)), ("branch", toml_text(now.branch)), ("cleanup_pending", "true"), ("cleanup.drop_db", if now.database.is_some() { "true" } else { "false" }), ("cleanup.remove_gtab", tabs)]
+    if now.database is .Some(d) && !d.proven {
+        // The user has agreed to this one. Its settings go with the folder, so the record has to
+        // remember it for a later run, down to the ID that nothing created since can have.
+        for f in [("database_name", toml_text(d.name)), ("database_identity.cluster_id", toml_text(d.cluster)), ("database_identity.oid", "${d.oid}")] { facts.push((f.0.clone(), f.1.clone())) }
+    }
+    record(now.name, facts)?
 
     let notes: Vec<str> = []
     for s in now.steps {
@@ -409,6 +397,10 @@ priv fn wash_step(c: Config, l: Layout, w: WashScan, seen: WashScan, s: WashStep
             if exists(w.path) { fail Problem { message: "${w.path} is still there" } }
         }
         .Branch => return delete_branch(l, w, seen, log, hear)?
+        .Database => if w.database is .Some(d) {
+            drop_database(l, w.name, w.path, d, log, hear)?
+            if d.oid > 0 { return ["dropped database ${d.name}"] }
+        }
         .Slot => forget_worktree(w.name)?
     }
     []

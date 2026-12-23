@@ -95,6 +95,12 @@ priv fn doubt_lines(f: kitcore.Finished) -> Vec<Vec<Bit>> {
     [[inked("      ● ${d}", .Warn)] for d in f.doubts]
 }
 
+priv fn indented(l: Vec<Bit>) -> Vec<Bit> {
+    let out: Vec<Bit> = [inked("      ", .Text)]
+    for b in l { out.push(b.clone()) }
+    out
+}
+
 priv fn stuck_lines(stuck: Vec<kitcore.Finished>) -> Vec<Vec<Bit>> {
     let out: Vec<Vec<Bit>> = []
     if stuck.is_empty() { return out }
@@ -175,6 +181,7 @@ pub fn Sweep.lines(mut w: Sweep, now: u64, width: u64, height: u64) -> Vec<Vec<B
             for f in w.chosen() {
                 body.push([strong("✗ ", .Err), inked(marked(f), .Text), inked("  ${f.why}", .Dim)])
                 for l in doubt_lines(f) { body.push(l.clone()) }
+                if f.scan is .Some(s) && s.database is .Some(d) { body.push(indented(database_line(d))) }
                 if f.scan is .Some(s) && !s.children.is_empty() { body.push([inked("      Graphite moves ${std.text.join(s.children, ", ")} onto the branch below", .Dim)]) }
                 if f.scan is .Some(s) && !s.loose.is_empty() { body.push([inked("      and restacks ${std.text.join(s.loose, ", ")}, which no worktree has checked out", .Dim)]) }
             }

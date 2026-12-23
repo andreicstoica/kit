@@ -15,7 +15,7 @@ func orphaned(t *testing.T) fixture {
 	t.Helper()
 	f := repo(t)
 	// Go Kit asks Postgres only where pg_dump is, and the fixture's blocked stubs would fail it.
-	f.write(t, "bin/psql", "#!/bin/sh\nexit 0\n", 0o755)
+	f.postgres(t)
 	master := filepath.Join(f.dir, "root/liftoff-app-master")
 	lost := f.feature(t, wt+"lost")
 	pruned := f.shared(t, wt+"pruned")
@@ -122,18 +122,18 @@ func TestReconcileNeverForgetsADatabase(t *testing.T) {
 	}
 	// One has a database by its record, one by what Postgres says, and one has a session
 	// that cannot be closed.
-	f.set(t, wt+"lost", `database_name = "liftoff_x"`)
+	f.set(t, wt+"lost", `database_name = "liftoff_zz_parity_x"`)
+	f.database(t, "liftoff_zz_parity_x", 7)
 	f.set(t, wt+"pruned", `rex_session_id = "abc"`)
 	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees."+wt+"named]\nslot = 70\n", 0o600)
-	db := "liftoff_" + strings.ReplaceAll(wt+"named", "-", "_")
-	f.write(t, "bin/psql", "#!/bin/sh\ncase \"$*\" in *\"'"+db+"'\"*) echo "+db+";; esac\n", 0o755)
+	f.database(t, owned(wt+"named"), 8)
 	r := f.run(t, f.bkit, "root", "reconcile", "--yes")
 	if r.code != 1 {
 		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
 	}
 	out := normalize(r.out)
-	mustContain(t, out, wt+"lost is left alone: it has a database")
-	mustContain(t, out, wt+"named is left alone: it has a database")
+	mustContain(t, out, wt+"lost is left alone: only its name says that")
+	mustContain(t, out, wt+"named is left alone: database "+owned(wt+"named")+" exists, but nothing proves")
 	mustContain(t, out, wt+"pruned: close Rex:")
 	f.record(t, wt+"old")
 	for _, n := range []string{"lost", "named", "pruned"} {
@@ -145,7 +145,7 @@ func TestReconcileNeverForgetsADatabase(t *testing.T) {
 
 	// Postgres cannot say, so the record stays and the command fails.
 	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees."+wt+"asks]\nslot = 71\n", 0o600)
-	f.write(t, "bin/psql", "#!/bin/sh\nexit 2\n", 0o755)
+	f.write(t, "home/server-down", "", 0o600)
 	r = f.run(t, f.bkit, "root", "reconcile", "--yes")
 	if r.code != 1 {
 		t.Fatalf("exit %d\n%s%s", r.code, r.out, r.err)
@@ -165,7 +165,7 @@ func TestReconcileNeverForgetsADatabase(t *testing.T) {
 func TestReconcileClosesALeftoverSession(t *testing.T) {
 	t.Parallel()
 	f, name := places(t)
-	f.write(t, "bin/psql", "#!/bin/sh\n", 0o755)
+	f.postgres(t)
 	f.ok(t, f.bkit, "open", name, "--rex")
 	if err := os.RemoveAll(filepath.Join(f.dir, "root", name)); err != nil {
 		t.Fatal(err)
@@ -179,7 +179,7 @@ func TestReconcileClosesALeftoverSession(t *testing.T) {
 
 func TestReconcileStopsWhatStillRuns(t *testing.T) {
 	f := repo(t)
-	f.write(t, "bin/psql", "#!/bin/sh\nexit 0\n", 0o755)
+	f.postgres(t)
 	name := wt + "live"
 	dir := f.shared(t, name)
 	f.ok(t, f.bkit, "play", name, "--only", "celery")

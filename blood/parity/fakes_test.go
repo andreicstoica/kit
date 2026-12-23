@@ -5,6 +5,7 @@ package parity
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,6 +55,13 @@ func TestFakeProgram(t *testing.T) {
 		err = fakeRex(args)
 	case "herdr":
 		err = fakeHerdr(args)
+	case "createdb", "pg_dump", "psql":
+		err = fakePostgres(program, args)
+	}
+	var ended failure
+	if errors.As(err, &ended) {
+		fmt.Fprintln(os.Stderr, ended.text)
+		os.Exit(ended.code)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

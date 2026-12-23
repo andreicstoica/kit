@@ -191,7 +191,7 @@ func TestDoctorReportsLeftovers(t *testing.T) {
 	before := records()
 	out := normalize(f.run(t, f.bkit, "root", "doctor").out)
 	// normalize reads "bkit wash" as "kit wash".
-	for _, want := range []string{"✓ graphite 2 branch records with no Git branch", "⚠ cleanups unfinished: dropping, half", "fix: kit reconcile", "fix: kit wash half"} {
+	for _, want := range []string{"✓ graphite 2 branch records with no Git branch", "⚠ cleanups unfinished: dropping, half", "fix: kit wash dropping", "fix: kit wash half"} {
 		mustContain(t, out, want)
 	}
 	if records() != before || f.read(t, "home/.config/kit/config.toml") != cfg {

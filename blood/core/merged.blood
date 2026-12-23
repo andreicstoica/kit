@@ -233,7 +233,7 @@ pub fn wash_again(l: Layout, seen: WashScan, here: str, halt: || -> bool, tell: 
     let went = try {
         let c = load_config()?
         let now = scan_fetched(c, l, seen.name, here, seen.fetched)?
-        if now.path != seen.path || now.branch != seen.branch || now.head != seen.head || now.changes != seen.changes || now.landed != seen.landed {
+        if now.path != seen.path || now.branch != seen.branch || now.head != seen.head || now.changes != seen.changes || now.landed != seen.landed || now.database != seen.database {
             fail Problem { message: "${seen.name} has changed since it was listed, so it was left alone" }
         }
         wash(l, now, halt, tell)?

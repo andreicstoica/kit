@@ -33,6 +33,9 @@ type screen struct {
 
 func (f fixture) open(t *testing.T, args ...string) *screen {
 	t.Helper()
+	if why := f.exposed(); why != "" {
+		t.Fatal("refusing to run near a real Postgres: " + why)
+	}
 	script := `"$0" "$@"; code=$?; stty -a; echo "exit=$code"`
 	cmd := exec.Command("/bin/sh", append([]string{"-c", script, f.bkit}, args...)...)
 	cmd.Dir, cmd.Env = filepath.Join(f.dir, "root"), f.env

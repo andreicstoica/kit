@@ -200,7 +200,7 @@ func TestWashLeavesWhatGoLeaves(t *testing.T) {
 		f.write(t, "home/.config/gtab/other.applescript", "", 0o644)
 		f.write(t, "run/"+name+"/app.log", "x\n", 0o644)
 		if i == 0 {
-			f.write(t, "bin/psql", "#!/bin/sh\nexit 0\n", 0o755)
+			f.postgres(t)
 			k := f
 			k.bkit = f.kit
 			k.env = append(k.env, "HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1")
@@ -256,13 +256,25 @@ func TestWashRefusesWhatIsNotItsOwn(t *testing.T) {
 	record := func(line string) {
 		f.write(t, "state/config.toml", strings.Replace(config, "[worktrees."+name+"]\n", "[worktrees."+name+"]\n"+line+"\n", 1), 0o644)
 	}
-	record(`database_name = "liftoff_x"`)
-	refuse(name, "kit wash")
+	f.postgres(t)
+	// Another worktree's, master's, and one that has nothing to do with Kit.
+	record(`database_name = "` + owned(wt+"old") + `"`)
+	refuse(name, "also claimed by "+wt+"old")
+	for _, db := range []string{"liftoff", "postgres"} {
+		record(`database_name = "` + db + `"`)
+		refuse(name, "not a worktree's own database")
+	}
 	f.write(t, "state/config.toml", config, 0o644)
 
 	env := f.read(t, "root/"+name+"/backend/.env")
 	f.write(t, "root/"+name+"/backend/.env", "SQLALCHEMY_DATABASE_NAME=liftoff_"+strings.ReplaceAll(name, "-", "_")+"\n", 0o600)
-	refuse(name, "database of its own")
+	f.database(t, owned(name), 7)
+	refuse(name, "only its name says that it belongs")
+	f.write(t, "home/server-down", "", 0o600)
+	refuse(name, "Postgres did not answer")
+	if err := os.Remove(filepath.Join(f.dir, "home/server-down")); err != nil {
+		t.Fatal(err)
+	}
 	f.write(t, "root/"+name+"/backend/.env", env, 0o600)
 
 	f.git(t, master, "worktree", "lock", dir)
