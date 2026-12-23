@@ -12,6 +12,7 @@ pub struct Settings {
     celery_max_tasks: u64 = 0
     herdr_session: str = ""
     rex_master_session: str = ""
+    liftoff_repo: str = ""
 }
 
 pub struct Worktree {
@@ -83,6 +84,7 @@ pub fn Config.parse(text: str) -> Config fails { toml.Error } {
             celery_max_tasks: count_of(s, "celery_max_tasks_per_child")
             herdr_session: text_of(s, "herdr_session")
             rex_master_session: text_of(s, "rex_master_session_id")
+            liftoff_repo: text_of(s, "liftoff_repo")
         }
     }
     if doc.get_table("worktrees") is .Some(.Table(entries)) {
