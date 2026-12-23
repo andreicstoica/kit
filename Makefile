@@ -62,7 +62,7 @@ blood:
 	cd blood && blood build bkit.main -o bkit
 
 blood-check:
-	cd blood && blood check && blood lint && blood test
+	cd blood && blood pkg fetch && blood check && blood lint && blood test
 	$(MAKE) blood
 	@# bkit must not pull in the GUI: libSystem is the only library it links.
 	@test "$$(otool -L blood/bkit | tail -n +2 | grep -vc libSystem)" = 0

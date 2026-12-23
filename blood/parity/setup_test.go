@@ -1,8 +1,11 @@
 package parity
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -341,23 +344,42 @@ func (f fixture) copyBkit(t *testing.T, to string) {
 
 const kitRepo = "https://github.com/andreicstoica/kit"
 
-// releases is a fixture with a copy of bkit installed in install/, a kit beside it, releases under
-// the given tags and a blood whose build writes `built` to where it was told.
+const program = "bkit-macos-arm64"
+
+// releases is a fixture with a copy of bkit installed in install/, a kit beside it, and releases
+// under the given tags. A curl that knows only their downloads hands out `built` and its checksum.
 func releases(t *testing.T, built string, tags ...string) fixture {
 	t.Helper()
 	f := newFixture(t)
-	f.remote(t, kitRepo, map[string]string{"blood/workspace.blood": "Workspace {}\n"}, tags...)
+	f.remote(t, kitRepo, map[string]string{"README.md": "Kit\n"}, tags...)
 	f.mkdir(t, "install")
 	f.copyBkit(t, "install/bkit")
 	f.write(t, "install/kit", "go kit\n", 0o755)
-	f.write(t, "built", built, 0o755)
-	f.write(t, "bin/blood", "#!/bin/sh\necho \"$*\" >> \""+f.dir+"/blood.log\"\n[ \"$1\" = pkg ] && exit 0\nfor out; do :; done\n/bin/cp \""+f.dir+"/built\" \"$out\"\n", 0o755)
-	f.write(t, "bin/codesign", "#!/bin/sh\nexit 0\n", 0o755)
+	for _, tag := range tags {
+		f.mkdir(t, "downloads/"+tag)
+		f.write(t, "downloads/"+tag+"/"+program, built, 0o644)
+		f.write(t, "downloads/"+tag+"/"+program+".sha256", fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(built)), program), 0o644)
+	}
+	f.write(t, "bin/curl", `#!/bin/sh
+while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done
+echo "$1" >> "`+f.dir+`/curl.log"
+/bin/cp "`+f.dir+`/downloads/${1#`+kitRepo+`/releases/download/}" "$out" || exit 22
+`, 0o755)
 	f.bkit = filepath.Join(f.dir, "install/bkit")
 	return f
 }
 
-const newBkit = "#!/bin/sh\necho 0.2.0\n"
+// current is the version of the bkit under test.
+func current(t *testing.T) string {
+	t.Helper()
+	out, err := exec.Command(os.Getenv("BKIT"), "--version").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+const newBkit = "#!/bin/sh\necho 9.2.0\n"
 
 // untouched fails unless the installed bkit is still the one that was there, with nothing left over.
 func (f fixture) untouched(t *testing.T) {
@@ -389,19 +411,19 @@ func (f fixture) tidy(t *testing.T, want string) {
 
 func TestUpdateReplacesBkitAndKeepsTheOldOne(t *testing.T) {
 	t.Parallel()
-	f := releases(t, newBkit, "v9.0.0", "bkit-v0.2.0")
+	f := releases(t, newBkit, "v9.0.0", "bkit-v9.2.0")
 	old := f.read(t, "install/bkit")
 	r := f.detached(t, f.bkit, "update", "--check")
-	mustContain(t, r.out, "latest:  0.2.0")
+	mustContain(t, r.out, "latest:  9.2.0")
 	mustContain(t, r.out, "update available")
-	if f.exists("blood.log") {
-		t.Error("--check built something")
+	if f.exists("curl.log") {
+		t.Error("--check downloaded something")
 	}
 	f.untouched(t)
 	if r = f.detached(t, f.bkit, "update"); r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.out)
 	}
-	mustContain(t, r.out, "updated 0.1.0 → 0.2.0")
+	mustContain(t, r.out, "updated "+current(t)+" → 9.2.0")
 	if f.read(t, "install/bkit") != newBkit || f.read(t, "install/bkit.previous") != old || f.read(t, "install/kit") != "go kit\n" {
 		t.Error("the wrong files changed")
 	}
@@ -410,11 +432,11 @@ func TestUpdateReplacesBkitAndKeepsTheOldOne(t *testing.T) {
 
 func TestUpdateSaysWhenThereIsNothing(t *testing.T) {
 	t.Parallel()
-	for tag, want := range map[string]string{"v9.0.0": "no releases yet", "bkit-v0.1.0": "already up to date", "bkit-v0.0.9": "newer than the latest release"} {
+	for tag, want := range map[string]string{"v9.0.0": "no releases yet", "bkit-v" + current(t): "already up to date", "bkit-v0.0.9": "newer than the latest release"} {
 		t.Run(tag, func(t *testing.T) {
 			f := releases(t, newBkit, tag)
 			r := f.detached(t, f.bkit, "update")
-			if r.code != 0 || f.exists("blood.log") {
+			if r.code != 0 || f.exists("curl.log") {
 				t.Errorf("exit %d\n%s", r.code, r.out)
 			}
 			mustContain(t, r.out, want)
@@ -425,28 +447,23 @@ func TestUpdateSaysWhenThereIsNothing(t *testing.T) {
 
 func TestUpdateKeepsTheOldBkitOnAnyFailure(t *testing.T) {
 	t.Parallel()
+	const at = "downloads/bkit-v9.2.0/" + program
 	for name, c := range map[string]struct {
 		built, want string
 		breakIt     func(*testing.T, fixture)
 	}{
-		"build fails": {newBkit, "build failed", func(t *testing.T, f fixture) {
-			f.write(t, "bin/blood", "#!/bin/sh\n[ \"$1\" = pkg ] && exit 0\necho type error >&2\nexit 1\n", 0o755)
-		}},
-		"no packages": {newBkit, "fetch packages", func(t *testing.T, f fixture) {
-			f.write(t, "bin/blood", "#!/bin/sh\nexit 1\n", 0o755)
-		}},
+		"no download":     {newBkit, "download https://", func(t *testing.T, f fixture) { f.remove(t, at) }},
+		"no checksum":     {newBkit, "download https://", func(t *testing.T, f fixture) { f.remove(t, at+".sha256") }},
+		"empty checksum":  {newBkit, "damaged", func(t *testing.T, f fixture) { f.write(t, at+".sha256", "", 0o644) }},
+		"damaged":         {newBkit, "damaged", func(t *testing.T, f fixture) { f.write(t, at, newBkit[:10], 0o644) }},
 		"does not start":  {"#!/bin/sh\nexit 1\n", "does not run as bkit", nil},
 		"not a program":   {"garbage", "does not run as bkit", nil},
 		"another version": {"#!/bin/sh\necho 0.1.0\n", "calls itself 0.1.0", nil},
-		"nothing built": {newBkit, "bkit --version: No such file or directory", func(t *testing.T, f fixture) {
-			f.write(t, "bin/blood", "#!/bin/sh\nexit 0\n", 0o755)
-		}},
-		"no blood":   {newBkit, "blood is not installed", func(t *testing.T, f fixture) { f.remove(t, "bin/blood") }},
-		"no network": {newBkit, "look for releases", func(t *testing.T, f fixture) { f.remove(t, "remote") }},
+		"no network":      {newBkit, "look for releases", func(t *testing.T, f fixture) { f.remove(t, "remote") }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := releases(t, c.built, "bkit-v0.2.0")
+			f := releases(t, c.built, "bkit-v9.2.0")
 			if c.breakIt != nil {
 				c.breakIt(t, f)
 			}
@@ -460,10 +477,27 @@ func TestUpdateKeepsTheOldBkitOnAnyFailure(t *testing.T) {
 	}
 }
 
+func TestUpdateTakesBetasOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+	f := releases(t, "#!/bin/sh\necho 9.0.0-beta.10\n", "bkit-v9.0.0-beta.9", "bkit-v9.0.0-beta.10")
+	if !strings.Contains(current(t), "-beta.") {
+		mustContain(t, f.detached(t, f.bkit, "update", "--check").out, "no releases yet")
+	}
+	mustContain(t, f.detached(t, f.bkit, "update", "--check", "--beta").out, "latest:  9.0.0-beta.10")
+	f.untouched(t)
+	r := f.detached(t, f.bkit, "update", "--beta")
+	if r.code != 0 {
+		t.Fatalf("exit %d\n%s", r.code, r.out)
+	}
+	mustContain(t, r.out, "→ 9.0.0-beta.10")
+	mustContain(t, f.read(t, "curl.log"), "/releases/download/bkit-v9.0.0-beta.10/"+program+"\n")
+	f.tidy(t, "install/bkit install/bkit.previous install/kit")
+}
+
 // Started through a link, update replaces what the link leads to, and only when that is a bkit.
 func TestUpdateFollowsALinkToBkitOnly(t *testing.T) {
 	t.Parallel()
-	f := releases(t, newBkit, "bkit-v0.2.0")
+	f := releases(t, newBkit, "bkit-v9.2.0")
 	f.mkdir(t, "onpath")
 	link := filepath.Join(f.dir, "onpath/bkit")
 	if err := os.Symlink("../install/bkit", link); err != nil {
@@ -479,7 +513,7 @@ func TestUpdateFollowsALinkToBkitOnly(t *testing.T) {
 		t.Error("the target was not replaced")
 	}
 
-	f = releases(t, newBkit, "bkit-v0.2.0")
+	f = releases(t, newBkit, "bkit-v9.2.0")
 	f.copyBkit(t, "install/kit")
 	other := filepath.Join(f.dir, "install/other-bkit")
 	if err := os.Symlink("kit", other); err != nil {
@@ -488,7 +522,7 @@ func TestUpdateFollowsALinkToBkitOnly(t *testing.T) {
 	old := f.read(t, "install/kit")
 	for _, bin := range []string{other, filepath.Join(f.dir, "install/kit")} {
 		r := f.detached(t, bin, "update")
-		if r.code != 1 || f.read(t, "install/kit") != old || f.exists("blood.log") {
+		if r.code != 1 || f.read(t, "install/kit") != old || f.exists("curl.log") {
 			t.Errorf("a file named kit was not left alone, exit %d\n%s", r.code, r.out)
 		}
 		mustContain(t, r.out, "not named bkit")

@@ -17,7 +17,7 @@ pub enum CompletionShell { Zsh, Bash, Fish }
 pub enum IdleAction { Enable, Disable }
 
 @derive(cli.Command)
-@cli.Command(name: "bkit", about: "Run every Liftoff branch at once", version: "0.1.0")
+@cli.Command(name: "bkit", about: "Run every Liftoff branch at once", version: "1.0.0-beta.1")
 pub enum Command {
     @cli.Command(help: "Choose from a menu; the same as no command at all")
     Menu,
@@ -187,6 +187,8 @@ pub enum Command {
     Update {
         @cli.Command(help: "Only say whether there is a newer release")
         check: bool,
+        @cli.Command(help: "Take betas too; a beta does this by itself")
+        beta: bool,
         @cli.Command(help: "Go back to the bkit that the last update replaced")
         rollback: bool,
     },
@@ -508,8 +510,8 @@ priv fn run(cmd: Command) -> u8
         // An agent reads the skill to learn about Kit, perhaps before there is any setup.
         if cmd is .Agent { what } && skill(what)? { return 0 }
         if cmd is .Setup { dry_run, yes } { return if setup(dry_run, yes, dark, p)? { 1 } else { 0 } }
-        if cmd is .Update { check, rollback } {
-            update(check, rollback, p)?
+        if cmd is .Update { check, beta, rollback } {
+            update(check, beta, rollback, p)?
             return 0
         }
         offer_setup(cmd, dark, p)?

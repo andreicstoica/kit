@@ -1,40 +1,51 @@
-/// Replacing the running `bkit` with a newer release, built from source. A release is a tag
-/// `bkit-vX.Y.Z` of Kit's repository. The new binary is built beside the old one and has to start
-/// before it takes its place, and the old one is kept for a rollback.
+/// Replacing the running `bkit` with a newer release. A release is a tag `bkit-vX.Y.Z` of Kit's
+/// repository, or `bkit-vX.Y.Z-beta.N` for a beta, with the built program and its checksum attached.
+/// The new program is downloaded beside the old one and has to start before it takes its place, and
+/// the old one is kept for a rollback.
 namespace kitcore
 
 priv const RELEASES: str = "https://github.com/andreicstoica/kit"
+/// What a release calls its program. `blood/release.sh` and `blood/install.sh` use the same name.
+priv const PROGRAM: str = "bkit-macos-arm64"
+/// Above every beta number, because a release comes after its betas.
+priv const FINAL: u64 = 4294967295
 
-/// `X.Y.Z` as numbers, or nothing for any other shape.
-priv fn version_numbers(v: str) -> Option<(u64, u64, u64)> {
-    let parts = v.split(".")
-    if parts.len() != 3 { return .None }
+/// `X.Y.Z` or `X.Y.Z-beta.N` as numbers, or nothing for any other shape.
+priv fn version_numbers(v: str) -> Option<Vec<u64>> {
+    let halves = v.split("-beta.")
+    let parts = halves[0].split(".")
+    if parts.len() != 3 || halves.len() > 2 { return .None }
     let n: Vec<u64> = []
     for p in parts {
         let got: Option<u64> = try std.num.parse_u64(p)
         let .Some(x) = got else { return .None }
         n.push(x)
     }
-    .Some((n[0], n[1], n[2]))
+    if halves.len() == 1 { n.push(FINAL); return .Some(n) }
+    let got: Option<u64> = try std.num.parse_u64(halves[1])
+    let .Some(beta) = got else { return .None }
+    n.push(beta)
+    .Some(n)
 }
 
-/// Whether version `a` is above `b`. False when either is not `X.Y.Z`.
+/// Whether version `a` is above `b`. False when either is not a version.
 pub fn newer_version(a: str, b: str) -> bool {
-    let .Some((a1, a2, a3)) = version_numbers(a) else { return false }
-    let .Some((b1, b2, b3)) = version_numbers(b) else { return false }
-    if a1 != b1 { return a1 > b1 }
-    if a2 != b2 { return a2 > b2 }
-    a3 > b3
+    let .Some(x) = version_numbers(a) else { return false }
+    let .Some(y) = version_numbers(b) else { return false }
+    for i in 0..x.len() { if x[i] != y[i] { return x[i] > y[i] } }
+    false
 }
+
+pub fn is_beta(v: str) -> bool { v.contains("-beta.") }
 
 /// The highest version among the release tags that `git ls-remote` listed.
-priv fn highest_release(listed: str) -> Option<str> {
+priv fn highest_release(listed: str, betas: bool) -> Option<str> {
     let best: Option<str> = .None
     for line in listed.lines() {
         let parts = line.split("refs/tags/bkit-v")
         if parts.len() != 2 { continue }
         let v = parts[1].trim().clone()
-        if version_numbers(v).is_none() { continue }
+        if version_numbers(v).is_none() || (is_beta(v) && !betas) { continue }
         let higher = if best is .Some(b) { newer_version(v, b) } else { true }
         if higher { best = .Some(v.clone()) }
     }
@@ -42,10 +53,10 @@ priv fn highest_release(listed: str) -> Option<str> {
 }
 
 /// The newest released version, or nothing when there is no release.
-pub fn latest_release() -> Option<str> needs { std.sys.Env, std.sys.Process } fails { Problem } {
+pub fn latest_release(betas: bool) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { Problem } {
     let out = bounded(["git", "ls-remote", "--tags", "--refs", RELEASES, "bkit-v*"], ["GIT_TERMINAL_PROMPT=0"], 30_000, "look for releases")?
     if !succeeded(out) { fail Problem { message: "look for releases: ${said(out)}" } }
-    highest_release(out.stdout)
+    highest_release(out.stdout, betas)
 }
 
 /// The file that runs, with links followed.
@@ -98,42 +109,44 @@ priv fn put_in_place(new: str, path: str, keep: str) needs { std.sys.Fs } fails 
     }
 }
 
-/// Builds release `version` and replaces `binary` with it.
+/// Downloads release `version` and replaces `binary` with it.
 pub fn install_release(binary: str, version: str, tell: |str| -> ())
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { Problem }
 {
-    if !has_program("blood") { fail Problem { message: "blood is not installed or not on PATH; it builds the new version" } }
     let stage = make_stage(binary)?
     let done = try install_from(stage, binary, version, tell)
     drop_stage(stage)
     done?
 }
 
+priv fn download(version: str, file: str, to: str) needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    let url = "${RELEASES}/releases/download/bkit-v${version}/${file}"
+    let out = bounded(["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--retry", "2", "--connect-timeout", "15", "-o", to.clone(), url.clone()], [], 300_000, "download ${url}")?
+    if !succeeded(out) { fail Problem { message: "download ${url}: ${said(out)}" } }
+}
+
 priv fn install_from(stage: str, binary: str, version: str, tell: |str| -> ())
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { Problem }
 {
-    let source = "${stage}/source"
-    tell("fetching ${version}…")
-    let fetched = bounded(["git", "-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--branch", "bkit-v${version}", RELEASES, source.clone()], ["GIT_TERMINAL_PROMPT=0"], 120_000, "fetch ${version}")?
-    if !succeeded(fetched) { fail Problem { message: "fetch ${version}: ${said(fetched)}" } }
-    if !exists("${source}/blood/workspace.blood") { fail Problem { message: "release ${version} has no blood folder to build" } }
-    // A fresh checkout does not build until the packages that its lock names are there.
-    tell("fetching packages…")
-    let packages = bounded_in("${source}/blood", ["blood", "pkg", "fetch"], ["GIT_TERMINAL_PROMPT=0"], 300_000, "fetch packages")?
-    if !succeeded(packages) { fail Problem { message: "fetch packages: ${said(packages)}" } }
-    tell("building…")
+    tell("downloading ${version}…")
     let new = "${stage}/bkit"
-    let built = bounded_in("${source}/blood", ["blood", "build", "bkit.main", "-o", new.clone()], [], 900_000, "build ${version}")?
-    if !succeeded(built) { fail Problem { message: "build failed:\n${said(built)}" } }
-    // macOS can refuse to start a new unsigned binary. The next step shows whether it starts.
-    if has_program("codesign") {
-        let signed = try bounded(["codesign", "--force", "--sign", "-", new.clone()], [], 60_000, "sign")
-        if signed is .Err(e) { tell(e.message) }
+    download(version, "${PROGRAM}.sha256", "${new}.sha256")?
+    download(version, PROGRAM, new)?
+    try {
+        let want = words(std.text.from_utf8_lossy(std.sys.Fs.read("${new}.sha256")?))
+        if want.is_empty() || want[0].trim() != sha256_hex(std.sys.Fs.read(new)?) {
+            fail Problem { message: "the download of ${version} is damaged: its checksum does not match" }
+        }
+    } catch {
+        Problem { message } => fail Problem { message }
+        std.sys.IoError { kind, path } => fail Problem { message: "check the download: ${path}: ${std.sys.IoKind.message(kind)}" }
     }
+    let runs = bounded(["/bin/chmod", "755", new.clone()], [], 10_000, "chmod")?
+    if !succeeded(runs) { fail Problem { message: "check the download: ${said(runs)}" } }
     let got = version_of(new)?
-    if got != version { fail Problem { message: "release ${version} builds a bkit that calls itself ${got}" } }
+    if got != version { fail Problem { message: "release ${version} holds a bkit that calls itself ${got}" } }
     put_in_place(new, binary, previous_binary(binary))?
 }
 
@@ -157,10 +170,15 @@ priv fn swap_back(stage: str, binary: str, previous: str) needs { std.sys.Fs } f
     put_in_place(old, binary, previous)?
 }
 
-test "only X.Y.Z releases count, compared as numbers" {
+test "releases are compared as numbers, and a beta comes before its release" {
     assert newer_version("0.10.0", "0.9.9") && newer_version("1.0.0", "0.99.0")
     assert !newer_version("0.1.0", "0.1.0") && !newer_version("0.1.0", "0.2.0")
-    assert !newer_version("0.2.0-rc.1", "0.1.0") && !newer_version("0.2.0", "dev")
-    assert highest_release("a\trefs/tags/bkit-v0.2.0\nb\trefs/tags/bkit-v0.10.0\nc\trefs/tags/bkit-v1.0.0-rc.1\nd\trefs/tags/v9.0.0\n") == .Some("0.10.0")
-    assert highest_release("d\trefs/tags/v9.0.0\n") == .None
+    assert newer_version("0.2.0-beta.1", "0.1.0") && newer_version("0.2.0-beta.10", "0.2.0-beta.9") && newer_version("0.2.0", "0.2.0-beta.10")
+    assert !newer_version("0.2.0-rc.1", "0.1.0") && !newer_version("0.2.0-beta.x", "0.1.0") && !newer_version("0.2.0", "dev")
+}
+
+test "betas count only when asked for" {
+    let listed = "a\trefs/tags/bkit-v0.2.0\nb\trefs/tags/bkit-v0.10.0\nc\trefs/tags/bkit-v1.0.0-beta.1\nd\trefs/tags/v9.0.0\n"
+    assert highest_release(listed, false) == .Some("0.10.0") && highest_release(listed, true) == .Some("1.0.0-beta.1")
+    assert highest_release("d\trefs/tags/v9.0.0\n", true) == .None
 }
