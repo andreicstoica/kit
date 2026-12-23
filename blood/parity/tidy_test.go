@@ -38,6 +38,10 @@ func TestTidyTakesOnlyOldLogs(t *testing.T) {
 	f.age(t, wt+"recent", 29*24*time.Hour, "api.log")
 	f.age(t, wt+"mixed", month, "api.log")
 	f.write(t, "run/"+wt+"mixed/app.log", "new", 0o600)
+	// Writing to a file changes neither its folder nor the one above.
+	f.age(t, wt+"deep/sub", month, "app.log")
+	f.age(t, wt+"deep", month)
+	f.write(t, "run/"+wt+"deep/sub/app.log", "new", 0o600)
 	f.age(t, ".rex-design", month, "x")
 	f.age(t, "idle-monitor", month, "idle.log")
 	f.age(t, wt+"alive", month, "api.pid")
@@ -60,7 +64,7 @@ func TestTidyTakesOnlyOldLogs(t *testing.T) {
 		t.Fatal("it removed something without being asked")
 	}
 	f.ok(t, f.bkit, "tidy", "--yes")
-	for name, stays := range map[string]bool{wt + "old": false, wt + "empty": false, wt + "recent": true, wt + "mixed": true, ".rex-design": true, "idle-monitor": true, wt + "alive": true, wt + "link": true} {
+	for name, stays := range map[string]bool{wt + "old": false, wt + "empty": false, wt + "recent": true, wt + "mixed": true, wt + "deep": true, ".rex-design": true, "idle-monitor": true, wt + "alive": true, wt + "link": true} {
 		if f.exists("run/"+name) != stays {
 			t.Errorf("%s: should stay: %v", name, stays)
 		}
@@ -79,18 +83,29 @@ func TestTidyTakesOnlyOldTestDatabases(t *testing.T) {
 		s.sql(t, "postgres", `CREATE DATABASE `+name)
 		if aged {
 			oid := s.sql(t, "postgres", `SELECT oid FROM pg_database WHERE datname = '`+name+`'`)
-			if err := os.Chtimes(filepath.Join(s.dir, "data/base", oid), old, old); err != nil {
-				t.Fatal(err)
+			// Everything written so far has to be in the files before they can look old.
+			s.sql(t, name, `CREATE TABLE notes (what text)`)
+			s.sql(t, "postgres", `CHECKPOINT`)
+			dir := filepath.Join(s.dir, "data/base", oid)
+			files, err := filepath.Glob(dir + "/*")
+			if err != nil || len(files) == 0 {
+				t.Fatal("no files", err)
+			}
+			for _, p := range append(files, dir) {
+				if err := os.Chtimes(p, old, old); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 	}
-	for _, n := range []string{"liftoff_test_db", "liftoff_e2e_a", "liftoff_x_test_db", "liftoff_test_db_visited", "liftoff_test_db_named", "liftoff_eval", "liftoff_contact", "liftoff_test_dbx", "liftoff_zz_parity_my_test_db"} {
+	for _, n := range []string{"liftoff_test_db", "liftoff_e2e_a", "liftoff_x_test_db", "liftoff_test_db_visited", "liftoff_test_db_named", "liftoff_eval", "liftoff_contact", "liftoff_test_dbx", "liftoff_test_db_written", "liftoff_zz_parity_my_test_db"} {
 		add(n, true)
 	}
 	add("liftoff_test_db_new", false)
 	// One belongs to a worktree whose name ends like that, and one is what a checkout uses.
 	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees."+wt+"my-test-db]\nslot = 42\n", 0o600)
 	f.write(t, "root/liftoff-app-master/backend/.env", "SQLALCHEMY_DATABASE_NAME=liftoff_test_db_named\n", 0o600)
+	s.sql(t, "liftoff_test_db_written", `INSERT INTO notes VALUES ('today')`)
 	leave := s.connect(t, "liftoff_test_db_visited")
 	defer leave()
 	all := s.databases(t)
@@ -99,6 +114,7 @@ func TestTidyTakesOnlyOldTestDatabases(t *testing.T) {
 	if r.code != 1 || s.databases(t) != all {
 		t.Fatalf("exit %d, and now %s\n%s%s", r.code, s.databases(t), r.out, r.err)
 	}
+	// What Postgres still holds in memory shows only once it is asked to write it down.
 	for _, n := range []string{"liftoff_test_db ", "liftoff_e2e_a ", "liftoff_x_test_db "} {
 		mustContain(t, r.out, "  "+n)
 		all = strings.Replace(all+" ", n, "", 1)
@@ -128,6 +144,11 @@ func TestMonitorTidiesOnlyWhenAsked(t *testing.T) {
 	g.ok(t, g.bkit, "idle", "--apply")
 	if !g.exists("run/" + wt + "stale") {
 		t.Fatal("removed without --tidy")
+	}
+	for _, wrong := range [][]string{{"--after", "1m"}, {"--json"}} {
+		if r := g.run(t, g.bkit, "root", append([]string{"idle", "--apply", "--tidy"}, wrong...)...); r.code != 1 || r.out != "" || !g.exists("run/"+wt+"stale") {
+			t.Errorf("%v: exit %d\n%s%s", wrong, r.code, r.out, r.err)
+		}
 	}
 	out := g.run(t, g.bkit, "root", "idle", "--apply", "--tidy").out
 	mustContain(t, out, "removed the logs of "+wt+"stale")

@@ -300,3 +300,31 @@ func TestRealPostgresKeeps(t *testing.T) {
 		t.Errorf("left: %s", got)
 	}
 }
+
+// A worktree that was never adopted has no slot, like one that design never finished. Only the
+// second has nothing in its database, and a wash that broke off must not mix them up.
+func TestAnotherWashStillWarnsAboutTheDatabase(t *testing.T) {
+	t.Parallel()
+	s := startPostgres(t)
+	f := s.repo(t)
+	name := wt + "stray"
+	dir := filepath.Join(f.dir, master)
+	f.write(t, master+"/.git/info/exclude", "backend/.env\n", 0o644)
+	f.git(t, dir, "worktree", "add", "-q", filepath.Join(f.dir, "root", name), "-b", name, "master")
+	f.write(t, "root/"+name+"/backend/.env", "SQLALCHEMY_DATABASE_NAME="+owned(name)+"\n", 0o600)
+	s.sql(t, "postgres", `CREATE DATABASE `+owned(name))
+	f.failGit(t, "worktree remove")
+	c := f.open(t, "wash", name)
+	c.wait("no commits of its own")
+	c.press("\r")
+	c.wait("enter again")
+	c.press("\r")
+	c.wait("not completely washed")
+	c.press("\r")
+	c.end(1)
+	mustContain(t, f.table(t, name, ""), "cleanup_pending = true")
+	r := f.run(t, f.bkit, "root", "wash", name, "--yes")
+	if r.code != 1 || !strings.Contains(r.out, "no commits of its own show that the work is done") || !strings.Contains(s.databases(t), owned(name)) {
+		t.Errorf("exit %d, left %s\n%s%s", r.code, s.databases(t), r.out, r.err)
+	}
+}

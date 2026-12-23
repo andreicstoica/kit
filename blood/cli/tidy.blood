@@ -15,7 +15,7 @@ priv fn tidy_up(c: kitcore.Config, l: kitcore.Layout, yes: bool, p: Paint)
     if !found.databases.is_empty() {
         let total: u64 = 0
         for d in found.databases { total = total + d.bytes }
-        say(p.bold(.Accent, "test databases that nobody used for a day, ${kitcore.size_text(total)}"))?
+        say(p.bold(.Accent, "test databases that did not change for a day, ${kitcore.size_text(total)}"))?
         for d in found.databases { say("  ${d.name}  ${p.ink(.Dim, kitcore.size_text(d.bytes))}")? }
     }
     if !yes {

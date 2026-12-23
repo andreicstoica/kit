@@ -253,7 +253,7 @@ func TestSyncListsNewMigrations(t *testing.T) {
 		t.Errorf("another folder: got %q", got)
 	}
 
-	fresh("git reset -q --hard master~1 && mkdir -p " + dir + " && touch " + dir + "other.py && git add backend && git commit -qm other")
+	fresh("git reset -q --hard master~1 && mkdir -p " + dir + " && touch " + dir + "other.py && git add backend && git commit -qm other && git push -qf origin master")
 	if out := f.ok(t, f.bkit, "sync", "--no-tear"); names(out) != "" || !strings.Contains(out, "master DB behind head") {
 		t.Errorf("listed files after a step that was not forward:\n%s", out)
 	}
@@ -326,6 +326,23 @@ func TestSyncFetchesFirstOnlyWhenMasterSeemsAhead(t *testing.T) {
 	f.ok(t, f.bkit, "sync", "--no-tear", "--no-migrate")
 	if !f.exists("home/gt.log") {
 		t.Error("refused although origin has the commit")
+	}
+}
+
+// Origin can drop a commit that master got from it. Its migration must not reach the database.
+func TestSyncDoesNotMigrateWhatOriginDropped(t *testing.T) {
+	t.Parallel()
+	f := synced(t, "git fetch -q origin master")
+	dir := filepath.Join(f.dir, master)
+	if err := os.MkdirAll(filepath.Join(dir, "backend/api/migrations/versions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.commit(t, dir, "backend/api/migrations/versions/a4b8_add.py", "add")
+	f.git(t, dir, "push", "-q", "origin", "master")
+	f.git(t, filepath.Join(f.dir, "origin.git"), "update-ref", "refs/heads/master", f.head(t, "master~1"))
+	r := f.run(t, f.bkit, "root", "sync", "--no-tear")
+	if r.code != 1 || !strings.Contains(r.err, "master still has 1 commit that origin does not have") || f.exists("home/alembic.log") {
+		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
 	}
 }
 

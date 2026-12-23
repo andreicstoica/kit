@@ -432,11 +432,13 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
         .Idle { action, after, apply, tidy: tidies, json } => {
             if tidies && !apply && !(action is .Some(.Enable)) { fail kitcore.Problem { message: "--tidy goes with `idle enable`; `bkit tidy` does it now" } }
             if action.is_some() && (apply || json) { fail kitcore.Problem { message: "enable and disable take no --apply or --json" } }
+            if tidies && json { fail kitcore.Problem { message: "--tidy says what it removed, which is not JSON; leave out one of them" } }
             let span = kitcore.parse_span(after)?
             match action {
                 .Some(.Enable) => idle_enable(span, tidies)?
                 .Some(.Disable) => idle_disable()?
                 .None => {
+                    kitcore.check_after(span)?
                     if tidies { tidy_daily(l)? }
                     idle(l, span, apply, json)?
                 }

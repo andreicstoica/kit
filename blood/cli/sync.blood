@@ -85,6 +85,10 @@ priv fn refresh(l: kitcore.Layout, p: Paint)
         }
         fail kitcore.Problem { message: "${e.message}${too}" }
     }
+    // Origin may have dropped commits that master still has, and their migrations would be next.
+    if l.own_commits() is .Some(n) && n > 0 {
+        fail kitcore.Problem { message: "gt sync ended, but ${l.main_branch} still has ${kitcore.count(n, "commit")} that origin does not have; run `git status` in ${l.master}" }
+    }
 }
 
 priv fn catch_up(l: kitcore.Layout, p: Paint)

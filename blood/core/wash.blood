@@ -342,7 +342,7 @@ priv fn look_closely(c: Config, l: Layout, name: str, own: str) -> WashScan
         for k in l.checkouts() { if k.branch == s.branch && real_path(k.path) != real_path(s.path) { s.branch = ""; break } }
         s.head = l.tip_of(s.branch) ?? ""
     }
-    s.unused = w.database_deferred || (w.cleanup_pending && (s.head.is_empty() || w.slot == 0))
+    s.unused = w.database_deferred || (w.cleanup_pending && (s.head.is_empty() || w.half_made))
     if s.branch == l.main_branch { fail Problem { message: "${name} has ${l.main_branch} checked out, which bkit never deletes" } }
 
     s.steps = [.Services]

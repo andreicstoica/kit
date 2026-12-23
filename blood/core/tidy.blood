@@ -5,9 +5,10 @@ namespace kitcore
 priv const LOGS_KEPT_NS: i64 = 2_592_000_000_000_000
 priv const DAY_NS: i64 = 86_400_000_000_000
 
-/// Every test database that has no visitor now and whose files did not change for a day. Only of a
+/// Every test database that has no visitor now and whose files did not change for a day. Its folder
+/// alone would not tell, because writing to a table leaves that as it was. Only of a
 /// server on this machine, because PGHOST may lead to one that others work with.
-priv const OLD_TEST_DATABASES: str = "SELECT d.datname, d.oid, (SELECT system_identifier FROM pg_catalog.pg_control_system()), pg_catalog.pg_database_size(d.oid) FROM pg_catalog.pg_database d WHERE (pg_catalog.inet_client_addr() IS NULL OR pg_catalog.inet_client_addr() <<= '127.0.0.0/8' OR pg_catalog.inet_client_addr() = '::1') AND d.datname ~ '^liftoff_(test_db($$|_)|e2e($$|_)|.+_test_db$$)' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.datname = d.datname) AND (pg_catalog.pg_stat_file('base/' || d.oid)).modification < pg_catalog.now() - interval '24 hours' ORDER BY d.datname"
+priv const OLD_TEST_DATABASES: str = "SELECT d.datname, d.oid, (SELECT system_identifier FROM pg_catalog.pg_control_system()), pg_catalog.pg_database_size(d.oid) FROM pg_catalog.pg_database d WHERE (pg_catalog.inet_client_addr() IS NULL OR pg_catalog.inet_client_addr() <<= '127.0.0.0/8' OR pg_catalog.inet_client_addr() = '::1') AND d.datname ~ '^liftoff_(test_db($$|_)|e2e($$|_)|.+_test_db$$)' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.datname = d.datname) AND (pg_catalog.pg_stat_file('base/' || d.oid, true)).modification < pg_catalog.now() - interval '24 hours' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_ls_dir('base/' || d.oid, true, false) f WHERE (pg_catalog.pg_stat_file('base/' || d.oid || '/' || f, true)).modification >= pg_catalog.now() - interval '24 hours') ORDER BY d.datname"
 
 @derive(Eq)
 pub struct TestDatabase { name: str, oid: u64, cluster: str, bytes: u64 }
@@ -42,12 +43,17 @@ priv fn is_old_run(name: str, now: i64) -> bool needs { std.sys.Env, std.sys.Fs,
     // Kit's own folders are not a worktree's.
     if name.starts_with(".") || name == "idle-monitor" { return false }
     for s in all_services() { if recorded_alive(name, s) { return false } }
-    let dir = run_dir(name)
-    try {
-        let newest = std.sys.Fs.stat(dir)?.modified.ns
-        for e in std.sys.Fs.list(dir)? { newest = std.num.max(newest, std.sys.Fs.stat(std.path.join(dir, e.name))?.modified.ns) }
-        now - newest > LOGS_KEPT_NS
-    } catch { std.sys.IoError { .. } => false }
+    try { now - newest_in(run_dir(name))? > LOGS_KEPT_NS } catch { std.sys.IoError { .. } => false }
+}
+
+/// When `dir` or anything below it last changed.
+priv fn newest_in(dir: str) -> i64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let newest = std.sys.Fs.stat(dir)?.modified.ns
+    for e in std.sys.Fs.list(dir)? {
+        let path = std.path.join(dir, e.name)
+        newest = std.num.max(newest, if e.kind == .Dir { newest_in(path)? } else { std.sys.Fs.stat(path)?.modified.ns })
+    }
+    newest
 }
 
 priv fn Layout.old_test_databases(l: Layout, c: Config) -> Vec<TestDatabase> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
@@ -91,6 +97,8 @@ pub fn tidy(l: Layout, seen: Leftovers, hear: |str| -> ()) -> Vec<str>
     }
     if seen.databases.is_empty() { return failures }
     let log = wash_log()?
+    // Postgres may hold what was just written in memory, where the files do not show it yet.
+    let _ = ask_postgres("CHECKPOINT", ANSWER_NS)?
     let still = l.old_test_databases(load_config()?)?
     for d in seen.databases {
         if ![s.oid for s in still if s.name == d.name && s.oid == d.oid && s.cluster == d.cluster].is_empty() {
@@ -98,7 +106,7 @@ pub fn tidy(l: Layout, seen: Leftovers, hear: |str| -> ()) -> Vec<str>
                 .Done => hear("dropped ${d.name}")
                 .Refused(why) | .Unknown(why) => failures.push("${d.name} was not dropped: ${why}")
             }
-        }
+        } else { hear("kept ${d.name}, which is in use after all") }
     }
     failures
 }

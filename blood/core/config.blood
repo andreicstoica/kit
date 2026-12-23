@@ -42,6 +42,9 @@ pub struct Worktree {
     cleanup_drops_database: Option<bool> = .None
     /// What it decided about the saved Ghostty tabs.
     cleanup_removes_tabs: Option<bool> = .None
+    /// `design` gave up on it, so nobody has worked there. Go Kit may drop this, which only makes
+    /// a wash more careful.
+    half_made: bool = false
     /// Nanoseconds since 1970, or zero when it was never used.
     last_used: i64 = 0
     rex_session: str = ""
@@ -107,6 +110,7 @@ pub fn Config.parse(text: str) -> Config fails { toml.Error } {
                 terminal: !(text_of(e.value, "rex_session_id").is_empty() && text_of(e.value, "herdr_workspace_id").is_empty() && text_of(e.value, "space").is_empty())
                 cleanup_pending: e.value.get_bool("cleanup_pending") ?? false
                 cleanup_drops_database: if e.value.get_table("cleanup") is .Some(k) { k.get_bool("drop_db") } else { .None }
+                half_made: if e.value.get_table("cleanup") is .Some(k) { k.get_bool("half_made") ?? false } else { false }
                 cleanup_removes_tabs: if e.value.get_table("cleanup") is .Some(k) { k.get_bool("remove_gtab") } else { .None }
                 last_used: instant(e.value, "last_used")
                 rex_session: text_of(e.value, "rex_session_id")

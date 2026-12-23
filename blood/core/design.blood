@@ -160,7 +160,7 @@ priv fn Design.leave_behind(d: Design, at: DesignStep) -> str
     let now = try recorded(n)
     let unsure = if now is .Ok(w) { w.database_uncertain } else { false }
     let has = if now is .Ok(w) { unsure || !w.database_name.is_empty() } else { false }
-    let marked = try record(n, [("path", toml_text(d.path)), ("branch", toml_text(n)), ("cleanup_pending", "true"), ("cleanup.drop_db", if has { "true" } else { "false" }), ("cleanup.remove_gtab", "true")])
+    let marked = try record(n, [("path", toml_text(d.path)), ("branch", toml_text(n)), ("cleanup_pending", "true"), ("cleanup.drop_db", if has { "true" } else { "false" }), ("cleanup.remove_gtab", "true"), ("cleanup.half_made", "true")])
     let note = if marked is .Err(e) { " It could not be marked as unfinished: ${e.message}." } else { "" }
     "\nThe unfinished worktree is still at ${d.path}.${note}${if unsure { "" } else { " To remove it, run `bkit wash ${n}`." }}"
 }
