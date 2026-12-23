@@ -15,6 +15,48 @@ priv fn slots_text(c: kitcore.Config, p: Paint) -> str {
     out
 }
 
+/// The plan, marked where a worktree moves.
+priv fn renumber_plan(moves: Vec<kitcore.SlotMove>) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = [[strong("renumber plan", .Accent)]]
+    for m in moves {
+        let mark = if m.from != m.to { "→" } else { " " }
+        out.push([inked("  ${mark}  slot ${m.from} ", .Text), inked("⇒", .Dim), inked(" slot ${m.to}  ${m.name}", .Text)])
+    }
+    out
+}
+
+/// Whether the user agrees on a screen of its own.
+priv fn agrees(plan: Vec<Vec<Bit>>, d: Desk) -> bool
+    needs { Machine, Terminal }
+{
+    let body = [[b.clone() for b in l] for l in plan]
+    body.push([])
+    body.push([inked("Kit will remember the new port numbers. Restart workspaces with `bkit play` after.", .Muted)])
+    let q = Confirm { heading: "bkit · clean up port numbers?", body, does: "clean up" }
+    let _ = session(mut q, d, .None, 0,
+        { st, v, dark => let a = area(mut v); show(mut v, st.lines(a.0), dark) },
+        { _, _ => Reply.Nothing },
+        { st, k => st.key(k) })
+    q.yes
+}
+
+/// `bkit slots renumber`.
+priv fn renumber_slots(yes: bool, d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let moves = kitcore.plan_renumber()?
+    let changed = kitcore.moved(moves)
+    if changed == 0 { return print("${p.ink(.Ok, "slots are already sequential; nothing to do.")}\n")? }
+    let plan = renumber_plan(moves)
+    let ask = !yes && interactive()
+    if ask && !agrees(plan, d) { return print("nothing was changed\n")? }
+    print("${printed(plan, p)}\n")?
+    if !yes && !ask { fail kitcore.Problem { message: "nothing was changed; add --yes to go ahead" } }
+    kitcore.renumber(moves)?
+    print("${p.ink(.Ok, "✓ renumbered ${changed} slot(s)")}\n")?
+}
+
 test "slots sort by number" {
     let c = kitcore.Config.parse("[worktrees.b]\nslot = 2\n[worktrees.a]\nslot = 1\n")?
     let t = slots_text(c, Paint { on: false, dark: true })

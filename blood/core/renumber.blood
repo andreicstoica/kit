@@ -1,0 +1,89 @@
+/// Closing the gaps that washed worktrees leave between port slots.
+namespace kitcore
+
+/// One worktree's slot now and after renumbering.
+pub struct SlotMove { name: str, from: u64, to: u64 }
+
+/// A running service keeps the ports of its old slot, and Kit would lose track of it.
+priv fn refuse_running(c: Config)
+    needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net }
+    fails { Problem }
+{
+    for w in c.worktrees {
+        if w.name == "master" { continue }
+        let up = live_services(w.name, Ports.for_slot(w.slot), []).len()
+        if up > 0 { fail Problem { message: "${w.name} has ${up} running service(s); run `bkit pause --all --yes` first" } }
+    }
+}
+
+/// Where each worktree goes: from slot 1 up, in the order they have now. Master keeps slot 0.
+/// A slot whose ports another program holds is passed over, unless the worktree is already on it.
+priv fn compact(c: Config, free: |u64| -> bool) -> Vec<SlotMove> {
+    let moves = [SlotMove { name: w.name.clone(), from: w.slot, to: 0 } for w in c.worktrees if w.name != "master"]
+    moves.sort_by { a, b => if a.from == b.from { a.name.cmp(b.name) } else { a.from.cmp(b.from) } }
+    let next: u64 = 1
+    for m in mut moves {
+        while next != m.from && next < 5000 && !free(next) { next = next + 1 }
+        m.to = next
+        next = next + 1
+    }
+    moves
+}
+
+pub fn plan_renumber() -> Vec<SlotMove>
+    needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net }
+    fails { Problem }
+{
+    let c = load_config()?
+    refuse_running(c)?
+    compact(c, { slot => Ports.for_slot(slot).free() })
+}
+
+pub fn moved(moves: Vec<SlotMove>) -> u64 { [m.to for m in moves if m.from != m.to].len() }
+
+/// Writes the new slots. Refuses when the worktrees or their services have changed since the plan.
+pub fn renumber(moves: Vec<SlotMove>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let held = lock_config()?
+    let done = try renumber_locked(moves)
+    unlock(move held)
+    done?
+}
+
+priv fn renumber_locked(moves: Vec<SlotMove>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net, std.os.Libc }
+    fails { Problem }
+{
+    let c = load_config()?
+    let same = [w.name.clone() for w in c.worktrees if w.name != "master"].len() == moves.len()
+        && moves.all({ m => if c.find(m.name) is .Some(w) { w.slot == m.from } else { false } })
+    if !same { fail Problem { message: "the worktrees changed while you were looking; run `bkit slots renumber` again" } }
+    refuse_running(c)?
+    record_locked_all([("${worktree_key(m.name)}.slot", "${m.to}") for m in moves if m.from != m.to])?
+}
+
+/// Sets values in the config and replaces it once. Every other byte stays.
+priv fn record_locked_all(values: Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    let path = config_path()
+    try {
+        let text = read_file(path)?
+        for v in values { text = toml.set_value(text, v.0, v.1)? }
+        std.os.replace_file(path, std.bytes.of_str(text).view_of(), .Synced)?
+    } catch {
+        std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
+        Problem { message } => fail Problem { message }
+        e => fail Problem { message: "edit ${path}: ${std.text.show(e)}" }
+    }
+}
+
+test "slots close their gaps in order, around ports in use" {
+    let c = Config.parse("[worktrees.c]\nslot = 9\n[worktrees.a]\nslot = 3\n[worktrees.master]\nslot = 0\n[worktrees.b]\nslot = 5\n")?
+    let all = compact(c, { _ => true })
+    assert [m.name.clone() for m in all] == ["a", "b", "c"] && [m.to for m in all] == [1, 2, 3]
+    assert moved(all) == 3
+    // Slot 1 is taken by another program; b already sits on slot 5.
+    let around = compact(c, { slot => slot != 1 && slot != 3 && slot != 4 })
+    assert [m.to for m in around] == [2, 5, 6]
+}

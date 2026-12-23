@@ -1,0 +1,89 @@
+/// `bkit doctor`. The checks run at once; a terminal shows each as it finishes, and a pipe gets
+/// them in a fixed order.
+namespace bkit
+
+priv fn finding_text(f: kitcore.Finding, p: Paint) -> str {
+    if f.health == .Skip { return "" }
+    let (glyph, ink) = match f.health {
+        .Ok => ("✓", Ink.Ok)
+        .Warn => ("⚠", Ink.Warn)
+        _ => ("✗", Ink.Err)
+    }
+    let out = "${p.ink(ink, glyph)} ${p.ink(ink, pad(f.name, 12))}  ${f.detail}\n"
+    if f.health != .Ok {
+        for line in f.fix.lines() { out.push("${pad("", 16)}${p.ink(.Dim, "fix: ${line}")}\n") }
+    }
+    out
+}
+
+/// Runs check `i` and those after it, all at once. Each level joins its own task, because Blood
+/// cannot keep a list of them.
+priv fn run_from(i: u64, checks: Vec<kitcore.Check>, clinic: kitcore.Clinic, news: std.sync.Channel<(u64, kitcore.Finding)>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks }
+{
+    if i >= checks.len() { return }
+    scope {
+        let t = fork { let _ = news.try_send((i, checks[i].run(clinic))) }
+        run_from(i + 1, checks, clinic, news)
+        let _ = std.tasks.Task.join(move t)
+    }
+}
+
+/// Returns whether anything failed.
+priv fn diagnose(self_test: bool, p: Paint) -> bool
+    needs { Machine, std.tasks.Tasks, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let live = std.sys.Stdio.is_tty(1)
+    print("${p.bold(.Accent, "bkit doctor: checking your setup")}\n\n")?
+    let clinic = kitcore.Clinic.open()
+    let checks = kitcore.all_checks()
+    let news = std.sync.Channel.new<(u64, kitcore.Finding)>(0)
+    let texts: Vec<str> = ["" for _ in 0..checks.len()]
+    let ok: u64 = 0
+    let warned: u64 = 0
+    let failed: u64 = 0
+    scope {
+        let all = fork { run_from(0, checks, clinic, news) }
+        for _ in 0..checks.len() {
+            let got = try news.recv()
+            let .Ok((i, f)) = got else { break }
+            match f.health {
+                .Ok => ok = ok + 1
+                .Warn => warned = warned + 1
+                .Fail => failed = failed + 1
+                .Skip => {}
+            }
+            texts[i] = finding_text(f, p)
+            // A lost terminal is reported by the summary below.
+            if live && (try print(texts[i])) is .Err(_) { live = false }
+        }
+        let _ = std.tasks.Task.join(move all)
+    }
+    let _ = std.sync.Channel.into_vec(move news)
+    if !live { print(std.text.join(texts, ""))? }
+    print("\n${p.ink(.Dim, "${ok} ok · ${warned} warning · ${failed} failure")}\n")?
+
+    if !self_test { return failed > 0 }
+    print("\n${p.bold(.Accent, "self-test")}\n")?
+    let broke: u64 = 0
+    for t in kitcore.self_tests() {
+        let why = t.run(clinic)
+        if why.is_empty() {
+            print("  ${p.ink(.Ok, "✓")} ${t.title()}\n")?
+        } else {
+            broke = broke + 1
+            print("  ${p.ink(.Err, "✗")} ${t.title()}  ${p.ink(.Err, why)}\n")?
+        }
+    }
+    let verdict = if broke > 0 { p.ink(.Err, "${broke} self-test probe(s) failed") } else { p.ink(.Ok, "✓ all ${kitcore.self_tests().len()} self-test probes passed") }
+    print("\n${verdict}\n")?
+    failed > 0 || broke > 0
+}
+
+test "a skipped check prints nothing, and advice only follows a problem" {
+    let p = Paint { on: false, dark: true }
+    assert finding_text(kitcore.Finding { health: .Skip, name: "brew" }, p) == ""
+    assert finding_text(kitcore.Finding { health: .Ok, name: "git", detail: "v", fix: "no" }, p) == "✓ git           v\n"
+    assert finding_text(kitcore.Finding { health: .Fail, name: "uv", detail: "not installed", fix: "a\nb" }, p) == "✗ uv            not installed\n                fix: a\n                fix: b\n"
+}

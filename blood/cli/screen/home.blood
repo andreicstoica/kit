@@ -32,7 +32,7 @@ pub struct Home {
 }
 
 priv fn items() -> Vec<(str, str)> {
-    [("play", "start a worktree"), ("pause", "stop a worktree"), ("restart", "stop and start a worktree"), ("log", "read a worktree's logs"), ("links", "show a worktree's URLs"), ("slots", "show port-slot allocations"), ("design", "create a worktree"), ("wash", "remove a worktree")]
+    [("play", "start a worktree"), ("pause", "stop a worktree"), ("restart", "stop and start a worktree"), ("log", "read a worktree's logs"), ("links", "show a worktree's URLs"), ("slots", "show port-slot allocations"), ("design", "create a worktree"), ("wash", "remove a worktree"), ("doctor", "check your setup")]
 }
 
 /// Opens the menu, or goes straight to `item` when it is not empty. `dir` is the current directory
@@ -83,7 +83,7 @@ pub fn Home.key(mut h: Home, k: Key) -> Reply {
             .Chose(i) => {
                 if h.page == .Place { return h.settle(h.places[i].name.clone()) }
                 h.item = items()[i].0.clone()
-                if h.item == "slots" { return .Quit }
+                if h.item == "slots" || h.item == "doctor" { return .Quit }
                 // The menu stays up until the worktrees are known.
                 h.page = .Waiting
                 .Do(h.look())

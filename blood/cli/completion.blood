@@ -1,0 +1,113 @@
+/// Shell completion. `std.cli` writes a script that only knows fixed words, so each one is wrapped
+/// in a function that offers worktree names, from `bkit names`, where a command takes one.
+namespace bkit
+
+/// The zsh script works both from `fpath` and from `eval "$(bkit completion zsh)"`.
+priv const ZSH_NAMES: str = r#"_bkit() {
+    local i named=0
+    if (( CURRENT > 2 )) && [[ ${words[CURRENT]} != -* ]]; then
+        case ${words[2]} in
+            links|ports|urls|play|start|pause|stop|restart|bounce|log|logs|wash|rm|remove)
+                for (( i = 3; i < CURRENT; i++ )); do
+                    case ${words[i]} in
+                        --only|--lines|-n) (( i++ )) ;;
+                        -*) ;;
+                        *) named=1 ;;
+                    esac
+                done
+                if (( ! named )) && [[ ${words[CURRENT-1]} != (--only|--lines|-n) ]]; then
+                    local -a names
+                    names=(${(f)"$(bkit names 2>/dev/null)"})
+                    [[ ${words[2]} == (wash|rm|remove) ]] && names=(${names:#master})
+                    compadd -a names
+                    return
+                fi ;;
+        esac
+    fi
+    _bkit_complete "$@"
+}
+if [[ ${funcstack[1]} == _bkit ]]; then
+    _bkit "$@"
+elif (( $+functions[compdef] )); then
+    compdef _bkit bkit
+fi
+"#
+
+priv const BASH_NAMES: str = r#"_bkit() {
+    local cur="${COMP_WORDS[COMP_CWORD]}" prev="${COMP_WORDS[COMP_CWORD-1]}" i name named=0
+    if (( COMP_CWORD > 1 )) && [[ $cur != -* ]]; then
+        case "${COMP_WORDS[1]}" in
+            links|ports|urls|play|start|pause|stop|restart|bounce|log|logs|wash|rm|remove)
+                for (( i = 2; i < COMP_CWORD; i++ )); do
+                    case "${COMP_WORDS[i]}" in
+                        --only|--lines|-n) (( i++ )); [[ ${COMP_WORDS[i]} == = ]] && (( i++ )) ;;
+                        -*) ;;
+                        *) named=1 ;;
+                    esac
+                done
+                case "$prev" in --only|--lines|-n|=) named=1 ;; esac
+                if (( ! named )); then
+                    COMPREPLY=()
+                    while IFS= read -r name; do
+                        case "${COMP_WORDS[1]}:$name" in wash:master|rm:master|remove:master) continue ;; esac
+                        [[ $name == "$cur"* ]] && COMPREPLY+=("$name")
+                    done < <(bkit names 2>/dev/null)
+                    return 0
+                fi ;;
+        esac
+    fi
+    _bkit_complete "$@"
+}
+complete -o default -F _bkit bkit
+"#
+
+priv const FISH_NAMES: str = r#"function __bkit_needs_name
+    set -l words (commandline -opc)
+    test (count $words) -ge 2; or return 1
+    contains -- $words[2] links ports urls play start pause stop restart bounce log logs wash rm remove; or return 1
+    set -l i 3
+    while test $i -le (count $words)
+        switch $words[$i]
+            case --only --lines -n
+                set i (math $i + 1)
+            case '-*'
+            case '*'
+                return 1
+        end
+        set i (math $i + 1)
+    end
+    test $i -eq (math (count $words) + 1)
+end
+function __bkit_names
+    set -l words (commandline -opc)
+    if contains -- $words[2] wash rm remove
+        bkit names 2>/dev/null | string match -v master
+    else
+        bkit names 2>/dev/null
+    end
+end
+complete -c bkit -n __bkit_needs_name -f -a '(__bkit_names)'
+"#
+
+/// `std.cli`'s script for `shell`, wrapped. The script itself arrives as the help of a parse.
+priv fn completion_script(shell: str) -> str {
+    let script = try { let _ = cli.parse<Command>(["--completions", shell.clone()])?; "" } catch { u => u.message.clone() }
+    match shell {
+        "zsh" => without_last(script, "_bkit_complete \"$$@\"\n", ZSH_NAMES)
+        "bash" => without_last(script, "complete -o default -F _bkit_complete 'bkit'\n", BASH_NAMES)
+        _ => "${script}${FISH_NAMES}"
+    }
+}
+
+/// Replaces the line that registers or calls the generated function.
+priv fn without_last(script: str, line: str, instead: str) -> str {
+    let body = if script.ends_with(line) { script[0..script.len() - line.len()].clone() } else { script.clone() }
+    "${body}${instead}"
+}
+
+test "every script offers names and no longer registers the generated function alone" {
+    for shell in ["zsh", "bash", "fish"] { assert completion_script(shell).contains("bkit names") }
+    assert !completion_script("zsh").contains("\n_bkit_complete \"$$@\"\nif")
+    assert completion_script("zsh").ends_with(ZSH_NAMES)
+    assert !completion_script("bash").contains("-F _bkit_complete")
+}
