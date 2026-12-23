@@ -1,0 +1,114 @@
+/// The launch agent that runs `bkit idle --apply` every five minutes. Go Kit has one of its own,
+/// under another label, which is never touched here.
+namespace kitcore
+
+priv const IDLE_LABEL: str = "com.andreicstoica.bkit.idle"
+priv const GO_IDLE_LABEL: str = "com.andreicstoica.kit.idle"
+
+/// What services and places depend on, passed on because launchd starts with a bare environment.
+priv const PASSED_ON: [str; 5] = ["KIT_RUN_DIR", "KIT_ROOT", "KIT_MASTER_DIR", "KIT_MAIN_BRANCH", "KIT_PY_VENV"]
+
+priv fn agent_path(label: str) -> str needs { std.sys.Env } { std.path.join(std.sys.home_dir() ?? "/", "Library/LaunchAgents/${label}.plist") }
+
+priv fn idle_log() -> str needs { std.sys.Env } { std.path.join(run_dir("idle-monitor"), "idle.log") }
+
+/// Keeps the log and one older one, a megabyte each.
+priv fn rotate_idle_log() needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let path = idle_log()
+    try {
+        if !std.sys.Fs.exists(path)? || std.sys.Fs.stat(path)?.len <= 1048576 { return }
+        std.sys.Fs.rename(path, "${path}.1")?
+    } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "rotate ${path}: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+priv fn launchctl(args: Vec<str>) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    let argv: Vec<str> = ["launchctl"]
+    for a in args { argv.push(a.clone()) }
+    bounded(argv, [], PROBE_MS, "launchctl")?
+}
+
+priv fn loaded(domain: str, label: str) -> bool needs { std.sys.Env, std.sys.Process } fails { Problem } { succeeded(launchctl(["print", "${domain}/${label}"])?) }
+
+priv fn unload(domain: str) needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    if !loaded(domain, IDLE_LABEL)? { return }
+    let out = launchctl(["bootout", "${domain}/${IDLE_LABEL}"])?
+    if !succeeded(out) { fail Problem { message: "unload idle monitor: ${said(out)}" } }
+}
+
+/// Whether Go Kit's monitor is set up. It would pause the same worktrees.
+pub fn go_monitor_installed() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    exists(agent_path(GO_IDLE_LABEL)) || loaded("gui/${user_id()?}", GO_IDLE_LABEL)?
+}
+
+pub fn enable_idle(program: str, after: i64)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    check_after(after)?
+    if go_monitor_installed()? { fail Problem { message: "Go Kit's idle monitor is on and would do the same work; run `kit idle disable` first" } }
+    let held = lock_workspace("idle-sweep")?
+    let done = try enable_locked(program, after)
+    unlock(move held)
+    done?
+}
+
+priv fn enable_locked(program: str, after: i64)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc }
+    fails { Problem }
+{
+    let path = agent_path(IDLE_LABEL)
+    let domain = "gui/${user_id()?}"
+    make_dirs(parent_of(path))?
+    make_dirs(run_dir("idle-monitor"))?
+    unload(domain)?
+    write_private(path, idle_plist(program, after))?
+    // The wait starts now, whatever an earlier monitor saw.
+    save_watched([])?
+    let out = launchctl(["bootstrap", domain, path.clone()])?
+    if succeeded(out) { return }
+    // Left in place, it would start at the next login.
+    remove_file(path)?
+    fail Problem { message: "load idle monitor: ${said(out)}" }
+}
+
+pub fn disable_idle()
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let held = lock_workspace("idle-sweep")?
+    let done = try disable_locked()
+    unlock(move held)
+    done?
+}
+
+priv fn disable_locked() needs { std.sys.Env, std.sys.Process, std.os.Libc } fails { Problem } {
+    unload("gui/${user_id()?}")?
+    remove_file(agent_path(IDLE_LABEL))?
+}
+
+priv fn xml_text(s: str) -> str {
+    std.text.replace(std.text.replace(std.text.replace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+}
+
+priv fn idle_plist(program: str, after: i64) -> str needs { std.sys.Env } {
+    let env: Vec<(str, str)> = [("PATH", std.sys.Env.var("PATH") ?? ""), ("KIT_STATE_DIR", state_dir())]
+    for key in PASSED_ON { if std.sys.Env.var_non_empty(key) is .Some(v) { env.push((key.clone(), v.clone())) } }
+    let vars = std.text.join(["<key>${e.0}</key><string>${xml_text(e.1)}</string>" for e in env], "")
+    let args = std.text.join(["<string>${xml_text(a)}</string>" for a in [program.clone(), "idle", "--apply", "--after", span_text(after)]], "")
+    let log = xml_text(idle_log())
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0"><dict>
+    <key>Label</key><string>${IDLE_LABEL}</string>
+    <key>ProgramArguments</key><array>${args}</array>
+    <key>StartInterval</key><integer>300</integer><key>RunAtLoad</key><true/>
+    <key>ProcessType</key><string>Background</string>
+    <key>EnvironmentVariables</key><dict>${vars}</dict>
+    <key>WorkingDirectory</key><string>${xml_text(state_dir())}</string>
+    <key>StandardOutPath</key><string>${log}</string><key>StandardErrorPath</key><string>${log}</string>
+    </dict></plist>
+    """
+}

@@ -475,14 +475,7 @@ func TestPauseAllAsksOnScreen(t *testing.T) {
 	if len(f.living(name)) == 0 {
 		t.Fatal("saying no stopped it")
 	}
-	// Only the fixture's own worktrees are in this config and run folder.
-	s = f.open(t, "stop", "--all")
-	s.wait("Stop every running service")
-	s.press("\r")
-	s.wait("exit=0")
-	if left := f.living(name); len(left) > 0 {
-		t.Fatalf("still running: %v", left)
-	}
+	// Saying yes is left to TestPauseAll, because it would stop the real master services too.
 }
 
 func TestRestartOpensThePicker(t *testing.T) {

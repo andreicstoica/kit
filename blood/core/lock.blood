@@ -38,13 +38,16 @@ pub fn lock_config() -> std.os.Fd
     poll_lock(path, 5000, 50, "config busy: timed out acquiring ${path}")?
 }
 
-/// Go Kit names a workspace lock file by the SHA-256 of its key.
-priv fn lock_name(key: str) -> str {
+/// The SHA-256 of `text` in hexadecimal.
+priv fn sha256_of(text: str) -> str {
     let hex = std.bytes.Bytes.new()
-    let digest = std.crypto.sha256(std.bytes.of_str(key).view_of())
+    let digest = std.crypto.sha256(std.bytes.of_str(text).view_of())
     for i in 0u64..32 { hex.push_hex(digest[i].to_u64(), 2, .Lower) }
-    "${hex.into_str_lossy()}.lock"
+    hex.into_str_lossy()
 }
+
+/// Go Kit names a workspace lock file by the SHA-256 of its key.
+priv fn lock_name(key: str) -> str { "${sha256_of(key)}.lock" }
 
 /// Serializes work on one named resource, such as `start:alpha:api`.
 pub fn lock_workspace(key: str) -> std.os.Fd

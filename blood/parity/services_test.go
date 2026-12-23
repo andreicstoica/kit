@@ -325,8 +325,12 @@ func TestPauseAllNeedsYes(t *testing.T) {
 	}
 }
 
-// --all covers master by name, so this must not run beside a real one.
+// Services are recognized by a tag that is the same in every fixture and on the real setup, and
+// --all covers master. So this stops a real master app, also one that starts while it runs.
 func TestPauseAll(t *testing.T) {
+	if os.Getenv("KIT_TEST_PAUSE_ALL") != "1" {
+		t.Skip("set KIT_TEST_PAUSE_ALL=1 on a machine where no Kit services run")
+	}
 	env, err := exec.Command("ps", "-E", "-ww", "-axo", "pid=,command=").Output()
 	if err != nil || strings.Contains(string(env), "KIT_SERVICE=master/") {
 		t.Skip("a real master service may be running")

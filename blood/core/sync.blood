@@ -1,0 +1,56 @@
+/// Bringing master up to date with origin, its Graphite stacks and its database.
+namespace kitcore
+
+pub struct Tip { branch: str, id: str }
+
+/// Every local branch and its commit.
+pub fn Layout.tips(l: Layout) -> Vec<Tip> needs { std.sys.Env, std.sys.Process } {
+    let out = output_of(l.master, ["git", "for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads"]) ?? ""
+    [Tip { id: line[0..(std.text.find(line, " ") ?? 0)].clone(), branch: line[(std.text.find(line, " ") ?? 0) + 1..line.len()].clone() } for line in lines_of(out)]
+}
+
+/// The branches that are gone. Deleting a branch deletes its reflog, so this is the only record.
+pub fn gone(before: Vec<Tip>, after: Vec<Tip>) -> Vec<Tip> {
+    let left = [t.branch.clone() for t in after]
+    [Tip { branch: t.branch.clone(), id: t.id.clone() } for t in before if !left.contains(t.branch)]
+}
+
+/// The branch that the master checkout is on, or `""` when it is on none.
+pub fn Layout.master_branch(l: Layout) -> str needs { std.sys.Env, std.sys.Process } {
+    output_of(l.master, ["git", "branch", "--show-current"]) ?? ""
+}
+
+/// How many commits the local main branch has that origin's lacks, once origin has moved on too.
+/// `gt sync` replaces a main branch that cannot be fast-forwarded.
+pub fn Layout.diverged_by(l: Layout) -> u64 needs { std.sys.Env, std.sys.Process } {
+    let out = output_of(l.master, ["git", "rev-list", "--left-right", "--count", "refs/heads/${l.main_branch}...refs/remotes/origin/${l.main_branch}"]) ?? ""
+    let n = [std.num.parse_u64(w) ?? 0 for w in out.split("\t")]
+    if n.len() == 2 && n[1] > 0 { n[0] } else { 0 }
+}
+
+/// A commit that holds the uncommitted changes of tracked files, or `""`. Nothing else changes.
+pub fn Layout.save_changes(l: Layout) -> str needs { std.sys.Env, std.sys.Process } {
+    (output_of(l.master, ["git", "stash", "create", "bkit sync"]) ?? "").trim().clone()
+}
+
+pub fn Layout.changed_files(l: Layout) -> str needs { std.sys.Env, std.sys.Process } {
+    output_of(l.master, ["git", "status", "--porcelain", "--untracked-files=no"]) ?? ""
+}
+
+/// Moves the main branch to origin's commit when it is checked out in master, has no local changes
+/// and only has to catch up. Returns whether it moved.
+pub fn Layout.fast_forward(l: Layout) -> bool needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    if l.master_branch() != l.main_branch || !(output_of(l.master, ["git", "status", "--porcelain"]) ?? "?").is_empty() { return false }
+    let before = l.master_head()
+    let out = bounded_in(l.master, ["git", "merge", "--ff-only", "origin/${l.main_branch}"], [], 60_000, "git merge")?
+    if !succeeded(out) { fail Problem { message: said(out) } }
+    l.master_head() != before
+}
+
+pub fn Layout.master_head(l: Layout) -> str needs { std.sys.Env, std.sys.Process } { output_of(l.master, ["git", "rev-parse", "HEAD"]) ?? "" }
+
+test "a branch that went away is reported with its commit" {
+    let before: Vec<Tip> = [Tip { branch: "a", id: "1" }, Tip { branch: "b/c", id: "2" }]
+    let lost = gone(before, [Tip { branch: "a", id: "9" }])
+    assert lost.len() == 1 && lost[0].branch == "b/c" && lost[0].id == "2"
+}

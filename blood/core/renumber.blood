@@ -11,7 +11,8 @@ priv fn refuse_running(c: Config)
 {
     for w in c.worktrees {
         if w.name == "master" { continue }
-        let up = live_services(w.name, Ports.for_slot(w.slot), []).len()
+        // Slot 0 on any other worktree means that it has none yet, and the ports of slot 0 are master's.
+        let up = if w.slot == 0 { [s for s in all_services() if recorded_alive(w.name, s)] } else { live_services(w.name, Ports.for_slot(w.slot), []) }.len()
         if up > 0 { fail Problem { message: "${w.name} has ${up} running service(s); run `bkit pause --all --yes` first" } }
     }
 }
