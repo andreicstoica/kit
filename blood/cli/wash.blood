@@ -1,11 +1,12 @@
-/// `wash` without a screen. It never discards work: that takes the screen.
+/// `wash` without a screen. It never discards work: that takes the screen. `attended` says that a
+/// person watches; a program must not close the session that it runs in.
 namespace bkit
 
-priv fn wash(c: kitcore.Config, l: kitcore.Layout, name: str, yes: bool, p: Paint)
+priv fn wash(c: kitcore.Config, l: kitcore.Layout, name: str, yes: bool, attended: bool, p: Paint)
     needs { Machine, std.sys.Signals, std.sys.FsSys, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
-    let s = kitcore.scan_wash(c, l, name, std.sys.cwd()?)?
+    let s = kitcore.scan_wash(c, l, name, std.sys.cwd()?, attended)?
     let lost = s.losses()
     if !yes || !lost.is_empty() { print(printed(wash_plan(s), p))? }
     if !lost.is_empty() { fail kitcore.Problem { message: "${name} still has something to lose, so it was left alone; run `bkit wash ${name}` in a terminal to decide" } }
@@ -18,4 +19,15 @@ priv fn wash(c: kitcore.Config, l: kitcore.Layout, name: str, yes: bool, p: Pain
     Interrupts.close(move stop)
     for n in went? { say(n)? }
     say("washed ${name}${if s.commits > 0 { " (its last commit was ${s.head})" } else { "" }}")?
+    leave_washed(s, p)?
+}
+
+/// The last thing after a wash: this terminal may belong to what is gone.
+priv fn leave_washed(s: kitcore.WashScan, p: Paint)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    if !s.own_session.is_empty() { return kitcore.leave_rex(s.own_session, s.name)? }
+    let here = try std.sys.cwd()
+    if here is .Err(_) { say(p.ink(.Dim, "this shell is still in the removed folder; leave it with `cd`"))? }
 }

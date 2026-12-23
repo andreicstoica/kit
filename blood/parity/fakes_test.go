@@ -178,6 +178,8 @@ func fakeRex(args []string) error {
 		kind = "create"
 	case strings.Contains(script, "a.argv"):
 		kind = "agent"
+	case strings.Contains(script, "Rex does not list this pane"):
+		kind = "other panes"
 	case strings.Contains(script, "block.close"):
 		kind = "own tab"
 	case strings.Contains(script, "new_split"):
@@ -278,6 +280,12 @@ func fakeRex(args []string) error {
 		print(map[string]string{"window_id": id})
 	case kind == "own session":
 		print(map[string]string{"session_id": strings.TrimPrefix(os.Getenv("REX_BLOCK"), "block:")})
+	case kind == "other panes":
+		note("rex other panes " + os.Getenv("REX_BLOCK"))
+		if err := once("rex-fail-panes"); err != nil {
+			return err
+		}
+		print(true)
 	case kind == "own tab":
 		note("rex own tab " + os.Getenv("REX_BLOCK"))
 		if knob("rex-fail-own-tab") {

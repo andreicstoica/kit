@@ -371,57 +371,40 @@ func changed(t *testing.T, name string) (fixture, string) {
 	return f, dir
 }
 
-func TestDiffMatchesGo(t *testing.T) {
-	t.Parallel()
-	name := wt + "diff"
-	f, dir := changed(t, name)
-	mustContain(t, f.same(t, "root", "diff", name, "--plain"), "+the change")
-	mustContain(t, f.same(t, "root/"+name, "diff"), "install `hunk`")
-	f.same(t, "root", "diff", "master")
-	f.same(t, "root", "diff", wt+"nobody")
-
-	f.write(t, "bin/hunk", "#!/bin/sh\necho \"$@\"; pwd; read line; echo \"read $line\"; echo broken >&2; exit 7\n", 0o755)
-	s := f.open(t, "diff", name)
-	s.wait("diff master..HEAD")
-	s.wait(dir)
-	s.press("typed\r")
-	s.wait("read typed")
-	s.wait("broken")
-	// The other program's exit code comes through; Go Kit turns every failure into 1.
-	s.wait("exit=7")
-	if r := f.run(t, f.bkit, "root", "diff", name, "--plain"); r.code != 0 || !strings.Contains(r.out, "+the change") {
-		t.Errorf("--plain ran hunk:\n%s", r.out)
-	}
-}
-
-// git sees a terminal, so it keeps its colors.
-func TestDiffKeepsColors(t *testing.T) {
-	t.Parallel()
-	name := wt + "color"
-	f, _ := changed(t, name)
-	f.env = append(f.env, "GIT_PAGER=cat")
-	s := f.open(t, "diff", name, "--plain")
-	s.wait("+the change")
-	s.wait("exit=0")
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !strings.Contains(s.out.String(), "\x1b[32m") {
-		t.Errorf("no color:\n%q", s.out.String())
-	}
-}
-
-func TestDiffPassesCtrlC(t *testing.T) {
+// A program that takes over the terminal gets Ctrl-C itself, and its exit code comes through.
+func TestSubmitPassesCtrlC(t *testing.T) {
 	t.Parallel()
 	name := wt + "interrupt"
 	f, _ := changed(t, name)
-	f.write(t, "bin/hunk", "#!/bin/bash\ntrap 'echo caught; exit 5' INT\necho ready\nwhile :; do sleep 0.1; done\n", 0o755)
-	s := f.open(t, "diff", name)
+	f.write(t, "bin/gt", "#!/bin/bash\ntrap 'echo caught; exit 5' INT\necho ready\nwhile :; do sleep 0.1; done\n", 0o755)
+	s := f.open(t, "submit", name)
 	s.wait("ready")
 	time.Sleep(200 * time.Millisecond)
 	// Without the shell around it, which would end on the same signal.
 	s.signal(2)
 	s.wait("caught")
 	s.wait("exit=5")
+}
+
+// A wash that stopped before the folder can be taken back.
+func TestAdoptKeepsAWorktreeWhoseWashStopped(t *testing.T) {
+	t.Parallel()
+	f := adoptable(t)
+	name := wt + "kept"
+	dir := f.loose(t, name)
+	f.ok(t, f.bkit, "adopt", name, "--yes")
+	f.write(t, "state/config.toml", strings.Replace(f.read(t, "state/config.toml"), "[worktrees."+name+"]", "[worktrees."+name+"]\n    cleanup_pending = true\n    cleanup = { drop_db = false, remove_gtab = false }", 1), 0o600)
+	advice := func() string { return f.run(t, f.bkit, "root", "doctor").out }
+	mustContain(t, advice(), "bkit wash "+name+", which loses no work")
+	f.write(t, "root/"+name+"/draft", "x", 0o644)
+	mustContain(t, advice(), "bkit adopt "+name+" to keep it; if you wash it: 1 uncommitted change will be lost")
+	f.ok(t, f.bkit, "adopt", name, "--yes")
+	if got := f.record(t, name); strings.Contains(got, "cleanup") || !strings.Contains(got, "slot = ") {
+		t.Errorf("still marked: %s", got)
+	}
+	if out := advice(); strings.Contains(out, "unfinished") || !f.exists("root/"+name+"/draft") {
+		t.Errorf("%s in %s", out, dir)
+	}
 }
 
 // gt is always a fake here. It never submits anything.

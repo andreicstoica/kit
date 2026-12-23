@@ -1,4 +1,4 @@
-/// `adopt`, `park`, `resume`, `diff` and `submit`.
+/// `adopt`, `park`, `resume` and `submit`.
 namespace bkit
 
 /// The worktree named, else the one around the current directory, else the one picked on screen.
@@ -28,7 +28,8 @@ priv fn adopt(c: kitcore.Config, l: kitcore.Layout, name: Option<str>, o: kitcor
         l.kit_name(found[i])
     }
     // A record without a slot is what `play` adopts too, so it goes on.
-    if c.find(who) is .Some(w) && (w.slot > 0 || who == "master") {
+    // One whose removal stopped halfway goes on too, which keeps it.
+    if c.find(who) is .Some(w) && !w.cleanup_pending && (w.slot > 0 || who == "master") {
         return say(p.ink(.Warn, "${who} is already adopted (slot ${w.slot})."))?
     }
     let k = l.checkout_of(who)?
@@ -63,18 +64,6 @@ priv fn resume(l: kitcore.Layout, name: str)
 {
     kitcore.resume_parked(l, name)?
     say("resumed ${name}; use bkit play ${name} to start services")?
-}
-
-priv fn diff(c: kitcore.Config, l: kitcore.Layout, name: str, plain: bool, p: Paint)
-    needs { Machine, std.sys.Stdio }
-    fails { kitcore.Problem, std.sys.IoError }
-{
-    if name == "master" { fail kitcore.Problem { message: "nothing to diff: master is the baseline" } }
-    let path = l.path_of(c, name)?
-    let main = l.main_branch.clone()
-    if !plain && kitcore.has_program("hunk") { return kitcore.hand_over(path, ["hunk", "diff", "${main}..HEAD"])? }
-    if !plain { say(p.ink(.Dim, "(install `hunk` for an interactive side-by-side viewer)"))? }
-    kitcore.hand_over(path, ["git", "diff", "${main}...HEAD"])?
 }
 
 priv fn submit(c: kitcore.Config, l: kitcore.Layout, name: str, stack: bool, draft: bool, no_edit: bool)

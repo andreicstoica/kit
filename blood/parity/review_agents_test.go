@@ -52,7 +52,7 @@ func TestEnterStartsTheFxOfThePath(t *testing.T) {
 func TestABranchCannotBringItsOwnPrograms(t *testing.T) {
 	t.Parallel()
 	f, name := planted(t)
-	for _, args := range [][]string{{"diff", name, "--plain"}, {"wash", name}, {"lineup"}, {"lineup", "--tree"}} {
+	for _, args := range [][]string{{"wash", name}, {"lineup"}, {"lineup", "--tree"}} {
 		f.run(t, f.bkit, "root", args...)
 		if got := f.calls(t); strings.Contains(got, "planted") {
 			t.Errorf("%v ran %q", args, got)

@@ -103,7 +103,7 @@ priv fn reconcile_locked(l: Layout, name: str, halt: || -> bool, hear: |str| -> 
     go_on(halt)?
     // First, because a session that cannot be closed must keep its record.
     let path = if w.path.is_empty() { l.new_path(name) } else { w.path.clone() }
-    if o.resources.contains("terminal session") { close_workspaces(name, path)? }
+    if o.resources.contains("terminal session") { close_workspaces(name, path, "")? }
     let doubt = import_doubt(name, path)
     if !doubt.is_empty() { hear(doubt) }
     go_on(halt)?

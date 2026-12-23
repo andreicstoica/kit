@@ -155,13 +155,6 @@ pub enum Command {
         @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
         name: Option<str>,
     },
-    @cli.Command(help: "Show a worktree's changes since the main branch")
-    Diff {
-        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
-        name: Option<str>,
-        @cli.Command(help: "Use git diff even when hunk is installed")
-        plain: bool,
-    },
     @cli.Command(help: "Open or update pull requests with `gt submit`")
     Submit {
         @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
@@ -400,7 +393,7 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
                 return run_home("wash", [], if name is .Some(_) { wash_target(name, c, l)? } else { "" }, "", d, p)?
             }
             if name is .None { fail kitcore.Problem { message: "which worktree? Use `bkit wash <name>`" } }
-            wash(c, l, wash_target(name, c, l)?, yes, p)?
+            wash(c, l, wash_target(name, c, l)?, yes, interactive(), p)?
         }
         // Handled in `run`, because they must work when the config cannot be read.
         .Doctor { .. } | .Setup { .. } | .Update { .. } => {}
@@ -464,7 +457,6 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
         }
         .Park { name } => { if named(name, "park", d)? is .Some(who) { park(l, who)? } }
         .Resume { name } => { if named(name, "resume", d)? is .Some(who) { resume(l, who)? } }
-        .Diff { name, plain } => { if named(name, "diff", d)? is .Some(who) { diff(c, l, who, plain, p)? } }
         .Submit { name, stack, draft, no_edit } => {
             if !kitcore.has_program("gt") { fail kitcore.Problem { message: "gt is not installed; run `brew install withgraphite/tap/graphite`" } }
             if named(name, "submit", d)? is .Some(who) { submit(c, l, who, stack, draft, no_edit)? }

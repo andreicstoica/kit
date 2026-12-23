@@ -69,14 +69,25 @@ priv fn adopt_locked(name: str, k: Checkout) -> u64
 {
     let c = load_config()?
     let old = c.find(name) ?? Worktree { name: name.clone() }
-    if old.cleanup_pending { fail Problem { message: "${name} has pending cleanup; run `bkit wash ${name}` first" } }
+    if old.cleanup_pending && !keepable(old, k.path) { fail Problem { message: "${name} has pending cleanup; run `bkit wash ${name}` first" } }
     let slot = if name == "master" { 0u64 } else if old.slot > 0 { old.slot } else { free_slot(c)? }
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
     let facts: Vec<(str, str)> = [("slot", "${slot}"), ("path", toml_text(k.path)), ("adopted", "true"), ("last_used", now.clone())]
+    if old.cleanup_pending { facts = [("path", toml_text(k.path)), ("last_used", now.clone())] }
     if !k.branch.is_empty() { facts.push(("branch", toml_text(k.branch))) }
     if !old.dated { facts.push(("created", now.clone())) }
     record_locked(name, facts)?
+    if old.cleanup_pending {
+        let key = worktree_key(name)
+        let _ = edit_config_locked("", [Change { key: "${key}.cleanup_pending", value: .None }, Change { key: "${key}.cleanup", value: .None }])?
+    }
     slot
+}
+
+/// Whether a worktree whose removal has begun is still whole, so that it can be kept. A setup that
+/// failed has no slot, and the database goes only after the folder.
+priv fn keepable(w: Worktree, path: str) -> bool needs { std.sys.Fs } {
+    w.cleanup_pending && w.slot > 0 && !w.database_deferred && !w.database_uncertain && exists(path)
 }
 
 /// Shares master's `node_modules`. A folder that is already there stays, unlike in Go Kit.

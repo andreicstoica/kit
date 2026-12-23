@@ -356,14 +356,14 @@ priv fn kill_rex(id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fai
 }
 
 /// Closes every imported session that is known to be open, and says at the end which ones stayed.
-priv fn close_imported(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
+priv fn close_imported(name: str, path: str, keep: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
     if (try live_imports(name, path)) is .Ok(ids) && ids.is_empty() { return }
     let held = lock_workspace("rex:import")?
     let failed: Vec<str> = []
     // One that is in doubt keeps nothing from closing; `import_doubt` tells the user about it.
     if (try live_imports(name, path)) is .Ok(ids) {
         for id in ids {
-            let killed = try kill_rex(id)
+            let killed = try { if id == keep { close_other_panes()? } else { kill_rex(id)? } }
             if killed is .Err(e) { failed.push(e.message.clone()) }
         }
     }
@@ -372,15 +372,16 @@ priv fn close_imported(name: str, path: str) needs { std.sys.Env, std.sys.Fs, st
 }
 
 /// Closes the session that the config records for `name`, and forgets it once it is gone. Without
-/// a record there is nothing to close: a label is no proof.
-pub fn close_rex(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
+/// a record there is nothing to close: a label is no proof. The session `keep` is this process's
+/// own, so it and its record stay, and only its other panes close.
+pub fn close_rex(name: str, path: str, keep: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
     let held = lock_workspace("rex:${name}")?
-    let done = try close_rex_locked(name, path)
+    let done = try close_rex_locked(name, path, keep)
     unlock(move held)
     done?
 }
 
-priv fn close_rex_locked(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
+priv fn close_rex_locked(name: str, path: str, keep: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
     let app = rex_without_program()
     if !app.is_empty() {
         if load_terminal_config()?.rex_id(name).is_empty() { return }
@@ -389,18 +390,19 @@ priv fn close_rex_locked(name: str, path: str) needs { std.sys.Env, std.sys.Fs, 
     // Sessions do not outlive Rex. Keeping the record would block `wash` for every worktree that
     // once used it.
     if !rex_available() { return forget_rex(name)? }
-    let own = try close_recorded(name)
-    let imported = try close_imported(name, path)
+    let own = try close_recorded(name, keep)
+    let imported = try close_imported(name, path, keep)
     if own is .Err(e) { fail Problem { message: "${e.message}${if imported is .Err(i) { "\n${i.message}" } else { "" }}" } }
     if imported is .Err(e) { fail Problem { message: e.message.clone() } }
 }
 
-priv fn close_recorded(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
+priv fn close_recorded(name: str, keep: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
     let c = load_terminal_config()?
     let id = c.rex_id(name)
     if id.is_empty() { return }
     let other = c.other_owner(name, "rex_session_id", id)
     if !other.is_empty() { fail Problem { message: "${name} and ${other} both record Rex session ${id}; remove the wrong rex_session_id from the config first" } }
+    if id == keep { return close_other_panes()? }
     if by_id(read_rex(id, true)?, id).is_some() {
         let killed = try kill_rex(id)
         if killed is .Err(e) { fail Problem { message: "close Rex session \"${name}\": ${e.message}" } }

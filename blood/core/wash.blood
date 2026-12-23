@@ -2,11 +2,12 @@
 namespace kitcore
 
 @derive(Copy, Eq)
-pub enum WashStep { Services, Terminal, Logs, Tabs, Folder, Branch, Database, Slot }
+pub enum WashStep { Services, Panes, Terminal, Logs, Tabs, Folder, Branch, Database, Slot }
 
 pub fn WashStep.title(s: WashStep) -> str {
     match s {
         .Services => "stop its services"
+        .Panes => "close its other panes"
         .Terminal => "close its terminal session"
         .Logs => "remove its logs"
         .Tabs => "remove its saved Ghostty tabs"
@@ -53,6 +54,9 @@ pub struct WashScan {
     /// Whether an earlier run has removed the folder and the branch, or the setup never finished.
     unused: bool = false
     steps: Vec<WashStep>
+    /// Its Rex session, when this process runs in it. Closing it ends the process, so that is left
+    /// to [[leave_rex]], after everything else.
+    own_session: str = ""
 }
 
 /// What would be gone for good, one sentence each. Nothing is lost when this is empty.
@@ -127,7 +131,7 @@ pub fn Layout.tab_files(l: Layout, c: Config, name: str) -> Vec<str> needs { std
 
 /// Where `name` is, going by its name and its record alone. A branch proves nothing here, because
 /// any worktree can have it checked out.
-priv fn Layout.wash_path(l: Layout, name: str, recorded: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+pub fn Layout.wash_path(l: Layout, name: str, recorded: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
     for p in [l.new_path(name), std.path.join(l.root, "liftoff-${name}"), recorded.clone()] { if exists(p) { return .Some(p.clone()) } }
     for k in l.checkouts() { if !k.bare && k.name() == name && exists(k.path) { return .Some(k.path.clone()) } }
     if recorded.is_empty() { .None } else { .Some(recorded.clone()) }
@@ -165,12 +169,13 @@ priv fn Layout.is_checkout(l: Layout, path: str) -> bool needs { std.sys.Env, st
 }
 
 /// Looks at everything that belongs to `name`, and changes nothing but the fetched main. Fails when
-/// `bkit` must not remove it. `here` is the current directory.
-pub fn scan_wash(c: Config, l: Layout, name: str, here: str) -> WashScan
+/// `bkit` must not remove it. `here` is the current directory. With `leaves`, the caller ends with
+/// [[leave_rex]], and the worktree's own Rex session is no obstacle.
+pub fn scan_wash(c: Config, l: Layout, name: str, here: str, leaves: bool) -> WashScan
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
-    let s = removable(c, l, name, here)?
+    let s = removable(c, l, name, here, leaves)?
     s.fetched = fetch_main(l)?
     l.measure(mut s)?
     s
@@ -181,26 +186,30 @@ pub fn scan_fetched(c: Config, l: Layout, name: str, here: str, fetched: bool) -
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { Problem }
 {
-    let s = removable(c, l, name, here)?
+    let s = removable(c, l, name, here, false)?
     s.fetched = fetched
     l.measure(mut s)?
     s
 }
 
-priv fn removable(c: Config, l: Layout, name: str, here: str) -> WashScan
+priv fn removable(c: Config, l: Layout, name: str, here: str, leaves: bool) -> WashScan
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { Problem }
 {
-    let s = look_closely(c, l, name)?
+    let s = look_closely(c, l, name, "")?
     let w = c.find(name) ?? Worktree { name: name.clone() }
+    if !has_session(w, s.path) { return s }
+    let whose = this_pane(w, s.path)
+    if whose is .Of(id) {
+        if !leaves { fail Problem { message: "this terminal is in the Rex session of ${name}, which wash closes; run `bkit wash ${name}` in it yourself, or start this from another session" } }
+        return look_closely(c, l, name, id)?
+    }
     let inside = real_path(here)
     let home = real_path(s.path)
-    if has_session(w, s.path) && (inside == home || inside.starts_with("${home}/")) {
-        fail Problem { message: "this would close the terminal it runs in; start it from outside ${name}" }
-    }
-    // The folder says nothing about whose session a pane belongs to.
-    if in_own_session(w, s.path) {
-        fail Problem { message: "this terminal is in the Rex session of ${name}, which wash closes; start it from another session" }
+    // Herdr does not say which pane this is, so the folder has to do.
+    let unsure = whose is .Unknown || load_terminal_config()?.has_herdr(name)
+    if unsure && (inside == home || inside.starts_with("${home}/")) {
+        fail Problem { message: "this may close the terminal it runs in; start it from outside ${name}" }
     }
     s
 }
@@ -299,7 +308,7 @@ pub fn Layout.count_commits(l: Layout, head: str, not: Vec<str>) -> u64 needs { 
 }
 
 /// The part of the scan that the removal repeats under its lock.
-priv fn look_closely(c: Config, l: Layout, name: str) -> WashScan
+priv fn look_closely(c: Config, l: Layout, name: str, own: str) -> WashScan
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { Problem }
 {
@@ -314,7 +323,7 @@ priv fn look_closely(c: Config, l: Layout, name: str) -> WashScan
     let entry = l.owned_checkout(c, path, name, w.branch)?
     let fate = l.database_fate(c, w, path)?
 
-    let s = WashScan { name: name.clone(), main: l.main_branch.clone(), path, slot: w.slot, changes: [], children: [], loose: [], database: fate.drops.clone(), database_note: fate.note.clone(), steps: [] }
+    let s = WashScan { name: name.clone(), main: l.main_branch.clone(), path, slot: w.slot, changes: [], children: [], loose: [], database: fate.drops.clone(), database_note: fate.note.clone(), steps: [], own_session: own.clone() }
     if exists(s.path) {
         let .Some(head) = output_of(s.path, ["git", "rev-parse", "HEAD"]) else { fail Problem { message: "git cannot read ${s.path}" } }
         let .Some(changes) = output_of(s.path, ["git", "status", "--porcelain", "--untracked-files=normal"]) else { fail Problem { message: "git cannot read the changes in ${s.path}" } }
@@ -332,7 +341,7 @@ priv fn look_closely(c: Config, l: Layout, name: str) -> WashScan
     if s.branch == l.main_branch { fail Problem { message: "${name} has ${l.main_branch} checked out, which bkit never deletes" } }
 
     s.steps = [.Services]
-    if has_session(w, s.path) { s.steps.push(.Terminal) }
+    if !own.is_empty() { s.steps.push(.Panes) } else if has_session(w, s.path) { s.steps.push(.Terminal) }
     s.steps.push(.Logs)
     if (w.cleanup_removes_tabs ?? true) && !l.tab_files(c, name).is_empty() { s.steps.push(.Tabs) }
     s.steps.push(.Folder)
@@ -374,7 +383,7 @@ priv fn wash_locked(l: Layout, seen: WashScan, halt: || -> bool, tell: |move Was
     fails { Problem }
 {
     let c = load_config()?
-    let now = look_closely(c, l, seen.name)?
+    let now = look_closely(c, l, seen.name, seen.own_session)?
     if now.path != seen.path || now.branch != seen.branch || now.head != seen.head || now.changes != seen.changes || now.database != seen.database {
         fail Problem { message: "${seen.name} has changed since you looked at it, so nothing was removed" }
     }
@@ -413,7 +422,7 @@ priv fn wash_step(c: Config, l: Layout, w: WashScan, seen: WashScan, s: WashStep
     let log = wash_log()?
     match s {
         .Services => stop_everything(w.name, w.slot, hear)?
-        .Terminal => close_workspaces(w.name, w.path)?
+        .Panes | .Terminal => close_workspaces(w.name, w.path, w.own_session)?
         .Logs => {
             remove_run_dir(w.name)?
             // Asked after the sessions were closed, and while the folder is still there to compare.

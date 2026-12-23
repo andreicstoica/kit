@@ -45,7 +45,7 @@ pub struct Home {
 }
 
 priv fn items() -> Vec<(str, str)> {
-    [("play", "start a worktree"), ("pause", "stop a worktree"), ("restart", "stop and start a worktree"), ("log", "read a worktree's logs"), ("lineup", "see what every worktree is doing"), ("open", "open a worktree in an editor, Rex or Herdr"), ("design", "create a worktree"), ("wash", "remove a worktree"), ("diff", "changes since the main branch"), ("doctor", "check your setup")]
+    [("play", "start a worktree"), ("pause", "stop a worktree"), ("restart", "stop and start a worktree"), ("log", "read a worktree's logs"), ("lineup", "see what every worktree is doing"), ("open", "open a worktree in an editor, Rex or Herdr"), ("design", "create a worktree"), ("wash", "remove a worktree"), ("doctor", "check your setup")]
 }
 
 /// Opens the menu, or goes straight to `item` when it is not empty. `dir` is the current directory
@@ -79,7 +79,6 @@ priv fn Home.call_roll(mut h: Home) -> Ask {
 priv fn actions(name: str, parked: bool) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = [("play", "start it"), ("pause", "stop it"), ("restart", "stop and start it"), ("log", "read its logs"), ("links", "show its URLs"), ("open", "open it in an editor, Rex or Herdr")]
     if name == "master" { return out }
-    out.push(("diff", "changes since the main branch"))
     out.push(if parked { ("resume", "show it in the lineup again") } else { ("park", "stop it and put it aside") })
     out.push(("wash", "remove it"))
     out
@@ -222,7 +221,7 @@ priv fn Home.arrive(mut h: Home, s: Survey) -> Reply {
     else if !here.is_empty() { return h.settle(here) }
     else if h.item == "park" { h.places = [p.clone() for p in s.places if p.name != "master" && p.slot.is_some() && !p.parked] }
     else if h.item == "resume" { h.places = [p.clone() for p in s.places if p.parked] }
-    else if h.item == "diff" || h.item == "submit" { h.places = [p.clone() for p in s.places if p.name != "master"] }
+    else if h.item == "submit" { h.places = [p.clone() for p in s.places if p.name != "master"] }
     if h.places.is_empty() { h.problem = "there is no worktree to ${h.item}"; return .Quit }
     h.page = .Place
     h.picker = place_picker("bkit ${h.item} · pick a worktree", h.places)
@@ -315,10 +314,10 @@ test "nothing to pause closes the screen, and so do the pages that print" {
     assert l.name == "otter"
 }
 
-test "park, resume and diff offer only what they can act on" {
+test "park, resume and submit offer only what they can act on" {
     let all = spots()
     all.push(kitcore.Place { name: "shelved", emoji: "", slot: .Some(4), running: 0, parked: true })
-    let cases: Vec<(str, str)> = [("park", "otter"), ("resume", "shelved"), ("diff", "otter stray shelved")]
+    let cases: Vec<(str, str)> = [("park", "otter"), ("resume", "shelved"), ("submit", "otter stray shelved")]
     for x in cases {
         let h = at_home(x.0)
         let _ = h.hear(News.Surveyed(Survey { places: [p.clone() for p in all], here: "" }))
@@ -347,7 +346,7 @@ test "lineup leads to the actions for the selected worktree, and back" {
     assert h.key(Key { code: terminal.KEY_ESCAPE }) is .Redraw
     let _ = h.key(Key { code: terminal.KEY_ENTER })
     // wash
-    assert h.key(Key { code: '9' }) is .Do(.Scan { name, .. }) && name == "otter"
+    assert h.key(Key { code: '8' }) is .Do(.Scan { name, .. }) && name == "otter"
 }
 
 test "the lineup offers what fits the worktree" {

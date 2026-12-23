@@ -271,8 +271,9 @@ priv fn master_in_herdr() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Proce
     (chosen is .Ok(b) && b == .Herdr) || (try read_herd()) is .Ok(_)
 }
 
-/// Closes every session that Kit made for `name`, whichever backend is preferred now.
-pub fn close_workspaces(name: str, path: str)
+/// Closes every session that Kit made for `name`, whichever backend is preferred now. Of the Rex
+/// session `keep`, only the other panes close.
+pub fn close_workspaces(name: str, path: str, keep: str)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
@@ -280,7 +281,7 @@ pub fn close_workspaces(name: str, path: str)
     let failed: Vec<str> = []
     let imported = try live_imports(name, path)
     if !c.rex_id(name).is_empty() || (imported is .Ok(ids) && !ids.is_empty()) {
-        let done = try close_rex(name, path)
+        let done = try close_rex(name, path, keep)
         if done is .Err(e) { failed.push("close Rex: ${e.message}") }
     }
     if c.has_herdr(name) || (name == "master" && master_in_herdr()) {

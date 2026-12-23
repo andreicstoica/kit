@@ -188,7 +188,9 @@ priv fn run_screen(mut h: Home, name: str, remote: bool, d: Desk, p: Paint)
     }
     if h.page == .Wash {
         if !h.scrub.problem.is_empty() { fail kitcore.Problem { message: h.scrub.failure() } }
-        return print(printed(h.scrub.summary(), ink))?
+        print(printed(h.scrub.summary(), ink))?
+        if h.scrub.stage == .Over && h.scrub.scan is .Some(s) { leave_washed(s, ink)? }
+        return
     }
     if !h.problem.is_empty() { fail kitcore.Problem { message: h.problem.clone() } }
     // The list stays on screen, as Go Kit leaves it.
@@ -205,7 +207,6 @@ priv fn run_screen(mut h: Home, name: str, remote: bool, d: Desk, p: Paint)
         "links" => { if !h.name.is_empty() { print(links(d.config, h.name, ink))? } }
         "restart" => { if !h.name.is_empty() { restart(d.config, d.layout, h.name, "", false, ink)? } }
         "pause" => say("nothing is running")?
-        "diff" => { if !h.name.is_empty() { diff(d.config, d.layout, h.name, false, ink)? } }
         "park" => { if !h.name.is_empty() { park(d.layout, h.name)? } }
         "resume" => { if !h.name.is_empty() { resume(d.layout, h.name)? } }
         "open" | "swap" => {

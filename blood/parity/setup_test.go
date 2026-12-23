@@ -142,7 +142,7 @@ func TestSetupDryRunMatchesGo(t *testing.T) {
 	f.env = append(f.env, "KIT_WORKSPACE_BACKEND=herdr")
 	f.write(t, "bin/gh", "#!/bin/sh\n[ \"$1\" = auth ] && exit 1\necho gh version 2.0\n", 0o755)
 	f.write(t, "bin/redis-cli", "#!/bin/sh\nexit 1\n", 0o755)
-	f.remove(t, "bin/uv", "bin/ruff", "bin/herdr", "bin/hunk", "bin/pg_isready", "bin/node", "venv/bin/activate", "root/liftoff-app-master")
+	f.remove(t, "bin/uv", "bin/ruff", "bin/herdr", "bin/pg_isready", "bin/node", "venv/bin/activate", "root/liftoff-app-master")
 	before := f.everything(t)
 	want, got := f.detached(t, f.kit, "setup", "--dry-run"), f.detached(t, f.bkit, "setup", "-n")
 	plan := func(r result) string {
@@ -155,7 +155,7 @@ func TestSetupDryRunMatchesGo(t *testing.T) {
 	if w, g := plan(want), plan(got); w != g || want.code != got.code {
 		t.Errorf("exit kit=%d bkit=%d\n--- kit\n%s\n--- bkit\n%s", want.code, got.code, w, g)
 	}
-	for _, line := range []string{"brew install uv", "brew install postgresql@17 pgvector postgis", "brew install node yarn", "brew install modem-dev/tap/hunk", "run `gh auth login` interactively", "then yarn install"} {
+	for _, line := range []string{"brew install uv", "brew install postgresql@17 pgvector postgis", "brew install node yarn", "run `gh auth login` interactively", "then yarn install"} {
 		mustContain(t, got.out, line)
 	}
 	if after := f.everything(t); after != before {

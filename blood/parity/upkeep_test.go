@@ -106,7 +106,7 @@ func TestCompletionCoversEveryCommandWithAWorktree(t *testing.T) {
 	f := onPath(t)
 	const all, features = "master\nalpha\nlogin-fix", "alpha\nlogin-fix"
 	for _, shell := range []string{"zsh", "bash"} {
-		for _, word := range []string{"links", "ports", "urls", "stop", "bounce", "logs", "diff", "submit", "open", "swap", "gtab", "focus", "close"} {
+		for _, word := range []string{"links", "ports", "urls", "stop", "bounce", "logs", "submit", "open", "swap", "gtab", "focus", "close"} {
 			if got := f.complete(t, shell, "bkit", word, ""); got != all {
 				t.Errorf("%s %s: %q", shell, word, got)
 			}

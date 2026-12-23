@@ -188,9 +188,14 @@ func TestWashIsNeverStuck(t *testing.T) {
 	f.shared(t, name+"-two")
 	f.set(t, name, `rex_session_id = "abc"`)
 	f.use(t, "rex")
-	if r := f.run(t, f.bkit, "root/"+name, "wash", name, "--yes"); r.code != 1 || !strings.Contains(r.out+r.err, "from outside") {
+	// Rex does not say whose pane this is.
+	lost := f
+	lost.env = append(slices.Clone(f.env), "REX_BLOCK=block:abc")
+	f.knob(t, "rex-down", true)
+	if r := lost.run(t, f.bkit, "root/"+name, "wash", name, "--yes"); r.code != 1 || !strings.Contains(r.out+r.err, "from outside") {
 		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
 	}
+	f.knob(t, "rex-down", false)
 	if r := f.run(t, f.bkit, "root/"+name+"-two", "wash", name, "--yes"); r.code != 0 {
 		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
 	}
@@ -205,14 +210,6 @@ func TestWashIsNeverStuck(t *testing.T) {
 		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
 	}
 	f.didNot(t, "rex kill")
-	s := inside.open(t, "wash", name)
-	s.wait("enter exit")
-	s.press("\r")
-	s.end(1)
-	// Said once more after the screen, as the error, and nothing beside it.
-	if _, after, _ := strings.Cut(s.text(), "ERROR"); !strings.Contains(after, "was not washed") || strings.Contains(s.text(), "did not finish") {
-		t.Errorf("%s", s.text())
-	}
 	outside := f
 	outside.env = append(slices.Clone(f.env), "REX_BLOCK=block:other")
 	outside.ok(t, f.bkit, "wash", name, "--yes")
@@ -297,4 +294,47 @@ func TestWashAndTheRestOfTheStack(t *testing.T) {
 	f.write(t, "bin/gt", "#!/bin/sh\nexit 1\n", 0o755)
 	mustContain(t, f.ok(t, f.bkit, "wash", held, "--yes"), "Graphite may still list "+held)
 	f.gone(t, held)
+}
+
+// Closing the session ends the wash, so it comes after everything else, and not after a failure.
+func TestWashFromInsideItsOwnSession(t *testing.T) {
+	t.Parallel()
+	f := repo(t)
+	f.use(t, "rex")
+	name := wt + "within"
+	f.shared(t, name)
+	f.set(t, name, `rex_session_id = "own"`)
+	f.write(t, "home/rex.json", `{"sessions":[{"session_id":"own","label":"x","windows":[]},{"session_id":"other","label":"y","windows":[]}]}`, 0o600)
+	f.env = append(f.env, "REX_BLOCK=block:own")
+	f.write(t, "bin/osascript", "#!/bin/sh\necho \"notified $*\" >> \"$HOME/calls\"\n", 0o755)
+
+	f.write(t, "home/rex-fail-panes", "", 0o600)
+	s := f.open(t, "wash", name)
+	s.wait("this one at the very end")
+	s.press("\r")
+	s.wait("enter exit")
+	s.press("\r")
+	s.end(1)
+	// Said once more after the screen, as the error, and nothing beside it.
+	if _, after, _ := strings.Cut(s.text(), "ERROR"); !strings.Contains(after, "was not completely washed") || strings.Contains(s.text(), "did not finish") {
+		t.Errorf("%s", s.text())
+	}
+	f.didNot(t, "rex kill")
+	if !f.exists("root/" + name) {
+		t.Fatal("the folder went although a step before it failed")
+	}
+
+	s = f.open(t, "wash", name)
+	s.wait("this one at the very end")
+	s.press("\r")
+	s.wait("enter close this session")
+	f.gone(t, name)
+	f.didNot(t, "rex kill")
+	s.press("\r")
+	s.end(0)
+	calls := f.calls(t)
+	panes, told, kill := strings.LastIndex(calls, "rex other panes block:own"), strings.Index(calls, "washed "+name), strings.Index(calls, "rex kill own")
+	if panes < 0 || told < panes || kill < told || strings.Contains(calls, "kill other") {
+		t.Errorf("out of order:\n%s", calls)
+	}
 }

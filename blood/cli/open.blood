@@ -167,14 +167,14 @@ priv fn close(name: Option<str>, backend: str, d: Desk)
         }
     }
     if backend.is_empty() {
-        kitcore.close_workspaces(who, path)?
+        kitcore.close_workspaces(who, path, "")?
         let doubt = kitcore.import_doubt(who, path)
         if !doubt.is_empty() { fail kitcore.Problem { message: doubt } }
         return say("closed managed terminal workspaces for ${who}")?
     }
     let picked = kitcore.parse_backend(backend)?
     if picked == .Rex {
-        kitcore.close_rex(who, path)?
+        kitcore.close_rex(who, path, "")?
         let doubt = kitcore.import_doubt(who, path)
         if !doubt.is_empty() { fail kitcore.Problem { message: doubt } }
     } else { kitcore.close_herdr(who, path)? }

@@ -84,7 +84,7 @@ priv fn answer(l: kitcore.Layout, ask: Ask, stop: std.sync.WaitFlag, newer: || -
     match ask {
         .Names => tell(News.Names { taken: kitcore.taken_names(c, l), graphite: kitcore.has_program("gt"), postgres: kitcore.has_program("psql") })
         .Design(plan) => tell(News.Made(kitcore.design(c, l, plan, stop, { move n => tell(News.Making(move n)) })?))
-        .Scan { name, here } => tell(News.Scanned(kitcore.scan_wash(c, l, name, here)?))
+        .Scan { name, here } => tell(News.Scanned(kitcore.scan_wash(c, l, name, here, true)?))
         .Wash(seen) => tell(News.Washed(kitcore.wash(l, seen, { => stop.is_set() }, { move n => tell(News.Washing(move n)) })?))
         .Find { here } => tell(News.Found(kitcore.find_finished(c, l, here)?))
         .Sweep { chosen, here } => {

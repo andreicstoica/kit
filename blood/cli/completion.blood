@@ -203,7 +203,7 @@ test "every script offers names and no longer registers the generated function a
 
 test "names go to every command with a worktree argument, under every spelling" {
     let t = takers()
-    for word in ["links", "ports", "log", "logs", "wash", "rm", "open", "swap", "gtab", "focus", "close", "diff", "submit", "adopt", "register", "park", "resume"] { assert t.commands.contains(word) }
+    for word in ["links", "ports", "log", "logs", "wash", "rm", "open", "swap", "gtab", "focus", "close", "submit", "adopt", "register", "park", "resume"] { assert t.commands.contains(word) }
     for word in ["design", "new", "slots", "completion", "lineup"] { assert !t.commands.contains(word) }
     assert t.nested == ["'agent launch'"] && t.commands.contains("'agent launch'") && t.adopt == ["adopt", "register"] && t.not_master.contains("db")
     assert t.not_master.contains("remove") && !t.not_master.contains("links")
