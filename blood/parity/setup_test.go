@@ -418,8 +418,7 @@ func TestUpdateReplacesBkitAndKeepsTheOldOne(t *testing.T) {
 	f := releases(t, newBkit, "v9.0.0", "bkit-v9.2.0")
 	old := f.read(t, "install/bkit")
 	r := f.detached(t, f.bkit, "update", "--check")
-	mustContain(t, r.out, "latest:  9.2.0")
-	mustContain(t, r.out, "update available")
+	mustContain(t, r.out, "bkit 9.2.0 is out, and you have "+current(t))
 	if f.exists("curl.log") {
 		t.Error("--check downloaded something")
 	}
@@ -427,7 +426,7 @@ func TestUpdateReplacesBkitAndKeepsTheOldOne(t *testing.T) {
 	if r = f.detached(t, f.bkit, "update"); r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.out)
 	}
-	mustContain(t, r.out, "updated "+current(t)+" → 9.2.0")
+	mustContain(t, r.out, "bkit "+current(t)+" → 9.2.0\n✓ updated\n")
 	if f.read(t, "install/bkit") != newBkit || f.read(t, "install/bkit.previous") != old || f.read(t, "install/kit") != "go kit\n" {
 		t.Error("the wrong files changed")
 	}
@@ -436,7 +435,7 @@ func TestUpdateReplacesBkitAndKeepsTheOldOne(t *testing.T) {
 
 func TestUpdateSaysWhenThereIsNothing(t *testing.T) {
 	t.Parallel()
-	for tag, want := range map[string]string{"v9.0.0": "no releases yet", "bkit-v" + current(t): "already up to date", "bkit-v0.0.9": "newer than the latest release"} {
+	for tag, want := range map[string]string{"v9.0.0": "no releases yet", "bkit-v" + current(t): "is the newest", "bkit-v0.0.9": "newer than the latest release"} {
 		t.Run(tag, func(t *testing.T) {
 			f := releases(t, newBkit, tag)
 			r := f.detached(t, f.bkit, "update")
@@ -487,7 +486,7 @@ func TestUpdateTakesBetasOnlyWhenAsked(t *testing.T) {
 	if !strings.Contains(current(t), "-beta.") {
 		mustContain(t, f.detached(t, f.bkit, "update", "--check").out, "no releases yet")
 	}
-	mustContain(t, f.detached(t, f.bkit, "update", "--check", "--beta").out, "latest:  9.0.0-beta.10")
+	mustContain(t, f.detached(t, f.bkit, "update", "--check", "--beta").out, "bkit 9.0.0-beta.10 is out")
 	f.untouched(t)
 	r := f.detached(t, f.bkit, "update", "--beta")
 	if r.code != 0 {
@@ -539,6 +538,27 @@ func TestUpdateFollowsALinkToBkitOnly(t *testing.T) {
 		t.Errorf("exit %d\n%s", r.code, r.out)
 	}
 	f.tidy(t, "install/bkit install/kit install/kit.previous")
+}
+
+// A curl that gets its headers first and the file in two halves shows how far it is.
+func TestUpdateShowsTheDownload(t *testing.T) {
+	t.Parallel()
+	f := releases(t, newBkit, "bkit-v9.2.0")
+	f.write(t, "bin/curl", `#!/bin/sh
+while [ $# -gt 1 ]; do case $1 in -o) out=$2;; -D) headers=$2;; esac; shift; done
+from="`+f.dir+`/downloads/${1#`+kitRepo+`/releases/download/}"
+case $1 in *.sha256) exec /bin/cp "$from" "$out";; esac
+printf 'HTTP/2 302 \r\ncontent-length: 0\r\n\r\nHTTP/2 200 \r\ncontent-length: 4000000\r\n\r\n' > "$headers"
+/usr/bin/head -c 2000000 /dev/zero > "$out"
+/bin/sleep 0.4
+/bin/cp "$from" "$out"
+`, 0o755)
+	s := f.open(t, "update")
+	s.wait("2.0 of 4.0 MB")
+	s.wait("✓ updated")
+	if f.read(t, "install/bkit") != newBkit {
+		t.Error("it did not update")
+	}
 }
 
 func TestLineupTellsAboutAnUpdateOnceItKnows(t *testing.T) {

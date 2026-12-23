@@ -2,7 +2,7 @@
 namespace bkit
 
 priv fn update(check: bool, beta: bool, rollback: bool, p: Paint)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc }
     fails { kitcore.Problem, std.sys.IoError }
 {
     if rollback {
@@ -16,16 +16,43 @@ priv fn update(check: bool, beta: bool, rollback: bool, p: Paint)
     let .Some(latest) = found else {
         return say("current: ${current}\nbkit has no releases yet, so there is nothing to update to.")?
     }
-    say("current: ${current}\nlatest:  ${latest}")?
-    if latest == current { return say(p.ink(.Ok, "✓ already up to date"))? }
-    if !kitcore.newer_version(latest, current) { return say(p.ink(.Ok, "✓ this build is newer than the latest release; nothing to update"))? }
-    if check { return say(p.ink(.Warn, "update available; run `bkit update`"))? }
+    if latest == current { return say(p.ink(.Ok, "✓ bkit ${current} is the newest"))? }
+    if !kitcore.newer_version(latest, current) { return say(p.ink(.Ok, "✓ bkit ${current} is newer than the latest release, ${latest}"))? }
+    if check { return say("bkit ${latest} is out, and you have ${current}\n${p.ink(.Dim, "`bkit update` installs it")}")? }
     let binary = kitcore.replaceable_binary()?
+    say("bkit ${current} → ${p.bold(.Accent, latest)}")?
     // A lost terminal is reported by the line after.
-    kitcore.install_release(binary, latest, { line => if (try say(line)) is .Err(_) {} })?
-    say(p.ink(.Ok, "✓ updated ${current} → ${latest}"))?
-    let kept = kitcore.previous_binary(binary)
-    say(p.ink(.Dim, "the old one is at ${kept}; `bkit update --rollback` goes back, or `mv ${kept} ${binary}` if the new one cannot"))?
+    let live = std.sys.Stdio.is_tty(1)
+    let room = columns()
+    let done = try kitcore.install_release(binary, latest, { got, all => if live && (try print("\r\x1b[K${download_line(got, all, room, p)}")) is .Err(_) {} })
+    if live { print("\r\x1b[K")? }
+    done?
+    say("${p.ink(.Ok, "✓ updated")}\n${p.ink(.Dim, "`bkit update --rollback` goes back")}")?
+}
+
+priv fn columns() -> u64 needs { std.os.Libc } {
+    let size = try std.os.term_winsize(1)
+    if size is .Ok(s) && s.cols > 0 { s.cols.to_u64() } else { 80 }
+}
+
+priv fn megabytes(n: u64) -> str { "${n / 1_000_000}.${n % 1_000_000 / 100_000}" }
+
+/// Such as `━━━━━━────── 2.1 of 4.0 MB`, on one line of `room` cells.
+priv fn download_line(got: u64, all: u64, room: u64, p: Paint) -> str {
+    if all == 0 { return "downloading ${megabytes(got)} MB" }
+    let sizes = " ${megabytes(got)} of ${megabytes(all)} MB"
+    let wide = std.num.min(room, 50)
+    if wide < sizes.len() + 10 { return sizes.trim().clone() }
+    let bar = wide - sizes.len() - 1
+    let full = std.num.min(got * bar / all, bar)
+    "${p.ink(.Accent, "━".repeat(full))}${p.ink(.Glow(0), "─".repeat(bar - full))}${p.ink(.Dim, sizes)}"
+}
+
+test "the download line fits its terminal and shows how far it is" {
+    let p = Paint { on: false, dark: true }
+    assert cells(download_line(2_000_000, 4_037_392, 80, p)) == 49 && download_line(2_000_000, 4_037_392, 80, p).ends_with(" 2.0 of 4.0 MB")
+    assert cells(download_line(4_037_392, 4_037_392, 30, p)) == 29
+    assert download_line(2_000_000, 4_037_392, 16, p) == "2.0 of 4.0 MB" && download_line(150_000, 0, 80, p) == "downloading 0.1 MB"
 }
 
 /// After the commands that people run every day. Scripts never see it.

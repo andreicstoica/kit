@@ -129,31 +129,62 @@ priv fn put_in_place(new: str, path: str, keep: str) needs { std.sys.Fs } fails 
     }
 }
 
-/// Downloads release `version` and replaces `binary` with it.
-pub fn install_release(binary: str, version: str, tell: |str| -> ())
+/// Downloads release `version` and replaces `binary` with it. `hear` gets the bytes that arrived and
+/// how many there will be, or 0 while that is unknown.
+pub fn install_release(binary: str, version: str, hear: |u64, u64| -> ())
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { Problem }
 {
     let stage = make_stage(binary)?
-    let done = try install_from(stage, binary, version, tell)
+    let done = try install_from(stage, binary, version, hear)
     drop_stage(stage)
     done?
 }
 
-priv fn download(version: str, file: str, to: str) needs { std.sys.Env, std.sys.Process } fails { Problem } {
+/// Uses curl, because Blood's own TLS is new and has not been audited.
+priv fn download(version: str, file: str, to: str, hear: |u64, u64| -> ()) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
     let url = "${RELEASES}/releases/download/bkit-v${version}/${file}"
-    let out = bounded(["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--retry", "2", "--connect-timeout", "15", "-o", to.clone(), url.clone()], [], 300_000, "download ${url}")?
+    let headers = "${to}.headers"
+    let cmd = std.sys.command("curl")
+    for a in ["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--retry", "2", "--connect-timeout", "15", "--max-time", "300", "-D", headers.clone(), "-o", to.clone(), url.clone()] { std.sys.arg(mut cmd, a) }
+    cmd.env = .Some(environment([]))
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = std.sys.StdinMode.Null
+    let out = try {
+        let child = std.sys.spawn_io(cmd, opts)?
+        loop {
+            let over = try child.wait_within(33_000_000)
+            let here = try std.sys.Fs.stat(to)
+            if here is .Ok(st) { hear(st.len, announced_size(read_file(headers) ?? "")) }
+            if over is .Ok(.Some(_)) { break }
+            if over is .Err(_) { child.abort(); fail Problem { message: "download ${url}: lost sight of curl" } }
+        }
+        child.close()?
+    } catch {
+        Problem { message } => fail Problem { message }
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "download ${url}: curl: ${std.sys.IoKind.message(kind)}" }
+    }
     if !succeeded(out) { fail Problem { message: "download ${url}: ${said(out)}" } }
 }
 
-priv fn install_from(stage: str, binary: str, version: str, tell: |str| -> ())
+/// The size in the last answer among `headers`, because the first ones only lead elsewhere.
+priv fn announced_size(headers: str) -> u64 {
+    let size: u64 = 0
+    for line in headers.lines() {
+        let l = std.text.ascii_lower_str(line.trim())
+        if l.starts_with("http/") { size = 0 }
+        if l.starts_with("content-length:") { size = std.num.parse_u64(l["content-length:".len()..l.len()].trim()) ?? 0 }
+    }
+    size
+}
+
+priv fn install_from(stage: str, binary: str, version: str, hear: |u64, u64| -> ())
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { Problem }
 {
-    tell("downloading ${version}…")
     let new = "${stage}/bkit"
-    download(version, "${PROGRAM}.sha256", "${new}.sha256")?
-    download(version, PROGRAM, new)?
+    download(version, "${PROGRAM}.sha256", "${new}.sha256", { _, _ => })?
+    download(version, PROGRAM, new, hear)?
     try {
         let want = words(std.text.from_utf8_lossy(std.sys.Fs.read("${new}.sha256")?))
         if want.is_empty() || want[0].trim() != sha256_hex(std.sys.Fs.read(new)?) {
@@ -201,4 +232,9 @@ test "betas count only when asked for" {
     let listed = "a\trefs/tags/bkit-v0.2.0\nb\trefs/tags/bkit-v0.10.0\nc\trefs/tags/bkit-v1.0.0-beta.1\nd\trefs/tags/v9.0.0\n"
     assert highest_release(listed, false) == .Some("0.10.0") && highest_release(listed, true) == .Some("1.0.0-beta.1")
     assert highest_release("d\trefs/tags/v9.0.0\n", true) == .None
+}
+
+test "the size comes from the answer that holds the file" {
+    assert announced_size("HTTP/2 302 \r\ncontent-length: 0\r\nlocation: x\r\n\r\nHTTP/2 200 \r\nContent-Length: 4037392\r\n") == 4037392
+    assert announced_size("HTTP/2 302 \r\ncontent-length: 12\r\n\r\nHTTP/2 200 \r\n") == 0 && announced_size("") == 0
 }
