@@ -176,7 +176,7 @@ priv fn touch_locked(name: str)
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
     try {
         let text = toml.set_value(std.sys.Fs.read_text(path)?, "${worktree_key(name)}.last_used", now)?
-        std.os.replace_file(path, std.bytes.of_str(text).view_of(), .Synced)?
+        replace_private(path, text)?
     } catch {
         std.sys.IoError { kind, path: _ } => fail Problem { message: "read ${path}: ${std.sys.IoKind.message(kind)}" },
         std.Malformed { at } => fail Problem { message: "read ${path}: invalid UTF-8 at byte ${at}" },

@@ -185,7 +185,7 @@ priv fn edit_config_locked(owner: str, changes: Vec<Change>) -> bool needs { std
                 .None => text = toml.delete_path_with(text, x.key, true, .V1_1)?
             }
         }
-        std.os.replace_file(path, std.bytes.of_str(text).view_of(), .Synced)?
+        replace_private(path, text)?
     } catch {
         std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
         e => fail Problem { message: "edit ${path}: ${std.text.show(e)}" }
@@ -256,8 +256,11 @@ priv fn parse_json(text: str, what: str) -> std.json.Value fails { Problem } {
 }
 
 /// Whether `w` has a session to close: a recorded one, or one that `kit migrate` made for its folder.
-pub fn has_session(w: Worktree, path: str) -> bool needs { std.sys.Env, std.sys.Fs } fails { Problem } {
-    w.terminal || (!path.is_empty() && !imported_sessions(path)?.is_empty())
+/// One that nobody can ask Rex about does not count; [[import_doubt]] explains it.
+pub fn has_session(w: Worktree, path: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if w.terminal { return true }
+    let live = try live_imports(w.name, path)
+    live is .Ok(ids) && !ids.is_empty()
 }
 
 /// Whether to look for master's Herdr workspace, which no record mentions. A stopped Herdr matters
@@ -275,7 +278,8 @@ pub fn close_workspaces(name: str, path: str)
 {
     let c = load_terminal_config()?
     let failed: Vec<str> = []
-    if !c.rex_id(name).is_empty() || (!path.is_empty() && !imported_sessions(path)?.is_empty()) {
+    let imported = try live_imports(name, path)
+    if !c.rex_id(name).is_empty() || (imported is .Ok(ids) && !ids.is_empty()) {
         let done = try close_rex(name, path)
         if done is .Err(e) { failed.push("close Rex: ${e.message}") }
     }

@@ -393,7 +393,7 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
         .Enter { name, session, print } => enter(c, l, name, session, print)?
         .Agent { what } => agent(what, l)?
         .Remote { name, backend } => remote(name, backend ?? "", d)?
-        .Rex { what } => rex(what, c, l)?
+        .Rex { what } => rex(what)?
         .Migrate { what: .Rex { apply, dry_run, workspace } } => migrate_rex(apply, dry_run, workspace ?? "")?
         .Completion { shell } => print(completion_script(match shell { .Zsh => "zsh", .Bash => "bash", .Fish => "fish" }))?
         .Open { name, layout, editor, herdr, rex } => open(name, OpenWith { command: "open", layout: (layout ?? "").clone() }, editor, rex, herdr, false, d, p)?
@@ -510,9 +510,10 @@ priv fn complain(message: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.os.
 pub fn main() -> u8 {
     provide {
         std.sys.Env.Snapshot, std.sys.SystemFs, std.sys.FsSys, std.sys.SystemProcess, std.sys.ProcSys, std.sys.SystemStdio, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Clock.Live
-        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys
+        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, PathSys
     } {
         clear_inherited_signal_flags()
+        search_absolute_paths()
         // `--completions` would print the script without worktree names.
         let args = std.os.args()
         if args.len() == 2 && args[0] == "--completions" && (args[1] == "zsh" || args[1] == "bash" || args[1] == "fish") {

@@ -33,7 +33,7 @@ pub fn lock_config() -> std.os.Fd
     needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock }
     fails { Problem }
 {
-    make_dirs(state_dir())?
+    make_private_dirs(state_dir())?
     let path = std.path.join(state_dir(), "config.lock")
     poll_lock(path, 5000, 50, "config busy: timed out acquiring ${path}")?
 }
@@ -55,7 +55,7 @@ pub fn lock_workspace(key: str) -> std.os.Fd
     fails { Problem }
 {
     let dir = std.path.join(state_dir(), "workspace-locks")
-    make_dirs(dir)?
+    make_private_dirs(dir)?
     poll_lock(std.path.join(dir, lock_name(key)), 15000, 20, "workspace \"${key}\" is busy; retry after the other operation completes")?
 }
 

@@ -37,7 +37,7 @@ pub enum MigrateCommand {
     },
 }
 
-priv fn rex(what: RexCommand, c: kitcore.Config, l: kitcore.Layout)
+priv fn rex(what: RexCommand)
     needs { Machine, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
@@ -48,7 +48,7 @@ priv fn rex(what: RexCommand, c: kitcore.Config, l: kitcore.Layout)
             if !all.contains(action) { fail kitcore.Problem { message: "unsupported direct Rex action \"${action}\"; choose play, pause, park or resume" } }
             let name = kitcore.rex_owner(session)?
             let held = kitcore.lock_workspace("rex-operation:${name}")?
-            let done = try rex_action(action, name, notify, c, l)
+            let done = try rex_action(action, session, name, notify)
             kitcore.unlock(move held)
             done?
         }
@@ -62,10 +62,14 @@ priv fn rex_status(state: str, message: str) needs { std.sys.Stdio } {
 }
 
 /// The panel closes with the command, so everything it prints also goes to a log.
-priv fn rex_action(action: str, name: str, notify: bool, c: kitcore.Config, l: kitcore.Layout)
+priv fn rex_action(action: str, session: str, name: str, notify: bool)
     needs { Machine, std.sys.Stdio }
     fails { kitcore.Problem }
 {
+    // Whatever held the lock may have changed any of this.
+    if kitcore.rex_owner(session)? != name { fail kitcore.Problem { message: "Rex session ${session} no longer belongs to ${name}; try again" } }
+    let c = kitcore.load_config()?
+    let l = kitcore.Layout.resolve(c.settings)
     let log = kitcore.start_rex_log(name)?
     tell(log, "Kit ${action}: ${name}")?
     rex_status("working", "${action} ${name}")

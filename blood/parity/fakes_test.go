@@ -148,6 +148,13 @@ func flag(args []string, name string) string {
 }
 
 func fakeRex(args []string) error {
+	if knob("rex-down") {
+		if slices.Contains(args, "--autostart=false") {
+			return fmt.Errorf("server not running")
+		}
+		note("rex server started")
+		_ = os.Remove(home("rex-down"))
+	}
 	kept := args[:0]
 	for _, a := range args {
 		if a != "--autostart=false" {
@@ -277,6 +284,9 @@ func fakeRex(args []string) error {
 		note("rex " + strings.Join(args, " "))
 		s := fakeSession{ID: "session:" + args[1], Label: args[1]}
 		s.Windows = []fakeWindow{{ID: "window:" + args[1], Label: "shell", Active: true, Blocks: []fakeBlock{{"block:" + args[1]}}}}
+		if knob("rex-no-windows") {
+			s.Windows = []fakeWindow{}
+		}
 		state.Sessions = append(state.Sessions, s)
 		store("rex.json", state)
 		print(map[string]string{"session_id": s.ID})
@@ -319,7 +329,8 @@ func fakeRex(args []string) error {
 		print(true)
 	case args[0] == "kill":
 		note("rex kill " + args[1])
-		if knob("rex-keep") {
+		// With an ID in it, only that session stays.
+		if only, err := os.ReadFile(home("rex-keep")); err == nil && (len(only) == 0 || string(only) == args[1]) {
 			return nil
 		}
 		left := []fakeSession{}
@@ -386,6 +397,8 @@ func fakeHerdr(args []string) error {
 		return fmt.Errorf("server not running")
 	case verb == "workspace focus" && knob("herdr-fail-focus"):
 		return fmt.Errorf("injected focus failure")
+	case verb == "workspace close" && knob("herdr-slow-close"):
+		time.Sleep(5200 * time.Millisecond)
 	case verb == "workspace focus" && knob("herdr-slow-focus"):
 		note("herdr focusing")
 		time.Sleep(time.Second)
