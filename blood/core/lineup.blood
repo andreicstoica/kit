@@ -124,8 +124,8 @@ priv fn find_workers(c: Config) -> Workers
     let table = Procs.read_only(pids)?
     let now = std.sys.Clock.wall()
     for n in live {
-        if recorded_ours(n, .Celery, table, now) && read_pid(n, .Celery) is .Some(pid) { found.workers.push((n.clone(), pid)) }
-        if recorded_ours(n, .Beat, table, now) { found.beats.push(n.clone()) }
+        if own_pid(table, n, .Celery, now) is .Some(pid) { found.workers.push((n.clone(), pid)) }
+        if own_pid(table, n, .Beat, now) is .Some(_) { found.beats.push(n.clone()) }
     }
     found
 }
