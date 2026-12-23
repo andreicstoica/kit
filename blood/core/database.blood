@@ -101,9 +101,7 @@ priv enum Setting { NoFile, Unset, Named(str) }
 priv fn database_setting(path: str) -> Setting needs { std.sys.Fs } fails { Problem } {
     let env = std.path.join(path, "backend/.env")
     if absent(env)? { return .NoFile }
-    let found = Setting.Unset
-    for line in read_file(env)?.lines() { if dotenv_value(line, "SQLALCHEMY_DATABASE_NAME") is .Some(v) { found = Setting.Named(v) } }
-    found
+    if last_value(read_file(env)?, "SQLALCHEMY_DATABASE_NAME") is .Some(v) { .Named(v) } else { .Unset }
 }
 
 /// Who else has a claim on `db`: a record, or a checkout whose settings use it.

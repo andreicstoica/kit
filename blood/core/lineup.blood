@@ -93,19 +93,6 @@ pub fn Board.learn(mut b: Board, f: Fact) {
     }
 }
 
-priv fn Layout.listed(l: Layout) -> Vec<Checkout> needs { std.sys.Process } fails { Problem } {
-    let cmd = std.sys.command("git")
-    for a in ["-C", l.master.clone(), "worktree", "list", "--porcelain"] { std.sys.arg(mut cmd, a) }
-    try {
-        let out = std.sys.Process.run_status(cmd)?
-        if (out.status == std.sys.Exit.Code { code: 0 }) { return parse_checkouts(out.stdout) }
-        fail Problem { message: "git cannot list the worktrees of ${l.master}: ${out.stderr.trim()}" }
-    } catch {
-        Problem { message } => fail Problem { message }
-        std.sys.IoError { kind, path: _ } => fail Problem { message: "run git: ${std.sys.IoKind.message(kind)}" }
-    }
-}
-
 /// The worktrees with a celery worker or a beat of Kit's.
 priv struct Workers { workers: Vec<(str, i32)>, beats: Vec<str> }
 
@@ -157,11 +144,7 @@ priv fn remote_rows(c: Config, l: Layout, all: Vec<Checkout>, parked: bool) -> V
     }
     for w in c.worktrees {
         if w.parked != parked || w.name == "master" { continue }
-        let found = false
-        for k in live {
-            if k.name() == w.name || (!w.branch.is_empty() && k.branch == w.branch) || (!w.path.is_empty() && real_path(k.path) == real_path(w.path)) { found = true }
-        }
-        if found { continue }
+        if live.any({ k => matches(k, w) }) { continue }
         let checkout = if exists(w.path) { "unregistered" } else { "missing" }
         rows.push(RemoteRow { name: w.name.clone(), branch: w.branch.clone(), checkout })
     }

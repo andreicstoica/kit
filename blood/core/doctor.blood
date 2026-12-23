@@ -80,8 +80,6 @@ priv fn app_path(app: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     .None
 }
 
-priv fn has_app(app: str) -> bool needs { std.sys.Env, std.sys.Fs } { app_path(app).is_some() }
-
 priv fn brew_binary() -> Option<str> needs { std.sys.Fs } {
     for p in ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"] {
         if exists(p) { return .Some(p.clone()) }
@@ -170,7 +168,7 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
         }
         .Rex => check_rex()
         .Editors => {
-            let found = [e.1.clone() for e in [("Zed.app", "Zed"), ("Cursor.app", "Cursor"), ("Visual Studio Code.app", "VS Code")] if has_app(e.0)]
+            let found = [e.1.clone() for e in [("Zed.app", "Zed"), ("Cursor.app", "Cursor"), ("Visual Studio Code.app", "VS Code")] if app_exists(e.0)]
             if found.is_empty() { return casked(warn("editors", "no supported editor in /Applications", "brew install --cask zed"), "zed") }
             ok("editors", std.text.join(found, ", "))
         }
@@ -215,7 +213,7 @@ priv fn check_own_path() -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Pro
 
 priv fn check_python(c: Config) -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if !has_program("python3") { return brewed(fail_check("python", "python3 not installed", "brew install python@3.14"), ["python@3.14"]) }
-    let venv = pick("KIT_PY_VENV", c.settings.py_venv, std.path.join(home(), ".envs/py314"))
+    let venv = venv(c.settings)
     if !exists(std.path.join(venv, "bin/activate")) {
         return warn("python", "${printed_by(["python3", "--version"])}  venv missing at ${venv}", "brew install python@3.14 && python3.14 -m venv ${venv}")
     }
@@ -227,12 +225,7 @@ priv fn check_python(c: Config) -> Finding needs { std.sys.Env, std.sys.Fs, std.
 }
 
 priv fn check_rabbitmq() -> Finding needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    // Homebrew keeps it in `sbin`, which is often not on PATH.
-    let bin = std.sys.which("rabbitmqctl", .AllowScripts)
-    for p in ["/opt/homebrew/sbin/rabbitmqctl", "/usr/local/sbin/rabbitmqctl"] {
-        if bin is .None && exists(p) { bin = .Some(p.clone()) }
-    }
-    let .Some(program) = bin else { return brewed(fail_check("rabbitmq", "rabbitmq not installed", "brew install rabbitmq"), ["rabbitmq"]) }
+    let .Some(program) = rabbitmqctl_path() else { return brewed(fail_check("rabbitmq", "rabbitmq not installed", "brew install rabbitmq"), ["rabbitmq"]) }
     if !succeeds([program.clone(), "status"]) { return warn("rabbitmq", "not running; only needed if you run celery tasks", "brew services start rabbitmq") }
     ok("rabbitmq", "running")
 }

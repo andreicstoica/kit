@@ -56,6 +56,13 @@ priv fn replaceable(raw: str) -> bool {
     local && (vhost == "" || vhost == "/" || vhost == "//")
 }
 
+/// What a dotenv file's last line for `key` gives it.
+priv fn last_value(text: str, key: str) -> Option<str> {
+    let found: Option<str> = .None
+    for line in text.lines() { if dotenv_value(line, key) is .Some(v) { found = .Some(v) } }
+    found
+}
+
 /// The value a dotenv line gives `key`: any letter case, optional `export`, quotes, comments.
 priv fn dotenv_value(line: str, key: str) -> Option<str> {
     let text = line.trim().clone()
@@ -80,11 +87,7 @@ priv fn env_file_overrides(path: str) -> bool needs { std.sys.Fs } {
         std.sys.IoError { kind, path: _ } => { return kind != std.sys.IoKind.NotFound }
         std.Malformed { .. } => { return true }
     }
-    let found: Option<str> = .None
-    for line in text.lines() {
-        if dotenv_value(line, "CELERY_BROKER_URL") is .Some(v) { found = .Some(v) }
-    }
-    if found is .Some(v) { !replaceable(v) } else { false }
+    if last_value(text, "CELERY_BROKER_URL") is .Some(v) { !replaceable(v) } else { false }
 }
 
 /// The broker Kit would give a worktree, without creating anything.
@@ -99,12 +102,17 @@ pub fn plan_broker(name: str, path: str) -> BrokerPlan needs { std.sys.Env, std.
     BrokerPlan { broker: Broker { vhost: .Some(v.clone()) }, note: "celery broker: vhost ${v}" }
 }
 
-priv fn rabbitmqctl(args: Vec<str>) -> std.sys.Output needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+/// Homebrew keeps it in `sbin`, which is often not on PATH.
+priv fn rabbitmqctl_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     let bin = std.sys.which("rabbitmqctl", .AllowScripts)
     for p in ["/opt/homebrew/sbin/rabbitmqctl", "/usr/local/sbin/rabbitmqctl"] {
-        if bin is .None && (try std.sys.Fs.exists(p)).unwrap_or(false) { bin = .Some(p.clone()) }
+        if bin is .None && exists(p) { bin = .Some(p.clone()) }
     }
-    let .Some(program) = bin else { fail Problem { message: "rabbitmqctl not found" } }
+    bin
+}
+
+priv fn rabbitmqctl(args: Vec<str>) -> std.sys.Output needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let .Some(program) = rabbitmqctl_path() else { fail Problem { message: "rabbitmqctl not found" } }
     let cmd = std.sys.command(program)
     for a in args { std.sys.arg(mut cmd, a) }
     std.sys.timeout(mut cmd, 20_000_000_000)

@@ -85,17 +85,15 @@ priv fn agents_job(tag: u64, rex: str, wait: u64) -> Job {
     Job { tag, argv, env: [], seconds: wait + 5 }
 }
 
-priv fn members(v: std.json.Value, key: str) -> Vec<std.json.Value> {
-    if (try v.get(key)) is .Ok(x) { items_of(x) } else { [] }
-}
+priv fn members(v: std.json.Value, key: str) -> Vec<std.json.Value> { items_of(member(v, key)) }
 
 priv fn pane_of(v: std.json.Value) -> Pane {
     let records: Vec<AgentRecord> = []
     if (try v.get("program_status")) is .Ok(status) {
         for r in members(status, "records") {
-            let app = field_text(r, "effective_app")
-            if app.is_empty() { app = field_text(r, "app") }
-            records.push(AgentRecord { state: field_text(r, "state"), kind: field_text(r, "kind"), app, message: field_text(r, "msg") })
+            let app = text_at(r, "effective_app")
+            if app.is_empty() { app = text_at(r, "app") }
+            records.push(AgentRecord { state: text_at(r, "state"), kind: text_at(r, "kind"), app, message: text_at(r, "msg") })
         }
     }
     Pane { records }
@@ -106,14 +104,14 @@ priv fn parse_sessions(text: str) -> Vec<Session> fails { Problem } {
     let got = try json_of(text)
     let .Ok(root) = got else { fail Problem { message: "could not read what Rex said" } }
     // An answer without the list, such as an error, says nothing about which sessions exist.
-    if !has_key(root, "sessions") && !(root is .Object { keys, values: _ } && keys.len() == 0) { fail Problem { message: "Rex did not list its sessions${if field_text(root, "error").is_empty() { "" } else { ": ${field_text(root, "error")}" }}" } }
+    if !has_key(root, "sessions") && !(root is .Object { keys, values: _ } && keys.len() == 0) { fail Problem { message: "Rex did not list its sessions${if text_at(root, "error").is_empty() { "" } else { ": ${text_at(root, "error")}" }}" } }
     let out: Vec<Session> = []
     for s in members(root, "sessions") {
         let tabs: Vec<Tab> = []
         for w in members(s, "windows") {
-            tabs.push(Tab { label: field_text(w, "label"), panes: [pane_of(b) for b in members(w, "blocks")] })
+            tabs.push(Tab { label: text_at(w, "label"), panes: [pane_of(b) for b in members(w, "blocks")] })
         }
-        out.push(Session { id: field_text(s, "session_id"), label: field_text(s, "label"), tabs, loose: [pane_of(b) for b in members(s, "detached_blocks")] })
+        out.push(Session { id: text_at(s, "session_id"), label: text_at(s, "label"), tabs, loose: [pane_of(b) for b in members(s, "detached_blocks")] })
     }
     out
 }
