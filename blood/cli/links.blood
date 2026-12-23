@@ -28,7 +28,7 @@ priv fn links_text(name: str, emoji: str, ports: kitcore.Ports, rows: Vec<LinkRo
     out.push("\n")
     if !broker.is_empty() { out.push("${p.ink(.Dim, broker)}\n") }
     out.push("${p.ink(.Dim, "logs: $logs")}\n")
-    out.push("${p.ink(.Dim, "tip: bkit play $name · bkit pause $name · kit open $name")}\n")
+    out.push("${p.ink(.Dim, "tip: bkit play $name · bkit pause $name · bkit open $name")}\n")
     out
 }
 

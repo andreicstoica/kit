@@ -1,0 +1,298 @@
+/// What the Rex and Herdr adapters share: their records in the config, tab layouts, and closing.
+namespace kitcore
+
+@derive(Copy, Eq)
+pub enum Backend { Rex, Herdr }
+
+pub fn Backend.id(b: Backend) -> str { match b { .Rex => "rex", .Herdr => "herdr" } }
+
+pub fn parse_backend(value: str) -> Backend fails { Problem } {
+    if value == "rex" { return .Rex }
+    if value == "herdr" { return .Herdr }
+    fail Problem { message: "unknown workspace backend \"${value}\"; choose rex or herdr" }
+}
+
+/// The parts of the config that only terminal sessions use.
+pub struct TermConfig { doc: toml.Value }
+
+pub fn load_terminal_config() -> TermConfig needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let path = config_path()
+    let text = if exists(path) { read_file(path)? } else { "" }
+    try { TermConfig { doc: toml.parse(text)? } } catch {
+        toml.Error { line, msg, .. } => fail Problem { message: "parse ${path}: line ${line}: ${msg}" }
+    }
+}
+
+pub fn TermConfig.setting(c: TermConfig, key: str) -> str {
+    if c.doc.get_table("settings") is .Some(s) { return s.get_str(key) ?? "" }
+    ""
+}
+
+pub fn TermConfig.has_record(c: TermConfig, name: str) -> bool {
+    if c.doc.get_table("worktrees") is .Some(w) { return w.get_table(name).is_some() }
+    false
+}
+
+pub fn TermConfig.field(c: TermConfig, name: str, key: str) -> str {
+    if c.doc.get_table("worktrees") is .Some(w) && w.get_table(name) is .Some(r) { return r.get_str(key) ?? "" }
+    ""
+}
+
+/// The Rex session that the config says belongs to `name`.
+pub fn TermConfig.rex_id(c: TermConfig, name: str) -> str {
+    if name == "master" { c.setting("rex_master_session_id") } else { c.field(name, "rex_session_id") }
+}
+
+pub fn TermConfig.herdr_id(c: TermConfig, name: str) -> str { c.field(name, "herdr_workspace_id") }
+
+/// Whether the record mentions Herdr at all, which is what permits looking for its workspace.
+pub fn TermConfig.has_herdr(c: TermConfig, name: str) -> bool {
+    !c.herdr_id(name).is_empty() || !c.field(name, "space").is_empty()
+}
+
+/// Another worktree whose record claims the same session, or nothing.
+pub fn TermConfig.other_owner(c: TermConfig, name: str, key: str, id: str) -> str {
+    if key == "rex_session_id" && name != "master" && c.setting("rex_master_session_id") == id { return "master" }
+    if c.doc.get_table("worktrees") is .Some(.Table(entries)) {
+        for e in entries { if e.key != name && (e.value.get_str(key) ?? "") == id { return e.key.clone() } }
+    }
+    ""
+}
+
+priv fn argv0_name() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let (pid, _) = std.sys.Fs.temp_seed("")
+    let line = output_of("/", ["/bin/ps", "-o", "command=", "-p", "${pid}"]) ?? ""
+    let parts = line.split(" ")
+    base_name(parts[0])
+}
+
+/// The environment, then the name `kit-herdr`, then the config, then Rex. A config that cannot be
+/// read is an error, because it must never send a command to the other program.
+pub fn workspace_backend() -> Backend needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let value = std.sys.Env.var_non_empty("KIT_WORKSPACE_BACKEND") ?? ""
+    if value.is_empty() && argv0_name() == "kit-herdr" { value = "herdr" }
+    if value.is_empty() { value = load_terminal_config()?.setting("workspace_backend") }
+    if value.is_empty() { .Rex } else { parse_backend(value)? }
+}
+
+/// Trimmed, without blanks and repeats.
+priv fn unique(values: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in values {
+        let t = v.trim().clone()
+        if !t.is_empty() && !out.contains(t) { out.push(t) }
+    }
+    out
+}
+
+priv fn builtin_tabs(name: str) -> Vec<str> {
+    match name {
+        "default" => ["shell", "logs"]
+        "simple" => ["shell"]
+        "detailed" => ["shell", "frontend", "backend", "celery", "logs"]
+        "ai" => ["shell", "claude", "codex", "gemini", "logs"]
+        _ => []
+    }
+}
+
+/// The tabs of the layout `asked` for, or of the one that the environment or config prefers.
+/// A layout in the config replaces a built-in one of the same name.
+pub fn layout_tabs(asked: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let c = load_terminal_config()?
+    let name = asked.clone()
+    if name.is_empty() { name = std.sys.Env.var_non_empty("KIT_WORKSPACE_LAYOUT") ?? "" }
+    if name.is_empty() { name = std.sys.Env.var_non_empty("KIT_HERDR_LAYOUT") ?? "" }
+    if name.is_empty() { name = c.setting("workspace_layout") }
+    if name.is_empty() { name = c.setting("herdr_layout") }
+    if name.is_empty() { name = "default" }
+    let tabs = builtin_tabs(name)
+    if c.doc.get_table("layouts") is .Some(all) && all.get_table(name) is .Some(mine) {
+        tabs = []
+        for v in mine.get_array("tabs") ?? [] { if v is .Str { v: s } { tabs.push(s.clone()) } }
+    }
+    if tabs.is_empty() { fail Problem { message: "unknown terminal layout \"${name}\"" } }
+    tabs
+}
+
+pub fn shell_quote(value: str) -> str { "'${std.text.replace(value, "'", "'\"'\"'")}'" }
+
+priv fn tail_logs(name: str, services: Vec<Service>) -> str needs { std.sys.Env } {
+    "tail -F ${std.text.join([shell_quote(run_path(name, s, "log")) for s in services], " ")}"
+}
+
+/// What a tab of `name` runs, or nothing for a plain shell. `me` is the running program.
+priv fn tab_command(name: str, tab: str, me: str) -> str needs { std.sys.Env } {
+    match tab {
+        "logs" => "${shell_quote(me)} log ${shell_quote(name)}"
+        "frontend" => tail_logs(name, [.App, .Admin])
+        "backend" => tail_logs(name, [.Api, .AdminBe])
+        "celery" => tail_logs(name, [.Celery])
+        "claude" | "codex" | "gemini" => "if command -v ${tab} >/dev/null 2>&1; then exec ${tab}; else printf 'Kit: ${tab} is not installed\\n'; exec \"$${SHELL:-/bin/sh}\"; fi"
+        _ => ""
+    }
+}
+
+priv struct Pane { command: str, cwd: str }
+
+priv fn pane(command: str, cwd: str) -> Pane { Pane { command: command.clone(), cwd: cwd.clone() } }
+
+/// The panes of one tab, for Herdr and Ghostty. An empty command is a plain shell.
+priv fn tab_panes(name: str, path: str, tab: str, me: str) -> Vec<Pane> needs { std.sys.Env } {
+    match tab {
+        "frontend" => [pane(tail_logs(name, [.App]), "${path}/frontend/app"), pane(tail_logs(name, [.Admin]), "${path}/frontend/admin")]
+        "backend" => [pane(tail_logs(name, [.Api]), "${path}/backend"), pane(tail_logs(name, [.AdminBe]), "${path}/backend")]
+        "celery" => [pane(tail_logs(name, [.Celery]), "${path}/backend")]
+        "shell" => [pane("", path)]
+        _ => {
+            let command = tab_command(name, tab, me)
+            if command.is_empty() { [] } else { [pane(command, path)] }
+        }
+    }
+}
+
+pub fn own_program() -> str needs { std.os.Libc } {
+    try { std.os.self_path()? } catch { std.os.Errno { .. } => "bkit" }
+}
+
+/// One change to the config: a TOML value to set, or nothing to delete the key.
+priv struct Change { key: str, value: Option<str> }
+
+priv fn set_text(key: str, value: str) -> Change { Change { key: key.clone(), value: if value.is_empty() { .None } else { .Some(toml_text(value)) } } }
+
+/// Applies `changes` under the config lock. With `owner`, only when that worktree still has a
+/// record, and returns whether it had one.
+priv fn edit_config(owner: str, changes: Vec<Change>) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock }
+    fails { Problem }
+{
+    let held = lock_config()?
+    let done = try edit_config_locked(owner, changes)
+    unlock(move held)
+    done?
+}
+
+priv fn edit_config_locked(owner: str, changes: Vec<Change>) -> bool needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    let c = load_terminal_config()?
+    if !owner.is_empty() && !c.has_record(owner) { return false }
+    let path = config_path()
+    let text = if exists(path) { read_file(path)? } else { "schema = 2\n" }
+    try {
+        for x in changes {
+            match x.value {
+                .Some(v) => text = toml.set_value(text, x.key, v)?
+                .None => text = toml.delete_path_with(text, x.key, true, .V1_1)?
+            }
+        }
+        std.os.replace_file(path, std.bytes.of_str(text).view_of(), .Synced)?
+    } catch {
+        std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
+        e => fail Problem { message: "edit ${path}: ${std.text.show(e)}" }
+    }
+    true
+}
+
+/// Runs a program to its end within `limit_ms`.
+priv fn bounded(argv: Vec<str>, extra: Vec<str>, limit_ms: u64, what: str) -> std.sys.Output
+    needs { std.sys.Env, std.sys.Process }
+    fails { Problem }
+{
+    let cmd = std.sys.command(argv[0])
+    for a in argv[1..argv.len()] { std.sys.arg(mut cmd, a) }
+    cmd.env = .Some(environment(extra))
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = std.sys.StdinMode.Null
+    try {
+        let child = std.sys.spawn_io(cmd, opts)?
+        let done = try child.wait_within(limit_ms * 1_000_000)
+        if done is .Ok(.Some(_)) { return child.close()? }
+        child.abort()
+        fail Problem { message: "${what} timed out after ${limit_ms / 1000}s" }
+    } catch {
+        Problem { message } => fail Problem { message }
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "${what}: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+/// Why a program failed, from whichever stream it used.
+priv fn said(out: std.sys.Output) -> str { "${out.stderr.trim()} ${out.stdout.trim()}".trim().clone() }
+
+priv fn succeeded(out: std.sys.Output) -> bool { out.status == std.sys.Exit.Code { code: 0 } }
+
+/// A member of a JSON object, or null.
+priv fn member(v: std.json.Value, key: str) -> std.json.Value {
+    let got = try v.get(key)
+    if got is .Ok(x) { x.clone() } else { .Null }
+}
+
+priv fn text_at(v: std.json.Value, key: str) -> str {
+    if member(v, key) is .Str { value } { value.clone() } else { "" }
+}
+
+/// An array member. Rex writes an empty Lua table as `{}`, which counts as empty too.
+priv fn list_at(v: std.json.Value, key: str) -> Vec<std.json.Value> fails { Problem } {
+    let out: Vec<std.json.Value> = []
+    match member(v, key) {
+        .List { items } => { for i in 0..items.len() { out.push(items.get(i).clone()) } }
+        .Object { keys, values: _ } => { if keys.len() > 0 { fail Problem { message: "expected an array for ${key}, got an object" } } }
+        _ => {}
+    }
+    out
+}
+
+priv fn has_key(v: std.json.Value, key: str) -> bool { (try v.get(key)) is .Ok(_) }
+
+priv fn parse_json(text: str, what: str) -> std.json.Value fails { Problem } {
+    try { std.json.decode_value_bytes(std.bytes.of_str(text).view_of(), 32)? } catch {
+        std.json.Bad { .. } => fail Problem { message: "parse ${what}: not valid JSON" }
+    }
+}
+
+/// Closes every session that the config records for `name`, whichever backend is preferred now.
+pub fn close_workspaces(name: str, path: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem }
+{
+    let c = load_terminal_config()?
+    let failed: Vec<str> = []
+    if !c.rex_id(name).is_empty() {
+        let done = try close_rex(name, path)
+        if done is .Err(e) { failed.push("close Rex: ${e.message}") }
+    }
+    if c.has_herdr(name) {
+        let done = try close_herdr(name, path)
+        if done is .Err(e) { failed.push("close Herdr: ${e.message}") }
+    }
+    if !failed.is_empty() { fail Problem { message: std.text.join(failed, "\n") } }
+}
+
+test "layouts come from the config, then the built-ins" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("KIT_STATE_DIR", "/s")])?) } {
+        std.sys.Fs.make_dir_all("/s")?
+        assert layout_tabs("")? == ["shell", "logs"]
+        std.sys.write_text("/s/config.toml", "[settings]\nworkspace_layout = \"team\"\n[layouts.team]\ntabs = [\"shell\", \"claude\", \"logs\"]\n")?
+        assert layout_tabs("")? == ["shell", "claude", "logs"]
+        assert layout_tabs("detailed")?.len() == 5
+        assert (try layout_tabs("nope")) is .Err(_)
+    }
+}
+
+test "tab commands quote their words" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("KIT_RUN_DIR", "/r")])?) } {
+        assert tab_command("a'b", "logs", "/bin/bkit") == "'/bin/bkit' log 'a'\"'\"'b'"
+        assert tab_command("a", "claude", "x").contains("exec claude") && tab_command("a", "claude", "x").contains("$${SHELL:-/bin/sh}")
+        assert tab_command("a", "shell", "x") == ""
+    }
+}
+
+test "the backend is rex unless the environment or the config says otherwise" {
+    assert parse_backend("herdr")? == .Herdr
+    assert (try parse_backend("typo")) is .Err(_)
+}
+
+/// Lets a program run on. On macOS `detach` cannot fail, so the other arm only settles the handle.
+priv fn let_go(move child: std.sys.IoChild) needs { std.sys.Process } {
+    match std.sys.IoChild.detach(move child) {
+        std.Result.Ok { value: _ } => {}
+        std.Result.Err { error: std.sys.IoDetachError { child: kept, error: _ } } => kept.abort()
+    }
+}

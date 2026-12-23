@@ -168,7 +168,7 @@ pub fn Wizard.summary(w: Wizard) -> Vec<Vec<Bit>> {
         out.push([inked("  app ${p.app} · admin ${p.admin} · api ${p.api} · admin api ${p.admin_be}", .Dim)])
         if w.picked(.Database) { out.push([inked("  before starting the backend, run `kit db ${n} --mode empty` or `--mode copy`", .Warn)]) }
         for d in w.doing { if d.step == .Frontend && !d.line.is_empty() { out.push([inked("  ${d.line}", .Warn)]) } }
-        out.push([inked("  start it with `bkit play ${n}` · open it with `kit open ${n}`", .Dim)])
+        out.push([inked("  start it with `bkit play ${n}` · open it with `bkit open ${n}`", .Dim)])
         return out
     }
     let out: Vec<Vec<Bit>> = [[strong("✗ ${n} was not finished", .Err)]]
@@ -188,7 +188,7 @@ pub fn Wizard.lines(mut w: Wizard, now: u64, width: u64, height: u64) -> Vec<Vec
     if w.stage == .Over {
         left.push([])
         for l in w.summary() { left.push(l.clone()) }
-        hints = if w.done() { [hint("p", "start its services"), hint("enter", "exit")] } else { [hint("enter", "exit")] }
+        hints = if w.done() { [hint("p", "start its services"), hint("o", "open it"), hint("enter", "exit")] } else { [hint("enter", "exit")] }
     }
     left.push([])
     for f in footer(hints, width) { left.push(f.clone()) }

@@ -271,9 +271,6 @@ priv fn look_closely(c: Config, l: Layout, name: str) -> WashScan
     let at = l.wash_path(name, w.path)
     if at.is_none() && found.is_none() { fail Problem { message: "worktree not found: ${l.new_path(name)}" } }
     let path = at ?? l.new_path(name)
-    if w.terminal && !has_program("kit") { fail Problem { message: "${name} has a terminal session that only Go Kit can close, and `kit` was not found" } }
-
-    if w.terminal && !exists(path) { fail Problem { message: "the folder of ${name} is gone, but its terminal session may still be open; use `kit reconcile`" } }
     let entry = l.owned_checkout(c, path, name, w.branch)?
     let reason = database_reason(w, path)
     if !reason.is_empty() { fail Problem { message: reason } }
@@ -309,7 +306,7 @@ priv fn Layout.tip_of(l: Layout, branch: str) -> Option<str> needs { std.sys.Env
     output_of(l.master, ["git", "rev-parse", "--verify", "--quiet", "refs/heads/${branch}"])
 }
 
-/// What git, Graphite and Go Kit print. It lies outside the worktree's own run folder, which goes.
+/// What git and Graphite print. It lies outside the worktree's own run folder, which goes.
 priv fn wash_log() -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
     make_dirs(state_dir())?
     let path = std.path.join(state_dir(), "wash.log")
@@ -373,7 +370,7 @@ priv fn wash_step(c: Config, l: Layout, w: WashScan, seen: WashScan, s: WashStep
     let log = wash_log()?
     match s {
         .Services => stop_everything(w.name, w.slot, hear)?
-        .Terminal => run_logged(log, l.master, ["kit", "close", w.name.clone()], { => false }, hear)?
+        .Terminal => close_workspaces(w.name, w.path)?
         .Logs => remove_run_dir(w.name)?
         .Tabs => { for f in l.tab_files(c, w.name) { remove_file(f)? } }
         .Folder => {

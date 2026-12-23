@@ -146,7 +146,9 @@ func TestWashKeepsWhatAnEarlierRunDecided(t *testing.T) {
 	f.git(t, dir, "checkout", "-q", "--detach", "origin/master")
 	f.write(t, "run/"+name+"/app.pid", "999999\n", 0o644)
 	f.set(t, name, `rex_session_id = "abc"`)
-	f.write(t, "bin/kit", "#!/bin/sh\nexit 1\n", 0o755)
+	f.use(t, "rex")
+	f.write(t, "home/rex.json", `{"sessions":[{"session_id":"abc","label":"x","windows":[]}]}`, 0o600)
+	f.write(t, "home/rex-keep", "", 0o600)
 	f.refuses(t, name, "Run `bkit wash", "root/"+name)
 	f.git(t, master, "worktree", "remove", "--force", dir)
 	c := f.read(t, "state/config.toml")
@@ -182,7 +184,7 @@ func TestWashIsNeverStuck(t *testing.T) {
 	f.shared(t, name)
 	f.shared(t, name+"-two")
 	f.set(t, name, `rex_session_id = "abc"`)
-	f.write(t, "bin/kit", "#!/bin/sh\nexit 0\n", 0o755)
+	f.use(t, "rex")
 	if r := f.run(t, f.bkit, "root/"+name, "wash", name, "--yes"); r.code != 1 || !strings.Contains(r.out+r.err, "from outside") {
 		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
 	}
@@ -190,11 +192,14 @@ func TestWashIsNeverStuck(t *testing.T) {
 		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
 	}
 
-	// With the folder gone too, only Go Kit can close the session. Nothing has begun by then.
+	// With the folder gone too, the record still says which session to close.
 	name += "-two"
 	f.set(t, name, "rex_session_id = \"abc\"\ncleanup = { drop_db = false, remove_gtab = true }")
 	f.git(t, filepath.Join(f.dir, "root/liftoff-app-master"), "worktree", "remove", "--force", filepath.Join(f.dir, "root", name))
-	f.refuses(t, name, "kit reconcile", "state/config.toml")
+	f.write(t, "home/rex.json", `{"sessions":[{"session_id":"abc","label":"x","windows":[]}]}`, 0o600)
+	f.ok(t, f.bkit, "wash", name, "--yes")
+	f.gone(t, name)
+	mustContain(t, f.calls(t), "rex kill abc")
 
 	// A name that `design` would not allow.
 	name = wt + "v1.2_x"

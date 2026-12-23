@@ -7,7 +7,7 @@ namespace bkit
 pub struct Survey { places: Vec<kitcore.Place>, here: str, problem: str = "" }
 
 @derive(Copy, Eq)
-priv enum Page { Menu, Waiting, Place, Flow, Logs, Design, Wash }
+priv enum Page { Menu, Waiting, Place, Flow, Logs, Design, Wash, Open }
 
 pub struct Home {
     page: Page
@@ -26,13 +26,19 @@ pub struct Home {
     wizard: Wizard
     scrub: Scrub
     only: Vec<kitcore.Service>
+    /// Where a worktree can open, and whether Rex is the preferred terminal.
+    targets: Vec<kitcore.OpenTarget>
+    rex: bool = false
+    opener: Opener
+    /// The session only asks which worktree; the command does the rest.
+    pick_only: bool = false
     /// Where the logs of all worktrees are.
     runs: str
     dir: str
 }
 
 priv fn items() -> Vec<(str, str)> {
-    [("play", "start a worktree"), ("pause", "stop a worktree"), ("restart", "stop and start a worktree"), ("log", "read a worktree's logs"), ("links", "show a worktree's URLs"), ("slots", "show port-slot allocations"), ("design", "create a worktree"), ("wash", "remove a worktree")]
+    [("play", "start a worktree"), ("pause", "stop a worktree"), ("restart", "stop and start a worktree"), ("log", "read a worktree's logs"), ("links", "show a worktree's URLs"), ("slots", "show port-slot allocations"), ("design", "create a worktree"), ("wash", "remove a worktree"), ("open", "open a worktree in an editor, Rex or Herdr")]
 }
 
 /// Opens the menu, or goes straight to `item` when it is not empty. `dir` is the current directory
@@ -43,7 +49,7 @@ pub fn Home.new(item: str, only: Vec<kitcore.Service>, runs: str, dir: str, root
         page: if item.is_empty() { .Menu } else { .Waiting }
         picker: Picker.new("bkit · what do you want to do?", rows)
         item: item.clone(), places: [], early: [], flow: Flow.new(.Play, [], "", []), logs: Logs.new("", ""), wizard: Wizard.new(root), scrub: Scrub.new("")
-        only: only.clone(), runs: runs.clone(), dir: dir.clone()
+        targets: [], opener: Opener.new("open", "", []), only: only.clone(), runs: runs.clone(), dir: dir.clone()
     }
 }
 
@@ -51,6 +57,7 @@ pub fn Home.new(item: str, only: Vec<kitcore.Service>, runs: str, dir: str, root
 pub fn Home.opening(mut h: Home, name: str) -> Option<Ask> {
     if h.page != .Waiting { return .None }
     if h.item == "wash" && !name.is_empty() && h.settle(name) is .Do(ask) { return .Some(ask.clone()) }
+    if h.item == "open" || h.item == "swap" { h.name = name.clone() }
     .Some(h.look())
 }
 
@@ -72,8 +79,15 @@ pub fn Home.key(mut h: Home, k: Key) -> Reply {
                 h.page = .Waiting
                 return .Do(h.look())
             }
+            if h.wizard.done() && k.code == 'o' {
+                h.dir = h.wizard.path()
+                h.item = "open"
+                h.page = .Waiting
+                return .Do(h.look())
+            }
             h.wizard.key(k)
         }
+        .Open => h.opener.key(k)
         .Logs => h.logs.key(k)
         .Wash => h.scrub.key(k)
         .Menu | .Place => match h.picker.key(k) {
@@ -133,6 +147,7 @@ priv fn Home.arrive(mut h: Home, s: Survey) -> Reply {
         h.flow = Flow.new(job, h.places, here, if job == .Play { default_services(false) } else { [] })
         return if h.flow.opening() is .Some(ask) { Reply.Do(ask.clone()) } else { .Redraw }
     }
+    if (h.item == "open" || h.item == "swap") && !h.name.is_empty() { return h.settle(h.name.clone()) }
     // The first look at a worktree to remove is always a choice, never the current directory.
     if h.item == "wash" { h.places = [p.clone() for p in s.places if p.name != "master"] }
     else if !here.is_empty() { return h.settle(here) }
@@ -150,11 +165,24 @@ priv fn Home.settle(mut h: Home, name: str) -> Reply {
         h.scrub = Scrub.new(name)
         return .Do(Ask.Scan { name: name.clone(), here: h.dir.clone() })
     }
+    if (h.item == "open" || h.item == "swap") && !h.pick_only { return h.offer() }
     if h.item != "log" { return .Quit }
     h.page = .Logs
     h.logs = Logs.new(name, std.path.join(h.runs, name))
     if !h.only.is_empty() { h.logs.on = [h.only.contains(s) for s in h.logs.services] }
     .Do(Ask.Follow { name: name.clone() })
+}
+
+/// Asks where to open the chosen worktree, unless there is nothing to ask.
+priv fn Home.offer(mut h: Home) -> Reply {
+    h.opener = Opener.new(h.item, h.name, h.targets)
+    // Straight after `design`, Rex needs no question: the new session starts in its simple layout.
+    let new = h.wizard.done()
+    let only = if new && h.rex { [t.clone() for t in h.targets if t.kind == .Rex] } else { [] }
+    if !new && only.is_empty() { if kitcore.lone_editor(h.targets) is .Some(one) { only = [one.clone()] } }
+    if !only.is_empty() { h.opener.chosen = .Some(only[0].clone()); return .Quit }
+    h.page = .Open
+    .Redraw
 }
 
 pub fn Home.lines(mut h: Home, now: u64, width: u64, height: u64) -> Vec<Vec<Bit>> {
@@ -165,7 +193,18 @@ pub fn Home.lines(mut h: Home, now: u64, width: u64, height: u64) -> Vec<Vec<Bit
         .Flow => { h.flow.clock(now); h.flow.lines(std.path.join(h.runs, h.flow.name), width, height) }
         .Logs => h.logs.lines(width, height)
         .Wash => h.scrub.lines(now, width)
+        .Open => h.opener.picker.lines(width, height)
     }
+}
+
+test "open goes from the menu to the places of one worktree" {
+    let h = at_home("")
+    h.targets = [kitcore.OpenTarget { name: "Zed", desc: "" }, kitcore.OpenTarget { name: "Rex workspace", desc: "", kind: .Rex }]
+    assert h.key(Key { code: '9' }) is .Do(.Survey { .. })
+    assert h.hear(News.Surveyed(Survey { places: spots(), here: "otter" })) is .Redraw
+    assert text_of_lines(h.lines(0, 80, 24)).contains("where to open otter")
+    assert h.key(Key { code: '2' }) is .Quit
+    assert h.opener.chosen is .Some(t) && t.kind == .Rex
 }
 
 priv fn at_home(item: str) -> Home { Home.new(item, [], "/run", "/w", "/w") }
