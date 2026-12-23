@@ -16,8 +16,7 @@ pub struct Logs {
     below: u64 = 0
     search: tui.TextInputState
     services: Vec<kitcore.Service>
-    on: Vec<bool>
-    at: u64 = 0
+    ticks: Ticks
     /// Rows on screen at the last draw, for page keys.
     page: u64 = 20
 }
@@ -25,7 +24,7 @@ pub struct Logs {
 priv const KEEP: u64 = 5000
 
 pub fn Logs.new(name: str, dir: str) -> Logs {
-    Logs { name: name.clone(), dir: dir.clone(), entries: [], search: tui.TextInputState.single_line(), services: kitcore.all_services(), on: [true for _ in kitcore.all_services()] }
+    Logs { name: name.clone(), dir: dir.clone(), entries: [], search: tui.TextInputState.single_line(), services: kitcore.all_services(), ticks: Ticks { on: [true for _ in kitcore.all_services()] } }
 }
 
 /// A log line without escape codes, and with tabs widened.
@@ -53,7 +52,7 @@ pub fn Logs.hear(mut g: Logs, news: News) -> Reply {
 }
 
 priv fn Logs.shows(g: Logs, s: kitcore.Service) -> bool {
-    for i in 0..g.services.len() { if g.services[i] == s { return g.on[i] } }
+    for i in 0..g.services.len() { if g.services[i] == s { return g.ticks.on[i] } }
     true
 }
 
@@ -87,12 +86,7 @@ pub fn Logs.key(mut g: Logs, k: Key) -> Reply {
         }
         .Filter => {
             if k.code == terminal.KEY_ESCAPE || k.code == terminal.KEY_ENTER || k.code == 't' { g.mode = .Browse }
-            else if k.is_up() { if g.at > 0 { g.at = g.at - 1 } }
-            else if k.is_down() { if g.at + 1 < g.services.len() { g.at = g.at + 1 } }
-            else if k.code == ' ' || k.code == terminal.KEY_TAB { g.on[g.at] = !g.on[g.at] }
-            else if k.code == 'a' { for x in mut g.on { x = true } }
-            else if k.code == 'n' { for x in mut g.on { x = false } }
-            else { return .Nothing }
+            else if !g.ticks.key(k) { return .Nothing }
             g.below = 0
             g.follow = true
         }
@@ -124,7 +118,9 @@ pub fn Logs.lines(mut g: Logs, width: u64, height: u64) -> Vec<Vec<Bit>> {
         .Filter => {
             let panel: Vec<Vec<Bit>> = []
             for i in 0..g.services.len() {
-                panel.push([strong(if i == g.at { "> " } else { "  " }, .Accent), inked(if g.on[i] { "[x] " } else { "[ ] " }, if g.on[i] { .Ok } else { .Text }), inked(g.services[i].label(), .Text)])
+                let row = tick_row(i == g.ticks.at, g.ticks.on[i])
+                row.push(inked(g.services[i].label(), .Text))
+                panel.push(row)
             }
             for l in footer([hint("space", "tick"), hint("a/n", "all/none"), hint("enter", "close")], width) { panel.push(l.clone()) }
             panel
@@ -134,7 +130,7 @@ pub fn Logs.lines(mut g: Logs, width: u64, height: u64) -> Vec<Vec<Bit>> {
     let all = g.visible()
     let head: Vec<Bit> = [strong("bkit log · ${g.name}", .Accent), inked(if g.follow { "  auto-scroll on" } else { "  auto-scroll off" }, if g.follow { .Ok } else { .Dim }), inked("  ${all.len()} lines", .Dim)]
     if !g.search.is_empty() && g.mode != .Search { head.push(inked("  search: ${g.search.text()}", .Warn)) }
-    let hidden = [x for x in g.on if !x].len()
+    let hidden = [x for x in g.ticks.on if !x].len()
     if hidden > 0 { head.push(inked("  ${hidden} hidden", .Warn)) }
     let out: Vec<Vec<Bit>> = [head, []]
     let end = if all.len() > g.below { all.len() - g.below } else { all.len() }

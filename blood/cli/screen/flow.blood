@@ -21,9 +21,8 @@ pub struct Flow {
     adopted: bool = true
     /// The choose screen's services, which of them are ticked, and which already run.
     services: Vec<kitcore.Service>
-    ticked: Vec<bool>
+    ticks: Ticks
     live: Option<Vec<kitcore.Service>>
-    at: u64 = 0
     tasks: Vec<Task>
     notes: Vec<kitcore.Update>
     owner: Option<(str, i32)>
@@ -60,7 +59,7 @@ pub fn Flow.new(job: Job, places: Vec<kitcore.Place>, name: str, ticks: Vec<kitc
     let title = if job == .Play { "bkit play · pick a worktree to start" } else { "bkit pause · pick a worktree to stop" }
     let f = Flow {
         job, stage: .Pick, picker: place_picker(title, places), places: places.clone(), name: "", slot: 0
-        services: choosable(), ticked: [ticks.contains(s) for s in choosable()], live: .None, tasks: [], notes: [], owner: .None
+        services: choosable(), ticks: Ticks { on: [ticks.contains(s) for s in choosable()] }, live: .None, tasks: [], notes: [], owner: .None
     }
     for p in places { if p.name == name { f.choose(p) } }
     f
@@ -69,7 +68,7 @@ pub fn Flow.new(job: Job, places: Vec<kitcore.Place>, name: str, ticks: Vec<kitc
 priv fn Flow.choose(mut f: Flow, p: kitcore.Place) {
     f.name = p.name.clone()
     f.live = .None
-    f.at = 0
+    f.ticks.at = 0
     f.adopted = p.slot.is_some()
     f.slot = p.slot ?? 0
     if f.adopted || f.job == .Play {
@@ -97,7 +96,7 @@ pub fn Flow.skip_choice(mut f: Flow) -> Option<Ask> {
 
 priv fn Flow.go(mut f: Flow) -> Ask {
     let picked: Vec<kitcore.Service> = []
-    for i in 0..f.services.len() { if f.ticked[i] { picked.push(f.services[i]) } }
+    for i in 0..f.services.len() { if f.ticks.on[i] { picked.push(f.services[i]) } }
     let all = kitcore.ordered(picked)
     if f.job == .Pause && f.live is .Some(live) { all = [s for s in all if live.contains(s)] }
     f.tasks = [Task { service: s, step: .None, url: "", reason: "" } for s in all]
@@ -151,12 +150,8 @@ pub fn Flow.key(mut f: Flow, k: Key) -> Reply {
 }
 
 priv fn Flow.choose_key(mut f: Flow, k: Key) -> Reply {
-    if k.is_up() { if f.at > 0 { f.at = f.at - 1 } }
-    else if k.is_down() { if f.at + 1 < f.services.len() { f.at = f.at + 1 } }
-    else if k.code == ' ' || k.code == terminal.KEY_TAB { f.ticked[f.at] = !f.ticked[f.at] }
-    else if k.code == 'a' { for x in mut f.ticked { x = true } }
-    else if k.code == 'n' { for x in mut f.ticked { x = false } }
-    else if k.code == terminal.KEY_ESCAPE { f.cancelled = true; return .Quit }
+    if f.ticks.key(k) { return .Redraw }
+    if k.code == terminal.KEY_ESCAPE { f.cancelled = true; return .Quit }
     else if k.code == terminal.KEY_BACKSPACE { f.stage = .Pick }
     else if k.code == terminal.KEY_ENTER {
         // Before the first look there is nothing to compare the ticks with.
@@ -173,7 +168,7 @@ priv fn Flow.chosen(f: Flow) -> u64 {
     let n: u64 = 0
     for i in 0..f.services.len() {
         let counts = f.job == .Play || (if f.live is .Some(live) { live.contains(f.services[i]) } else { false })
-        if f.ticked[i] && counts { n = n + 1 }
+        if f.ticks.on[i] && counts { n = n + 1 }
     }
     n
 }
@@ -183,7 +178,7 @@ pub fn Flow.hear(mut f: Flow, news: News) -> Reply {
         .Live(live) => {
             f.live = .Some(live.clone())
             // Pausing starts from everything that runs.
-            if f.job == .Pause && f.ticked.contains(true) == false { f.ticked = [live.contains(s) for s in f.services] }
+            if f.job == .Pause && !f.ticks.on.contains(true) { f.ticks.on = [live.contains(s) for s in f.services] }
         }
         .Steps(all) => {
             for u in all {
@@ -272,7 +267,10 @@ pub fn Flow.lines(f: Flow, logs: str, width: u64, height: u64) -> Vec<Vec<Bit>> 
             for i in 0..f.services.len() {
                 let s = f.services[i]
                 let state = match f.live { .None => inked("…", .Dim), .Some(live) => if live.contains(s) { inked("● running", .Ok) } else { inked("○ stopped", .Dim) } }
-                out.push([strong(if i == f.at { "> " } else { "  " }, .Accent), inked(if f.ticked[i] { "[x] " } else { "[ ] " }, if f.ticked[i] { .Ok } else { .Text }), Bit { text: fit(s.label(), 17), ink: .Text, bold: i == f.at }, state])
+                let row = tick_row(i == f.ticks.at, f.ticks.on[i])
+                row.push(Bit { text: fit(s.label(), 17), ink: .Text, bold: i == f.ticks.at })
+                row.push(state)
+                out.push(row)
             }
             hints = [hint("↑/↓", "move"), hint("space", "tick"), hint("a/n", "all/none"), hint("enter", if f.job == .Play { "start" } else { "stop" }), hint("backspace", "back"), hint("esc", "cancel")]
         }

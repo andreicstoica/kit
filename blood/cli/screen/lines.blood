@@ -37,6 +37,11 @@ test "a cut never exceeds its width" {
     assert cells(shorten("🎨 contact-tour", 8)) == 8
 }
 
+/// The start of a row that can be ticked: the cursor, then the box.
+priv fn tick_row(here: bool, on: bool) -> Vec<Bit> {
+    [strong(if here { "> " } else { "  " }, .Accent), inked(if on { "[x] " } else { "[ ] " }, if on { .Ok } else { .Text })]
+}
+
 /// A keyboard hint such as `enter start`.
 priv struct Hint { key: str, does: str }
 

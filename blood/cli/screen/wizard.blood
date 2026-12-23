@@ -154,7 +154,10 @@ priv fn Wizard.ask_lines(w: Wizard, width: u64) -> Vec<Vec<Bit>> {
     for i in 0..w.choices.len() {
         let l = w.choices[i].label(w.database)
         let here = w.at == i + 1
-        out.push([strong(if here { "> " } else { "  " }, .Accent), inked(if w.on[i] { "[x] " } else { "[ ] " }, if w.on[i] { .Ok } else { .Text }), Bit { text: fit(l.0, 37), ink: .Text, bold: here }, inked(l.1, .Dim)])
+        let row = tick_row(here, w.on[i])
+        row.push(Bit { text: fit(l.0, 37), ink: .Text, bold: here })
+        row.push(inked(l.1, .Dim))
+        out.push(row)
     }
     out.push([])
     for f in footer([hint("enter", "create"), hint("↑/↓", "move"), hint("space", "change"), hint("esc", "cancel")], width) { out.push(f.clone()) }

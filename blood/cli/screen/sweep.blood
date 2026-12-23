@@ -11,8 +11,7 @@ pub struct Sweep {
     rows: Vec<kitcore.Finished>
     stuck: Vec<kitcore.Finished>
     warnings: Vec<str>
-    ticked: Vec<bool>
-    at: u64 = 0
+    ticks: Ticks
     /// Whether enter was pressed once on a choice that something speaks against.
     armed: bool = false
     /// The worktree being washed, and what it is doing.
@@ -24,9 +23,9 @@ pub struct Sweep {
     began: u64 = 0
 }
 
-pub fn Sweep.new(here: str) -> Sweep { Sweep { here: here.clone(), rows: [], stuck: [], warnings: [], ticked: [], done: [] } }
+pub fn Sweep.new(here: str) -> Sweep { Sweep { here: here.clone(), rows: [], stuck: [], warnings: [], ticks: Ticks { on: [] }, done: [] } }
 
-priv fn Sweep.chosen(w: Sweep) -> Vec<kitcore.Finished> { [w.rows[i].clone() for i in 0..w.rows.len() if w.ticked[i]] }
+priv fn Sweep.chosen(w: Sweep) -> Vec<kitcore.Finished> { [w.rows[i].clone() for i in 0..w.rows.len() if w.ticks.on[i]] }
 
 pub fn Sweep.key(mut w: Sweep, k: Key) -> Reply {
     if k.is_interrupt() { return .Quit }
@@ -37,13 +36,11 @@ pub fn Sweep.key(mut w: Sweep, k: Key) -> Reply {
         .Over => if leaves || k.code == terminal.KEY_ENTER { .Quit } else { .Nothing }
         .Pick => {
             if leaves { return .Quit }
-            if k.is_up() { if w.at > 0 { w.at = w.at - 1 } }
-            else if k.is_down() { if w.at + 1 < w.rows.len() { w.at = w.at + 1 } }
-            else if k.code == ' ' || k.code == terminal.KEY_TAB { if !w.rows.is_empty() { w.ticked[w.at] = !w.ticked[w.at] } }
-            else if k.code == 'a' { for x in mut w.ticked { x = true } }
-            else if k.code == 'n' { for x in mut w.ticked { x = false } }
-            else if k.code == terminal.KEY_ENTER && w.ticked.contains(true) { w.stage = .Ask; w.armed = false }
-            else { return .Nothing }
+            if !w.ticks.key(k) {
+                if k.code != terminal.KEY_ENTER || !w.ticks.on.contains(true) { return .Nothing }
+                w.stage = .Ask
+                w.armed = false
+            }
             .Redraw
         }
         .Ask => {
@@ -66,7 +63,7 @@ pub fn Sweep.hear(mut w: Sweep, news: News) -> Reply {
             w.rows = [f.clone() for f in finds.found if f.scan.is_some()]
             w.stuck = [f.clone() for f in finds.found if f.scan.is_none()]
             w.warnings = [s.clone() for s in finds.warnings]
-            w.ticked = [f.safe() for f in w.rows]
+            w.ticks.on = [f.safe() for f in w.rows]
             w.stage = if w.rows.is_empty() { .Over } else { .Pick }
         }
         .Sweeping(name) => { w.current = name.clone(); w.doing = "check it again" }
@@ -167,14 +164,17 @@ pub fn Sweep.lines(mut w: Sweep, now: u64, width: u64, height: u64) -> Vec<Vec<B
             if !w.warnings.is_empty() { body.push([]) }
             for i in 0..w.rows.len() {
                 let f = w.rows[i].clone()
-                body.push([strong(if i == w.at { "> " } else { "  " }, .Accent), inked(if w.ticked[i] { "[x] " } else { "[ ] " }, if w.ticked[i] { .Ok } else { .Text }), Bit { text: marked(f), ink: .Text, bold: i == w.at }, inked("  ${f.why}", .Dim)])
+                let row = tick_row(i == w.ticks.at, w.ticks.on[i])
+                row.push(Bit { text: marked(f), ink: .Text, bold: i == w.ticks.at })
+                row.push(inked("  ${f.why}", .Dim))
+                body.push(row)
                 for l in doubt_lines(f) { body.push(l.clone()) }
-                if i == w.at { focus = body.len() - 1 }
+                if i == w.ticks.at { focus = body.len() - 1 }
             }
             if !w.stuck.is_empty() { body.push([]) }
             for l in stuck_lines(w.stuck) { body.push(l.clone()) }
             // Past the last row, the arrows bring the rest into view.
-            if w.at + 1 == w.rows.len() { focus = body.len() - 1 }
+            if w.ticks.at + 1 == w.rows.len() { focus = body.len() - 1 }
             hints = [hint("↑/↓", "move"), hint("space", "tick"), hint("a/n", "all/none"), hint("enter", "continue"), hint("esc", "cancel")]
         }
         .Ask => {

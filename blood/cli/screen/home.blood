@@ -240,7 +240,7 @@ priv fn Home.settle(mut h: Home, name: str) -> Reply {
     if h.item != "log" { return .Quit }
     h.page = .Logs
     h.logs = Logs.new(name, std.path.join(h.runs, name))
-    if !h.only.is_empty() { h.logs.on = [h.only.contains(s) for s in h.logs.services] }
+    if !h.only.is_empty() { h.logs.ticks.on = [h.only.contains(s) for s in h.logs.services] }
     .Do(Ask.Follow { name: name.clone() })
 }
 
