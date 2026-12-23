@@ -73,20 +73,40 @@ func sorted(report string) string {
 	return strings.Join(lines, "\n")
 }
 
-// withoutHunk takes the viewer of `kit diff`, which bkit does not have, out of Go Kit's report. The
-// fixture always has it, so it counts as one that is fine.
-func withoutHunk(report string) string {
-	report = regexp.MustCompile(`(?m)^✓ hunk .*\n`).ReplaceAllString(report, "")
-	return regexp.MustCompile(`(\d+) ok`).ReplaceAllStringFunc(report, func(s string) string {
-		n, _ := strconv.Atoi(strings.TrimSuffix(s, " ok"))
-		return strconv.Itoa(n-1) + " ok"
+// shared takes out of Go Kit's report what this version leaves out: the viewer of `kit diff`, which
+// the fixture always has, and the advice to install Ghostty on a Mac without it.
+func shared(report string) string {
+	report = without(report, `✓ hunk .*\n`, "ok")
+	return without(report, `⚠ ghostty .*\nfix: .*\n`, "warning")
+}
+
+// without removes the finding that matches, and takes it off the total of its kind.
+func without(report, finding, kind string) string {
+	found := regexp.MustCompile(`(?m)^` + finding)
+	if !found.MatchString(report) {
+		return report
+	}
+	return regexp.MustCompile(`\d+ `+kind).ReplaceAllStringFunc(found.ReplaceAllString(report, ""), func(s string) string {
+		n, _ := strconv.Atoi(strings.TrimSuffix(s, " "+kind))
+		return strconv.Itoa(n-1) + " " + kind
 	})
+}
+
+func TestTheSharedReportLeavesGhosttyAdviceOut(t *testing.T) {
+	t.Parallel()
+	got := shared("✓ git x\n✓ hunk 1\n⚠ ghostty not installed\nfix: brew install --cask ghostty\n⚠ editors none\nfix: zed\n3 ok · 2 warning · 0 failure")
+	if got != "✓ git x\n⚠ editors none\nfix: zed\n2 ok · 1 warning · 0 failure" {
+		t.Error(got)
+	}
+	if kept := "✓ ghostty x\n1 ok · 0 warning · 0 failure"; shared(kept) != kept {
+		t.Error(shared(kept))
+	}
 }
 
 func (f fixture) doctors(t *testing.T) string {
 	t.Helper()
 	want, got := f.run(t, f.kit, "root", "doctor"), f.run(t, f.bkit, "root", "physio")
-	if w, g := withoutHunk(report(want.out)), report(got.out); sorted(w) != sorted(g) || want.code != got.code {
+	if w, g := shared(report(want.out)), report(got.out); sorted(w) != sorted(g) || want.code != got.code {
 		t.Errorf("exit kit=%d bkit=%d\n--- kit\n%s\n--- bkit\n%s", want.code, got.code, w, g)
 	}
 	if strings.Contains(got.out, "\x1b") {
