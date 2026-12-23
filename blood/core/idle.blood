@@ -64,7 +64,7 @@ priv fn idle_state_path() -> str needs { std.sys.Env } { std.path.join(state_dir
 
 priv fn save_watched(all: Vec<Watched>) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
     let path = idle_state_path()
-    try { std.os.replace_file(path, std.bytes.of_str(watched_json(all)).view_of(), .Synced)? } catch {
+    try { replace_private(path, watched_json(all))? } catch {
         std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
     }
 }

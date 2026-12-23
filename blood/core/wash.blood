@@ -167,7 +167,7 @@ priv fn Layout.is_checkout(l: Layout, path: str) -> bool needs { std.sys.Env, st
 /// Looks at everything that belongs to `name`, and changes nothing but the fetched main. Fails when
 /// `bkit` must not remove it. `here` is the current directory.
 pub fn scan_wash(c: Config, l: Layout, name: str, here: str) -> WashScan
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
     let s = removable(c, l, name, here)?
@@ -195,7 +195,7 @@ priv fn removable(c: Config, l: Layout, name: str, here: str) -> WashScan
     let w = c.find(name) ?? Worktree { name: name.clone() }
     let inside = real_path(here)
     let home = real_path(s.path)
-    if has_session(w, s.path)? && (inside == home || inside.starts_with("${home}/")) {
+    if has_session(w, s.path) && (inside == home || inside.starts_with("${home}/")) {
         fail Problem { message: "this would close the terminal it runs in; start it from outside ${name}" }
     }
     s
@@ -203,7 +203,7 @@ priv fn removable(c: Config, l: Layout, name: str, here: str) -> WashScan
 
 /// Whether main could be fetched just now. A slow or missing network makes the answers older, not
 /// wrong.
-pub fn fetch_main(l: Layout) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem } {
+pub fn fetch_main(l: Layout) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
     let log = wash_log()?
     let until = std.sys.Clock.now() + 20_000_000_000
     let fetched = try run_logged(log, l.master, ["git", "fetch", "origin", l.main_branch.clone()], { => std.sys.Clock.now() > until }, { _ => })
@@ -328,7 +328,7 @@ priv fn look_closely(c: Config, l: Layout, name: str) -> WashScan
     if s.branch == l.main_branch { fail Problem { message: "${name} has ${l.main_branch} checked out, which bkit never deletes" } }
 
     s.steps = [.Services]
-    if has_session(w, s.path)? { s.steps.push(.Terminal) }
+    if has_session(w, s.path) { s.steps.push(.Terminal) }
     s.steps.push(.Logs)
     if (w.cleanup_removes_tabs ?? true) && !l.tab_files(c, name).is_empty() { s.steps.push(.Tabs) }
     s.steps.push(.Folder)
@@ -345,10 +345,10 @@ pub fn Layout.tip_of(l: Layout, branch: str) -> Option<str> needs { std.sys.Env,
 }
 
 /// What git and Graphite print. It lies outside the worktree's own run folder, which goes.
-priv fn wash_log() -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
-    make_dirs(state_dir())?
+priv fn wash_log() -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    make_private_dirs(state_dir())?
     let path = std.path.join(state_dir(), "wash.log")
-    if !exists(path) { write_private(path, "")? }
+    keep_private(path)?
     path
 }
 
@@ -410,7 +410,12 @@ priv fn wash_step(c: Config, l: Layout, w: WashScan, seen: WashScan, s: WashStep
     match s {
         .Services => stop_everything(w.name, w.slot, hear)?
         .Terminal => close_workspaces(w.name, w.path)?
-        .Logs => remove_run_dir(w.name)?
+        .Logs => {
+            remove_run_dir(w.name)?
+            // Asked after the sessions were closed, and while the folder is still there to compare.
+            let doubt = import_doubt(w.name, w.path)
+            if !doubt.is_empty() { return [doubt] }
+        }
         .Tabs => { for f in l.tab_files(c, w.name) { remove_file(f)? } }
         .Folder => {
             if w.database is .Some(d) && !d.proven {
@@ -544,7 +549,7 @@ priv fn forget_locked(name: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } 
     let path = config_path()
     try {
         let text = without_worktree(read_file(path)?, name)?
-        std.os.replace_file(path, std.bytes.of_str(text).view_of(), .Synced)?
+        replace_private(path, text)?
     } catch {
         std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
         Problem { message } => fail Problem { message }

@@ -320,11 +320,11 @@ pub fn SelfTest.run(t: SelfTest, k: Clinic) -> str
             // Only the folder that this creates is removed, and only while it is empty.
             let dir = run_dir(".selftest")
             try {
-                std.sys.Fs.make_dir_all(dir)?
+                make_private_dirs(dir)?
                 std.os.rmdir(dir)?
                 ""
             } catch {
-                std.sys.IoError { kind, path: _ } => "${dir}: ${std.sys.IoKind.message(kind)}"
+                Problem { message } => message
                 std.os.Errno { code } => "${dir}: ${std.os.Errno.message(std.os.Errno { code })}"
             }
         }

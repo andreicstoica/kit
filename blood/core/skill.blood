@@ -92,11 +92,16 @@ pub fn install_skill(dir: str, force: bool) -> str needs { std.sys.Env, std.sys.
     let text = skill_text()
     let path = std.path.join(dir, "SKILL.md")
     make_dirs(dir)?
-    if (try std.sys.Fs.lstat(path)) is .Ok(_) {
-        if read_file(path)? == text { return path }
+    if (try std.sys.Fs.lstat(path)) is .Ok(there) {
+        // With `force`, what a link leads to does not matter, and it may lead nowhere.
+        if !(force && there.kind == std.sys.FileKind.Symlink) && read_file(path)? == text { return path }
         if !force { fail Problem { message: "${path} already exists with different content; use --force to replace it" } }
         try {
             std.os.replace_file_bytes_with_mode(std.bytes.of_str(path).view_of(), std.bytes.of_str(text).view_of(), .Synced, 420)?
+            // The replacement took over the old mode, and other users' agents may read skills.
+            let fd = std.os.open(path, std.os.O_RDONLY | std.os.o_nofollow(), 0)?
+            defer std.os.close_quiet(move fd)
+            std.os.fchmod(fd.borrow().raw_fd(), 420)?
         } catch {
             std.os.Errno { code } => fail Problem { message: "replace ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
         }

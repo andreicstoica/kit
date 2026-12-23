@@ -3,7 +3,7 @@ Package {
     name: "bkit"
     version: "0.1.0"
     entry: "bkit.main"
-    ffi: Ffi {}
+    ffi: Ffi { symbols: ["setenv"] }
     deps: [
         Dep { name: "kitcore" }
         Dep { name: "ansi", source: .Blood }

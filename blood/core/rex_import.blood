@@ -78,9 +78,9 @@ priv fn entries_json(all: Vec<(str, str)>) -> str {
 
 priv fn ImportMap.save(m: ImportMap) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
     let path = import_map_path()
-    make_dirs(state_dir())?
+    make_private_dirs(state_dir())?
     let text = "{\n  \"workspaces\": ${entries_json(m.workspaces)},\n  \"tabs\": ${entries_json(m.tabs)},\n  \"panes\": ${entries_json(m.panes)},\n  \"checkouts\": ${entries_json(m.checkouts)}\n}\n"
-    try { std.os.replace_file_bytes_with_mode(std.bytes.of_str(path).view_of(), std.bytes.of_str(text).view_of(), .Synced, 384)? } catch {
+    try { replace_private(path, text)? } catch {
         std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
     }
 }
@@ -234,8 +234,11 @@ priv fn import_space(i: ImportItem, mut m: ImportMap)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
-    put(mut m.checkouts, i.id, i.cwd)
     let session = entry(m.workspaces, i.id)
+    let noted = entry(m.checkouts, i.id) == i.cwd
+    put(mut m.checkouts, i.id, i.cwd)
+    // An import from before Kit noted checkouts lacks this one.
+    if !session.is_empty() && !noted { m.save()? }
     if session.is_empty() {
         let cwd = i.cwd.clone()
         for t in i.tabs { if !t.panes.is_empty() { cwd = t.panes[0].cwd.clone(); break } }
@@ -248,6 +251,7 @@ priv fn import_space(i: ImportItem, mut m: ImportMap)
     }
     let now = read_rex_with(session, true, false)?
     let .Some(at) = by_id(now, session) else { fail Problem { message: "Rex session ${session} for \"${i.label}\" is not in Rex's list" } }
+    if now[at].windows.is_empty() { fail Problem { message: "Rex session ${session} for \"${i.label}\" has no tabs; check it in the Rex app" } }
     for n in 0..i.tabs.len() { import_tab(i.tabs[n], n == 0, i.cwd, now[at], mut m)? }
     record_import(i, session, if i.tabs.is_empty() { "" } else { entry(m.tabs, i.tabs[0].id) })?
 }
@@ -290,6 +294,7 @@ priv fn import_tab(t: ImportTab, first: bool, root: str, s: RexSession, mut m: I
         for w in s.windows {
             if (w.label == t.label || w.label == marker) && !leads_to(m.tabs, w.id) { fail Problem { message: "Rex already has a tab \"${w.label}\" that the import did not record; close or rename it first" } }
         }
+        label = marker.clone()
         let args = "{\"cwd\":${toml_text(panes[0].cwd)},\"marker\":${toml_text(marker)}}"
         let made = import_step("make the Rex tab \"${t.label}\"", s.id, IMPORT_WINDOW_LUA, args)?
         window = text_at(made, "window_id")

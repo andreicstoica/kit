@@ -107,15 +107,19 @@ priv struct RexWindow { id: str, label: str, active: bool, blocks: Vec<str> = []
 
 priv struct RexSession { id: str, label: str, windows: Vec<RexWindow> }
 
-/// Where app bundles keep the CLI. It has moved between Rex releases. `versions` are the installed
-/// server versions, newest first.
-priv fn rex_candidates(home: str, versions: Vec<str>) -> Vec<str> {
+priv fn rex_apps(home: str) -> Vec<str> {
     let apps: Vec<str> = []
     if !home.is_empty() { apps.push("${home}/Applications/Rex.app"); apps.push("${home}/Applications/Rex Beta.app") }
     apps.push("/Applications/Rex.app")
     apps.push("/Applications/Rex Beta.app")
+    apps
+}
+
+/// Where app bundles keep the CLI. It has moved between Rex releases. `versions` are the installed
+/// server versions, newest first.
+priv fn rex_candidates(home: str, versions: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
-    for a in apps {
+    for a in rex_apps(home) {
         out.push("${a}/Contents/Helpers/rex")
         out.push("${a}/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")
     }
@@ -133,17 +137,26 @@ priv fn rex_cli() -> str needs { std.sys.Env, std.sys.Fs } {
     let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
     let versions = [e.name.clone() for e in entries if e.name != "Current" && !e.name.starts_with(".")]
     versions.sort_by { a, b => b.cmp(a) }
-    for p in rex_candidates(home, versions) { if exists(p) { return p.clone() } }
+    for p in rex_candidates(home, versions) { if std.sys.which(p, .AllowScripts).is_some() { return p.clone() } }
     ""
 }
 
 pub fn rex_available() -> bool needs { std.sys.Env, std.sys.Fs } { !rex_cli().is_empty() }
 
+priv const NO_REX: str = "Rex is unavailable: `rex` was not found on PATH and no supported Rex app bundle was found"
+
+/// The installed Rex app whose program is missing, or nothing. Its sessions may be open.
+priv fn rex_without_program() -> str needs { std.sys.Env, std.sys.Fs } {
+    if rex_available() { return "" }
+    for a in rex_apps(std.sys.home_dir() ?? "") { if exists(a) { return a.clone() } }
+    ""
+}
+
 /// One bounded request. Without `autostart`, a read never starts a server as a side effect;
 /// cleanup allows it, so that a closed app does not block it.
 priv fn run_rex(args: Vec<str>, autostart: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
     let cli = rex_cli()
-    if cli.is_empty() { fail Problem { message: "Rex is unavailable: `rex` was not found on PATH and no supported Rex app bundle was found" } }
+    if cli.is_empty() { fail Problem { message: NO_REX.clone() } }
     let argv: Vec<str> = [cli]
     let flagged = autostart
     for a in args {
@@ -224,7 +237,7 @@ priv fn open_rex_locked(name: str, path: str, layout: str) -> str
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
-    if !rex_available() { fail Problem { message: "Rex is unavailable: `rex` was not found on PATH and no supported Rex app bundle was found" } }
+    if !rex_available() { fail Problem { message: NO_REX.clone() } }
     let resolved = resolve_layout(layout)?
     let wanted = unique(resolved.tabs)
     let simple = resolved.name == "simple"
@@ -315,8 +328,10 @@ priv fn open_rex_locked(name: str, path: str, layout: str) -> str
     id
 }
 
-/// Sessions that `migrate rex` made for the checkout at `path`, from its own record of them.
+/// Sessions that `migrate rex` made for the checkout at `path`, from its own record of them. Rex
+/// may have closed them long ago.
 priv fn imported_sessions(path: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    if path.is_empty() { return [] }
     let m = load_import_map()?
     let here = real_path(path)
     let out: Vec<str> = []
@@ -327,29 +342,48 @@ priv fn imported_sessions(path: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs
     out
 }
 
+/// Those that Rex still has and no other worktree records. Fails when that cannot be told. It never
+/// starts Rex, and does not ask it when there is nothing to ask about.
+priv fn live_imports(name: str, path: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let recorded = try imported_sessions(path)
+    let .Ok(ids) = recorded else { fail Problem { message: "cannot tell whether an imported Rex session is open: ${if recorded is .Err(e) { e.message.clone() } else { "" }}; repair or remove ${import_map_path()}" } }
+    if ids.is_empty() { return [] }
+    let app = rex_without_program()
+    // Without Rex, its sessions are gone too.
+    if app.is_empty() && !rex_available() { return [] }
+    let listed = try { parse_rex(run_rex(["ls", "--json"], false)?)? }
+    let .Ok(live) = listed else { fail Problem { message: "cannot tell whether the imported Rex session ${std.text.join(ids, ", ")} is open, because Rex did not answer; open the Rex app and close the session there" } }
+    let c = load_terminal_config()?
+    // A record of another worktree outweighs the import's.
+    [id.clone() for id in ids if by_id(live, id).is_some() && c.other_owner(name, "rex_session_id", id).is_empty()]
+}
+
+/// Why nobody can say whether an imported session of the checkout is still open, or nothing.
+pub fn import_doubt(name: str, path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let live = try live_imports(name, path)
+    if live is .Err(e) { e.message.clone() } else { "" }
+}
+
 /// Kills a session and makes sure that it is gone.
 priv fn kill_rex(id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
     let _ = run_rex(["kill", id.clone()], true)?
     if by_id(parse_rex(run_rex(["ls", "--json"], true)?)?, id).is_some() { fail Problem { message: "Rex session ${id} is still there" } }
 }
 
+/// Closes every imported session that is known to be open, and says at the end which ones stayed.
 priv fn close_imported(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
-    if path.is_empty() { return }
+    if (try live_imports(name, path)) is .Ok(ids) && ids.is_empty() { return }
     let held = lock_workspace("rex:import")?
-    let done = try close_imported_locked(name, path)
-    unlock(move held)
-    done?
-}
-
-priv fn close_imported_locked(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
-    let ids = imported_sessions(path)?
-    if ids.is_empty() { return }
-    let c = load_terminal_config()?
-    let live = read_rex("", true)?
-    for id in ids {
-        // A record of another worktree outweighs the import's.
-        if by_id(live, id).is_some() && c.other_owner(name, "rex_session_id", id).is_empty() { kill_rex(id)? }
+    let failed: Vec<str> = []
+    // One that is in doubt keeps nothing from closing; `import_doubt` tells the user about it.
+    if (try live_imports(name, path)) is .Ok(ids) {
+        for id in ids {
+            let killed = try kill_rex(id)
+            if killed is .Err(e) { failed.push(e.message.clone()) }
+        }
     }
+    unlock(move held)
+    if !failed.is_empty() { fail Problem { message: std.text.join(failed, "\n") } }
 }
 
 /// Closes the session that the config records for `name`, and forgets it once it is gone. Without
@@ -362,10 +396,21 @@ pub fn close_rex(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.
 }
 
 priv fn close_rex_locked(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
-    // Forgetting a session that cannot be reached closes nothing. Keeping the record would block
-    // `wash` for every worktree that once used Rex.
+    let app = rex_without_program()
+    if !app.is_empty() {
+        if load_terminal_config()?.rex_id(name).is_empty() { return }
+        fail Problem { message: "${app} is installed, but its `rex` program was not found; put `rex` on PATH, or remove the app if you no longer use it" }
+    }
+    // Sessions do not outlive Rex. Keeping the record would block `wash` for every worktree that
+    // once used it.
     if !rex_available() { return forget_rex(name)? }
-    close_imported(name, path)?
+    let own = try close_recorded(name)
+    let imported = try close_imported(name, path)
+    if own is .Err(e) { fail Problem { message: "${e.message}${if imported is .Err(i) { "\n${i.message}" } else { "" }}" } }
+    if imported is .Err(e) { fail Problem { message: e.message.clone() } }
+}
+
+priv fn close_recorded(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
     let c = load_terminal_config()?
     let id = c.rex_id(name)
     if id.is_empty() { return }

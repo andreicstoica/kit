@@ -137,7 +137,7 @@ priv fn design_locked(l: Layout, p: DesignPlan, stop: std.sync.WaitFlag, tell: |
     let c = load_config()?
     check_design(c, l, p)?
     if p.database.is_created() && identity_of(database_name(p.name), 0)?.oid != 0 { fail Problem { message: "database ${database_name(p.name)} already exists; choose another name" } }
-    make_dirs(run_dir(p.name))?
+    make_private_dirs(run_dir(p.name))?
     let d = Design { layout: l.clone(), settings: c.settings.clone(), plan: p.clone(), path: l.new_path(p.name), log: std.path.join(run_dir(p.name), "design.log") }
     write_private(d.log, "")?
     let slot: u64 = 0
@@ -289,19 +289,8 @@ pub fn read_file(path: str) -> str needs { std.sys.Fs } fails { Problem } {
     std.text.from_utf8_lossy(into.view_of())
 }
 
-/// Writes a file that only the user can read, because app settings hold passwords and keys.
-priv fn write_private(path: str, text: str) needs { std.sys.Fs } fails { Problem } {
-    try {
-        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 384)?
-        defer std.sys.Fs.close_quiet(move fd)
-        std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?
-    } catch {
-        std.sys.IoError { kind, path: _ } => fail Problem { message: "write ${path}: ${std.sys.IoKind.message(kind)}" }
-    }
-}
-
 /// Copies one settings file, unless master has none or the checkout brought its own.
-priv fn copy_settings(from: str, to: str) needs { std.sys.Fs } fails { Problem } {
+priv fn copy_settings(from: str, to: str) needs { std.sys.Fs, std.os.Libc } fails { Problem } {
     if !exists(from) || exists(to) { return }
     make_dirs(parent_of(to))?
     write_private(to, read_file(from)?)?
@@ -372,7 +361,7 @@ priv fn record_locked(name: str, facts: Vec<(str, str)>) needs { std.sys.Env, st
     let text = if exists(path) { read_file(path)? } else { "schema = 2\n" }
     try {
         for f in facts { text = toml.set_value(text, "${worktree_key(name)}.${f.0}", f.1)? }
-        std.os.replace_file(path, std.bytes.of_str(text).view_of(), .Synced)?
+        replace_private(path, text)?
     } catch {
         std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
         e => fail Problem { message: "edit ${path}: ${std.text.show(e)}" }

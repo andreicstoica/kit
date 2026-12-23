@@ -63,7 +63,7 @@ pub fn find_orphans(c: Config, l: Layout) -> Vec<Orphan>
         }
         if (w.cleanup_removes_tabs ?? true) && !l.tab_files(c, w.name).is_empty() { o.resources.push("gtab") }
         if exists(run_dir(w.name)) { o.resources.push("run state") }
-        if has_session(w, if w.path.is_empty() { l.new_path(w.name) } else { w.path.clone() })? { o.resources.push("terminal session") }
+        if has_session(w, if w.path.is_empty() { l.new_path(w.name) } else { w.path.clone() }) { o.resources.push("terminal session") }
         out.push(o)
     }
     out.sort_by { a, b => a.name.cmp(b.name) }
@@ -102,7 +102,10 @@ priv fn reconcile_locked(l: Layout, name: str, halt: || -> bool, hear: |str| -> 
     let w = c.find(name) ?? Worktree { name: name.clone() }
     go_on(halt)?
     // First, because a session that cannot be closed must keep its record.
-    if o.resources.contains("terminal session") { close_workspaces(name, if w.path.is_empty() { l.new_path(name) } else { w.path.clone() })? }
+    let path = if w.path.is_empty() { l.new_path(name) } else { w.path.clone() }
+    if o.resources.contains("terminal session") { close_workspaces(name, path)? }
+    let doubt = import_doubt(name, path)
+    if !doubt.is_empty() { hear(doubt) }
     go_on(halt)?
     if !o.git_path.is_empty() {
         run_logged(wash_log()?, l.master, ["git", "worktree", "remove", "--force", o.git_path.clone()], { => false }, hear)?
@@ -113,6 +116,6 @@ priv fn reconcile_locked(l: Layout, name: str, halt: || -> bool, hear: |str| -> 
     remove_run_dir(name)?
     if o.resources.contains("gtab") { for f in l.tab_files(c, name) { remove_file(f)? } }
     go_on(halt)?
-    if o.database is .Some(d) { drop_database(l, name, if w.path.is_empty() { l.new_path(name) } else { w.path.clone() }, d, wash_log()?, hear)? }
+    if o.database is .Some(d) { drop_database(l, name, path, d, wash_log()?, hear)? }
     forget_worktree(name)?
 }
