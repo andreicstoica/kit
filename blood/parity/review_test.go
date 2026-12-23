@@ -69,7 +69,7 @@ func TestAdoptKeepsThePlaceInAStack(t *testing.T) {
 func TestReconcileFindsAMovedWorktree(t *testing.T) {
 	t.Parallel()
 	f := repo(t)
-	f.write(t, "bin/psql", "#!/bin/sh\n", 0o755)
+	f.postgres(t)
 	master := filepath.Join(f.dir, "root/liftoff-app-master")
 	name := wt + "orig"
 	dir := f.shared(t, name)
@@ -121,7 +121,7 @@ func TestWashIsNotBlockedByAReusedPID(t *testing.T) {
 func TestOddNamesInTheConfig(t *testing.T) {
 	t.Parallel()
 	f := repo(t)
-	f.write(t, "bin/psql", "#!/bin/sh\n", 0o755)
+	f.postgres(t)
 	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"\n[worktrees.\"zz\\\"odd\"]\nslot = 71\n", 0o600)
 	f.ok(t, f.bkit, "reconcile", "--yes")
 	if strings.Contains(f.read(t, "state/config.toml"), "odd") {

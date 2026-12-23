@@ -102,6 +102,11 @@ func (f fixture) record(t *testing.T, name string) string {
 	return steps(strings.Join(lines, "\n"))
 }
 
+var slotLine = regexp.MustCompile(`(?m)^slot = \d+`)
+
+// anySlot hides the slot. Tests that run side by side see each other's ports as taken.
+func anySlot(record string) string { return slotLine.ReplaceAllString(record, "slot = N") }
+
 func TestDesignLeavesWhatGoLeaves(t *testing.T) {
 	for _, flags := range [][]string{{"--db", "none", "--backend-deps"}, {"--db", "shared"}} {
 		// One at a time: two that probe the same ports at once would skip a slot.

@@ -351,7 +351,7 @@ func TestDBCommand(t *testing.T) {
 			f := deferred(t, name)
 			bin := []string{f.kit, f.bkit}[i]
 			said[i] = normalize(f.ok(t, bin, "db", name, "--mode", mode))
-			had[i] = strings.NewReplacer("database_deferred = false\n", "", f.dir, "DIR").Replace(f.record(t, name)) + f.table(t, name, ".database_identity") + f.databases(t)
+			had[i] = strings.NewReplacer("database_deferred = false\n", "", f.dir, "DIR").Replace(anySlot(f.record(t, name))) + f.table(t, name, ".database_identity") + f.databases(t)
 		}
 		// Go Kit also tells how it copied.
 		if !strings.HasSuffix(said[0], said[1]) || had[0] != had[1] {
