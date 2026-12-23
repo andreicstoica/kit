@@ -62,6 +62,7 @@ type fixture struct {
 
 type result struct {
 	out  string
+	err  string
 	code int
 }
 
@@ -117,14 +118,14 @@ func (f fixture) run(t *testing.T, bin, cwd string, args ...string) result {
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = filepath.Join(f.dir, cwd)
 	cmd.Env = f.env
-	var out bytes.Buffer
-	cmd.Stdout = &out
+	var out, errs bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errs
 	err := cmd.Run()
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
 		t.Fatalf("%s %v: %v", bin, args, err)
 	}
-	return result{out: out.String(), code: cmd.ProcessState.ExitCode()}
+	return result{out: out.String(), err: errs.String(), code: cmd.ProcessState.ExitCode()}
 }
 
 var (

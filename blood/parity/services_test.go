@@ -21,6 +21,18 @@ import (
 // names that no real worktree has.
 const wt = "zz-parity-"
 
+// spare returns slot, or another one when a program on this machine uses one of its ports.
+func spare(slot int) int {
+	for _, base := range []int{3000, 3001, 9000, 9001, 9002} {
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", base+10*slot))
+		if err != nil {
+			return slot - 40
+		}
+		l.Close()
+	}
+	return slot
+}
+
 // services sets up worktrees that can really be started, on the given slots.
 func services(t *testing.T, slots map[string]int) fixture {
 	t.Helper()
@@ -112,7 +124,7 @@ func steps(out string) string {
 func TestPlayAndPauseAcrossBinaries(t *testing.T) {
 	t.Parallel()
 	name := wt + "cross"
-	f := services(t, map[string]int{name: 81})
+	f := services(t, map[string]int{name: spare(81)})
 	var played, paused, records [2]string
 	for i, pair := range [][2]string{{f.kit, f.bkit}, {f.bkit, f.kit}} {
 		played[i] = steps(f.ok(t, pair[0], "play", name, "--only", "app,api,celery"))
@@ -146,7 +158,7 @@ func TestPlayAndPauseAcrossBinaries(t *testing.T) {
 func TestPlayKeepsTheRestOfTheConfig(t *testing.T) {
 	t.Parallel()
 	name := wt + "config"
-	f := services(t, map[string]int{name: 82})
+	f := services(t, map[string]int{name: spare(82)})
 	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"    future_key = \"x\" # note\n", 0o600)
 	before := strings.Split(f.read(t, "state/config.toml"), "\n")
 	f.ok(t, f.bkit, "play", name, "--only", "app")
@@ -169,7 +181,7 @@ func TestPlayKeepsTheRestOfTheConfig(t *testing.T) {
 func TestSimultaneousPlay(t *testing.T) {
 	t.Parallel()
 	a, b := wt+"race-a", wt+"race-b"
-	f := services(t, map[string]int{a: 83, b: 84})
+	f := services(t, map[string]int{a: spare(83), b: spare(84)})
 	var wg sync.WaitGroup
 	for _, bin := range []string{f.kit, f.bkit, f.kit, f.bkit} {
 		for _, name := range []string{a, b} {
@@ -196,7 +208,7 @@ func TestSimultaneousPlay(t *testing.T) {
 func TestServiceThatDiesIsReportedAtOnce(t *testing.T) {
 	t.Parallel()
 	name := wt + "dies"
-	f := services(t, map[string]int{name: 85})
+	f := services(t, map[string]int{name: spare(85)})
 	f.write(t, "root/"+name+"/frontend/app/die", "", 0o644)
 	start := time.Now()
 	r := f.run(t, f.bkit, "root", "play", name, "--only", "app")
@@ -212,7 +224,7 @@ func TestServiceThatDiesIsReportedAtOnce(t *testing.T) {
 func TestStubbornServiceIsKilled(t *testing.T) {
 	t.Parallel()
 	name := wt + "stubborn"
-	f := services(t, map[string]int{name: 86})
+	f := services(t, map[string]int{name: spare(86)})
 	f.write(t, "root/"+name+"/frontend/app/stubborn", "", 0o644)
 	f.ok(t, f.bkit, "play", name, "--only", "app")
 	f.ok(t, f.bkit, "pause", name)
@@ -225,7 +237,7 @@ func TestStubbornServiceIsKilled(t *testing.T) {
 func TestPauseLeavesAReusedPIDAlone(t *testing.T) {
 	t.Parallel()
 	name := wt + "reused"
-	f := services(t, map[string]int{name: 87})
+	f := services(t, map[string]int{name: spare(87)})
 	other := exec.Command("/bin/sleep", "60")
 	other.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := other.Start(); err != nil {
@@ -246,7 +258,7 @@ func TestPauseLeavesAReusedPIDAlone(t *testing.T) {
 func TestPauseLeavesAForeignListenerAlone(t *testing.T) {
 	t.Parallel()
 	name := wt + "foreign"
-	f := services(t, map[string]int{name: 88})
+	f := services(t, map[string]int{name: spare(88)})
 	l, err := net.Listen("tcp", "127.0.0.1:3880")
 	if err != nil {
 		t.Fatal(err)
@@ -261,7 +273,7 @@ func TestPauseLeavesAForeignListenerAlone(t *testing.T) {
 func TestRestart(t *testing.T) {
 	t.Parallel()
 	name := wt + "restart"
-	f := services(t, map[string]int{name: 89})
+	f := services(t, map[string]int{name: spare(89)})
 	cache := filepath.Join(f.dir, "root", name, "frontend/app/node_modules/.vite")
 	if err := os.MkdirAll(cache, 0o755); err != nil {
 		t.Fatal(err)
@@ -281,7 +293,7 @@ func TestRestart(t *testing.T) {
 func TestSharedBrokerNeverGetsASecondWorker(t *testing.T) {
 	t.Parallel()
 	a, b := wt+"shared-a", wt+"shared-b"
-	f := services(t, map[string]int{a: 90, b: 91})
+	f := services(t, map[string]int{a: spare(90), b: spare(91)})
 	f.env = append(f.env, "CELERY_BROKER_URL=amqps://mq.example.com")
 	f.ok(t, f.bkit, "play", a, "--only", "celery")
 	out := f.ok(t, f.bkit, "play", b, "--only", "celery,api")
@@ -295,7 +307,7 @@ func TestSharedBrokerNeverGetsASecondWorker(t *testing.T) {
 func TestUnfinishedDatabaseBlocksBackends(t *testing.T) {
 	t.Parallel()
 	name := wt + "database"
-	f := services(t, map[string]int{name: 92})
+	f := services(t, map[string]int{name: spare(92)})
 	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"    database_deferred = true\n", 0o600)
 	if r := f.run(t, f.bkit, "root", "play", name); r.code != 1 {
 		t.Errorf("exit %d\n%s", r.code, r.out)
@@ -307,7 +319,7 @@ func TestUnfinishedDatabaseBlocksBackends(t *testing.T) {
 
 func TestPauseAllNeedsYes(t *testing.T) {
 	t.Parallel()
-	f := services(t, map[string]int{wt + "all": 93})
+	f := services(t, map[string]int{wt + "all": spare(93)})
 	if r := f.run(t, f.bkit, "root", "pause", "--all"); r.code != 1 {
 		t.Errorf("exit %d without --yes", r.code)
 	}
@@ -326,7 +338,7 @@ func TestPauseAll(t *testing.T) {
 		}
 	}
 	a, b := wt+"every-a", wt+"every-b"
-	f := services(t, map[string]int{a: 94, b: 95})
+	f := services(t, map[string]int{a: spare(94), b: spare(95)})
 	f.ok(t, f.kit, "play", a, "--only", "app,celery")
 	f.ok(t, f.bkit, "play", b, "--only", "api")
 	f.ok(t, f.bkit, "pause", "--all", "--yes")
@@ -342,7 +354,7 @@ func TestPlayWaitsForGoLocks(t *testing.T) {
 		t.Run(lock, func(t *testing.T) {
 			t.Parallel()
 			name := wt + "lock-" + lock
-			f := services(t, map[string]int{name: 79 - i})
+			f := services(t, map[string]int{name: spare(79 - i)})
 			path := filepath.Join(f.dir, "state/config.lock")
 			if lock == "start" {
 				path = filepath.Join(f.dir, "state/workspace-locks", fmt.Sprintf("%x.lock", sha256.Sum256([]byte("start:"+name+":app"))))

@@ -51,7 +51,8 @@ Each one ends with `blood check`, `blood test`, `blood lint`, a build of every b
 | M5 | GUI prototype: worktree list, status, links, start and stop | The window controls fixture worktrees, and you decide whether to continue it |
 | M6 | Git, GitHub, Rex, Herdr (including the `kit-herdr` name), Ghostty and editors. `lineup`, `open`, `focus`, `swap`, `close`, `park`, `resume`, `remote`, `agent` with `install` and `launch`, `enter`, `diff`, `submit`, `rex`, `adopt` and its prompt in `play` | Fake-program tests pass, plus one opt-in live Rex run |
 | M4b | `design`, moved up from M7: the form, and headless with `--db none` and `--db shared`. A failure deletes nothing and leaves a marked worktree for `kit wash` | It leaves the same files, branch and config record as Go Kit, and you approve before the first live run |
-| M7 | `design --db empty` and `--db copy`, `db`, `sync`, `wash`, `reconcile`, `migrate`, `slots renumber`, `idle` with `enable` and `disable`, `doctor`, `setup`, background cleanup | Every Go safety test maps to a named Blood test, and you approve before the first live run |
+| M4c | `wash` for worktrees without a database of their own, moved up from M7. It needs a second enter when work would be lost, and scripts can only wash when none would | Real Graphite on throwaway repositories, the same leftovers as Go Kit, a review by Neon, and `login-fix` as the first live run |
+| M7 | `design --db empty` and `--db copy`, `db`, `sync`, `wash` with a database and `wash --merged`, `reconcile`, `migrate`, `slots renumber`, `idle` with `enable` and `disable`, `doctor`, `setup`, background cleanup | Every Go safety test maps to a named Blood test, and you approve before the first live run |
 | M8 | `update`, installer, release binaries, cutover of the `kit` name and the idle launch agent | Install, update and rollback each rehearsed, then you approve |
 
 ## When to stop
@@ -65,8 +66,8 @@ Pause and decide together if any of these happens:
 `wash` has to clean up at least as well as Go Kit, and better where Git and Graphite disagree:
 
 - Work counts as merged by its content, as in Go Kit, because a merge queue rewrites the commits. Graphite's own idea of what is merged is never proof.
-- Go Kit deletes the Git branch and leaves Graphite's record of it. `bkit` removes the record too.
-- Branches stacked on the deleted one get its parent as their new parent in Graphite. Their commits are not rewritten.
+- Go Kit deletes the Git branch and leaves Graphite's record of it, which `gt` then cannot remove. `bkit` deletes through `gt delete`, which does both.
+- `gt delete` moves branches stacked on the deleted one to its parent, and remembers where the old one ended. A later restack then leaves out commits that a merge queue landed under other IDs. Branches in a worktree keep their commits; Graphite restacks those in none, and the screen says so first.
 - If Graphite is missing or fails, the Git cleanup still finishes, and `bkit` says what is left to do.
 - The tests use the real `gt` on throwaway repositories, with squash, rebase and merge-queue merges, a stack merged from the bottom, and a branch with local work after the merge.
 

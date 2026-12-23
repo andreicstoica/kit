@@ -1,0 +1,178 @@
+/// The `wash` screen: what goes, what would be lost, and then the removal.
+namespace bkit
+
+@derive(Copy, Eq)
+pub enum ScrubStage { Look, Ask, Work, Over }
+
+priv struct Chore { step: kitcore.WashStep, state: Option<kitcore.Step>, line: str }
+
+pub struct Scrub {
+    stage: ScrubStage = .Look
+    name: str
+    scan: Option<kitcore.WashScan> = .None
+    /// Whether enter was pressed once on a worktree with something to lose.
+    armed: bool = false
+    chores: Vec<Chore>
+    notes: Vec<str>
+    problem: str = ""
+    now: u64 = 0
+    began: u64 = 0
+}
+
+pub fn Scrub.new(name: str) -> Scrub { Scrub { name: name.clone(), chores: [], notes: [] } }
+
+pub fn Scrub.key(mut w: Scrub, k: Key) -> Reply {
+    if k.is_interrupt() { return .Quit }
+    match w.stage {
+        .Look => if k.code == terminal.KEY_ESCAPE { .Quit } else { .Nothing }
+        .Work => .Nothing
+        .Over => if k.code == terminal.KEY_ENTER || k.code == terminal.KEY_ESCAPE || k.code == 'q' { .Quit } else { .Nothing }
+        .Ask => {
+            if k.code == terminal.KEY_ESCAPE || k.code == 'q' || k.code == 'n' { return .Quit }
+            if k.code != terminal.KEY_ENTER { return .Nothing }
+            let .Some(s) = w.scan.clone() else { return .Nothing }
+            if !w.armed && !s.losses().is_empty() { w.armed = true; return .Redraw }
+            w.chores = [Chore { step: x, state: .None, line: "" } for x in s.steps]
+            w.stage = .Work
+            .Do(Ask.Wash(s))
+        }
+    }
+}
+
+pub fn Scrub.hear(mut w: Scrub, news: News) -> Reply {
+    match news {
+        .Scanned(s) => { w.scan = .Some(s.clone()); w.stage = .Ask }
+        .Washing(n) => {
+            for i in 0..w.chores.len() {
+                if w.chores[i].step != n.step { continue }
+                w.chores[i].state = .Some(n.state)
+                if !n.line.is_empty() { w.chores[i].line = n.line.clone() }
+            }
+        }
+        .Washed(notes) => { w.notes = [n.clone() for n in notes]; w.stage = .Over }
+        .Trouble(why) => { w.problem = why.clone(); w.stage = .Over }
+        _ => return .Nothing
+    }
+    .Redraw
+}
+
+/// How many changed files to name before the rest becomes a number.
+priv const NAMED: u64 = 6
+
+/// What washing would do, for the screen and for scripts.
+priv fn wash_plan(s: kitcore.WashScan) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = [[inked(s.path, .Text)]]
+    out.push([inked("${if s.branch.is_empty() { "no branch" } else { "branch ${s.branch}" }}${if s.slot > 0 { " · slot ${s.slot}" } else { "" }}", .Dim)])
+    out.push([])
+    let lost = s.losses()
+    for l in lost {
+        out.push([strong("! ", .Warn), inked(l, .Warn)])
+        // The changes come first, so their names follow the first line.
+        if out.len() > 4 { continue }
+        for i in 0..std.num.min(s.changes.len(), NAMED) { out.push([inked("    ${s.changes[i]}", .Dim)]) }
+        if s.changes.len() > NAMED { out.push([inked("    and ${s.changes.len() - NAMED} more", .Dim)]) }
+    }
+    if lost.is_empty() {
+        let why = if s.commits == 0 { "it has no work of its own" } else { "${s.main} has the content of its ${kitcore.count(s.commits, "commit")}" }
+        out.push([strong("✓ ", .Ok), inked("nothing would be lost: no uncommitted changes, and ${why}", .Text)])
+    }
+    if !s.fetched { out.push([inked("  ${s.main} could not be fetched, so this may be out of date", .Warn)]) }
+    out.push([])
+    out.push([inked("The folder, the local branch, its logs and its port slot go. The branch on GitHub stays.", .Text)])
+    if !s.children.is_empty() {
+        out.push([inked("Graphite moves ${std.text.join(s.children, ", ")} onto the branch below.", .Text)])
+        if !s.loose.is_empty() { out.push([inked("It also restacks ${std.text.join(s.loose, ", ")}, which no worktree has checked out.", .Text)]) }
+    }
+    out
+}
+
+priv fn Scrub.chore_lines(w: Scrub) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = []
+    for c in w.chores {
+        out.push([inked("  ", .Text), step_mark(c.state, w.now), inked(" ${c.step.title()}", .Text)])
+        let done = if c.state is .Some(s) { s == .Done } else { false }
+        if !c.line.is_empty() && !done { out.push([inked("      ${c.line}", .Dim)]) }
+    }
+    out
+}
+
+/// The outcome. It is also printed after the screen closes.
+pub fn Scrub.summary(w: Scrub) -> Vec<Vec<Bit>> {
+    if w.stage != .Over { return [[inked("cancelled; nothing was removed", .Warn)]] }
+    if !w.problem.is_empty() {
+        let out: Vec<Vec<Bit>> = [[strong("✗ ${w.name} was not ${if w.chores.is_empty() { "washed" } else { "completely washed" }}", .Err)]]
+        for l in w.problem.lines() { out.push([inked("  ${l}", .Text)]) }
+        return out
+    }
+    let out: Vec<Vec<Bit>> = [[strong("✓ ${w.name} is washed", .Ok)]]
+    for n in w.notes { out.push([inked("  ${n}", .Dim)]) }
+    if w.scan is .Some(s) && s.commits > 0 && !s.branch.is_empty() {
+        out.push([inked("  to get its commits back: git branch ${s.branch} ${s.head[0..std.num.min(s.head.len(), 12)]}", .Dim)])
+    }
+    out
+}
+
+pub fn Scrub.lines(mut w: Scrub, now: u64, width: u64) -> Vec<Vec<Bit>> {
+    w.now = now
+    if w.stage == .Work && w.began == 0 { w.began = now }
+    let heading: Vec<Bit> = [strong("bkit wash · ${w.name}", .Accent)]
+    if w.stage == .Work { heading.push(inked("  ${(now - w.began) / 1_000_000_000}s", .Dim)) }
+    let out: Vec<Vec<Bit>> = [heading, []]
+    let hints: Vec<Hint> = []
+    match w.stage {
+        .Look => {
+            out.push([step_mark(.Some(.Running), now), inked(" checking what would be lost", .Text)])
+            hints = [hint("esc", "cancel")]
+        }
+        .Ask => {
+            if w.scan is .Some(s) { for l in wash_plan(s) { out.push(l.clone()) } }
+            if w.armed { out.push([]); out.push([strong("Press enter again to delete it for good.", .Err)]) }
+            hints = [hint("enter", if w.armed { "delete for good" } else { "wash" }), hint("esc", "cancel")]
+        }
+        .Work => {
+            for l in w.chore_lines() { out.push(l.clone()) }
+            hints = [hint("ctrl+c", "stop after this step")]
+        }
+        .Over => {
+            for l in w.chore_lines() { out.push(l.clone()) }
+            if !w.chores.is_empty() { out.push([]) }
+            for l in w.summary() { out.push(l.clone()) }
+            hints = [hint("enter", "exit")]
+        }
+    }
+    out.push([])
+    for f in footer(hints, width) { out.push(f.clone()) }
+    out
+}
+
+priv fn scanned(changes: Vec<str>) -> kitcore.WashScan {
+    kitcore.WashScan { name: "otter", path: "/w/otter", branch: "otter", head: "0123456789abcdef", changes: changes.clone(), children: [], loose: [], steps: [.Folder, .Branch], commits: 2, landed: .Some(true), fetched: true }
+}
+
+test "one enter washes when nothing is lost, and two when something is" {
+    let w = Scrub.new("otter")
+    assert w.key(Key { code: terminal.KEY_ENTER }) is .Nothing
+    let _ = w.hear(News.Scanned(scanned([])))
+    assert text_of_lines(w.lines(0, 100)).contains("master has the content of its 2 commits")
+    assert w.key(Key { code: terminal.KEY_ENTER }) is .Do(.Wash(_))
+    let _ = w.hear(News.Washed([]))
+    assert text_of_lines(w.summary()).contains("git branch otter 0123456789ab")
+
+    let d = Scrub.new("otter")
+    let _ = d.hear(News.Scanned(scanned(["?? notes.txt"])))
+    assert d.key(Key { code: terminal.KEY_ENTER }) is .Redraw
+    let asked = text_of_lines(d.lines(0, 100))
+    assert asked.contains("1 uncommitted change will be lost") && asked.contains("notes.txt") && asked.contains("enter again")
+    assert d.key(Key { code: 'x' }) is .Nothing
+    assert d.key(Key { code: terminal.KEY_ENTER }) is .Do(.Wash(_))
+}
+
+test "a refusal says why, and leaving early removes nothing" {
+    let w = Scrub.new("otter")
+    let _ = w.hear(News.Trouble("otter has a database of its own"))
+    assert text_of_lines(w.lines(0, 100)).contains("✗ otter was not washed")
+    let e = Scrub.new("otter")
+    let _ = e.hear(News.Scanned(scanned([])))
+    assert e.key(Key { code: terminal.KEY_ESCAPE }) is .Quit
+    assert text_of_lines(e.summary()).contains("nothing was removed")
+}

@@ -132,7 +132,7 @@ func (s *screen) signal(sig syscall.Signal) {
 
 func TestScreensStartAndStop(t *testing.T) {
 	name := wt + "screen"
-	f := services(t, map[string]int{name: 90})
+	f := services(t, map[string]int{name: spare(90)})
 
 	s := f.open(t)
 	s.wait("what do you want to do?")
@@ -167,7 +167,7 @@ func TestScreensStartAndStop(t *testing.T) {
 // The menu and the page it opens share one full-screen session, so the shell never shows between them.
 func TestMenuPagesDoNotFlashTheShell(t *testing.T) {
 	name := wt + "steady"
-	f := services(t, map[string]int{name: 92})
+	f := services(t, map[string]int{name: spare(92)})
 	f.ok(t, f.bkit, "play", name, "--only", "app")
 	for _, c := range []struct{ item, page, leave string }{
 		{"1", "pick a worktree to start", "\x1b"},
@@ -195,7 +195,7 @@ func TestMenuPagesDoNotFlashTheShell(t *testing.T) {
 // Closing the screen in the middle of a stop must still finish it.
 func TestClosingThePauseScreenFinishesTheStop(t *testing.T) {
 	name := wt + "leave"
-	f := services(t, map[string]int{name: 91})
+	f := services(t, map[string]int{name: spare(91)})
 	f.write(t, "root/"+name+"/frontend/app/stubborn", "", 0o644)
 	f.ok(t, f.bkit, "play", name, "--only", "app")
 
@@ -212,7 +212,7 @@ func TestClosingThePauseScreenFinishesTheStop(t *testing.T) {
 
 func TestTakeoverMovesTheWorker(t *testing.T) {
 	a, b := wt+"owner", wt+"taker"
-	f := services(t, map[string]int{a: 88, b: 89})
+	f := services(t, map[string]int{a: spare(88), b: spare(89)})
 	f.env = append(f.env, "CELERY_BROKER_URL=amqps://mq.example.com")
 	f.ok(t, f.bkit, "play", a, "--only", "celery")
 

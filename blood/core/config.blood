@@ -24,6 +24,13 @@ pub struct Worktree {
     database_deferred: bool = false
     /// Go Kit started creating a database and never confirmed it.
     database_uncertain: bool = false
+    /// Go Kit knows exactly which Postgres database belongs to it.
+    database_proven: bool = false
+    /// It has a Rex or Herdr session that Go Kit manages.
+    terminal: bool = false
+    cleanup_pending: bool = false
+    /// What an unfinished cleanup decided about the database.
+    cleanup_drops_database: Option<bool> = .None
 }
 
 pub struct Config {
@@ -65,6 +72,10 @@ pub fn Config.parse(text: str) -> Config fails { toml.Error } {
                 parked: e.value.get_bool("parked") ?? false
                 database_deferred: e.value.get_bool("database_deferred") ?? false
                 database_uncertain: e.value.get("database_create_intent").is_some()
+                database_proven: e.value.get("database_identity").is_some()
+                terminal: !(text_of(e.value, "rex_session_id").is_empty() && text_of(e.value, "herdr_workspace_id").is_empty() && text_of(e.value, "space").is_empty())
+                cleanup_pending: e.value.get_bool("cleanup_pending") ?? false
+                cleanup_drops_database: if e.value.get_table("cleanup") is .Some(k) { k.get_bool("drop_db") } else { .None }
             })
         }
     }
@@ -119,6 +130,9 @@ pub fn touch_last_used(name: str)
     done?
 }
 
+/// The TOML path of a worktree's record.
+priv fn worktree_key(name: str) -> str { if toml.is_valid_bare_key(name) { "worktrees.${name}" } else { "worktrees.\"${name}\"" } }
+
 priv fn touch_locked(name: str)
     needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock }
     fails { Problem }
@@ -127,8 +141,7 @@ priv fn touch_locked(name: str)
     let path = config_path()
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
     try {
-        let key = if toml.is_valid_bare_key(name) { name.clone() } else { "\"$name\"" }
-        let text = toml.set_value(std.sys.Fs.read_text(path)?, "worktrees.${key}.last_used", now)?
+        let text = toml.set_value(std.sys.Fs.read_text(path)?, "${worktree_key(name)}.last_used", now)?
         std.os.replace_file(path, std.bytes.of_str(text).view_of(), .Synced)?
     } catch {
         std.sys.IoError { kind, path: _ } => fail Problem { message: "read ${path}: ${std.sys.IoKind.message(kind)}" },

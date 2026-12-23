@@ -5,6 +5,8 @@ pub struct Checkout {
     path: str = ""
     branch: str = ""
     bare: bool = false
+    /// Someone ran `git worktree lock` on it.
+    locked: bool = false
 }
 
 priv fn base_name(path: str) -> str {
@@ -29,6 +31,8 @@ priv fn parse_checkouts(out: str) -> Vec<Checkout> {
                 all[last].branch = line["branch refs/heads/".len()..line.len()].clone()
             } else if line == "bare" {
                 all[last].bare = true
+            } else if line == "locked" || line.starts_with("locked ") {
+                all[last].locked = true
             }
         }
     }

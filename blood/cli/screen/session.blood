@@ -50,7 +50,8 @@ priv fn session<S: std.Storable>(
     // Without mouse capture the wheel arrives as arrow keys, and text stays selectable.
     let cfg = tui.RunConfig { mouse: false, tick_ms }
     let rt = tui.Runtime.new<News>(80, 24, if d.dark ?? true { .Dark } else { .Light }, terminal.caps_from_env(), cfg)
-    if d.dark.is_none() { rt.set_ground_follow(true) }
+    // Leaves the background to the terminal. Otherwise it is painted in a color of the theme's own.
+    rt.set_ground_follow(true)
     let wake = terminal.WakeChannel.open()
     let waker = wake.waker()
     let news = std.sync.Channel.new<News>(0)
@@ -109,8 +110,8 @@ priv fn run_home(item: str, only: Vec<kitcore.Service>, name: str, d: Desk, p: P
     fails { kitcore.Problem, std.sys.IoError }
 {
     let h = Home.new(item, only, kitcore.run_dir(""), std.sys.cwd()?, d.layout.root)
-    let _ = h.wizard.name.paste(name)
-    let opening = h.opening()
+    if item == "design" { let _ = h.wizard.name.paste(name) }
+    let opening = h.opening(name)
     let end = session(mut h, d, opening, 100,
         { st, v, dark => let a = area(mut v); let now = v.now(); show(mut v, st.lines(now, a.0, a.1), dark) },
         { st, n => st.hear(n) },
@@ -121,6 +122,11 @@ priv fn run_home(item: str, only: Vec<kitcore.Service>, name: str, d: Desk, p: P
     if h.page == .Design && h.wizard.stage != .Ask {
         print(printed(h.wizard.summary(), ink))?
         if !h.wizard.problem.is_empty() { fail kitcore.Problem { message: "bkit design did not finish" } }
+        return
+    }
+    if h.page == .Wash {
+        print(printed(h.scrub.summary(), ink))?
+        if !h.scrub.problem.is_empty() { fail kitcore.Problem { message: "bkit wash did not finish" } }
         return
     }
     if !h.problem.is_empty() { fail kitcore.Problem { message: h.problem.clone() } }

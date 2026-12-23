@@ -53,6 +53,9 @@ func (f fixture) git(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
+// The object IDs in `git worktree list --porcelain`, which differ between fixtures.
+var stampedHead = regexp.MustCompile(`HEAD [0-9a-f]{40}`)
+
 var stamps = regexp.MustCompile(`\d{4}-\d\d-\d\dT[0-9:.]+Z`)
 
 // made describes everything a design leaves behind.

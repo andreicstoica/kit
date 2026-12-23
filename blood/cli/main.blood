@@ -84,6 +84,13 @@ pub enum Command {
         @cli.Command(long: "no-graphite", help: "Do not add the branch to Graphite")
         no_graphite: bool,
     },
+    @cli.Command(help: "Remove a worktree, its branch and its port slot", alias: "rm remove")
+    Wash {
+        @cli.Command(positional: true, help: "Worktree name; leave it out to choose")
+        name: Option<str>,
+        @cli.Command(help: "Do it without asking, but only when no work would be lost")
+        yes: bool,
+    },
     @cli.Command(help: "List worktree names, one per line", hidden: true)
     Names,
     @cli.Command(help: "Show the animations", hidden: true)
@@ -163,6 +170,15 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
                 backend_deps, share_frontend: !no_symlink_frontend, graphite: !no_graphite && kitcore.has_program("gt")
             }
             design(c, l, plan, mode, dry_run, json)?
+        }
+        .Wash { name, yes } => {
+            if name is .Some(n) && n == "master" { fail kitcore.Problem { message: "that is the master checkout, which bkit never removes" } }
+            if !yes && interactive() {
+                if !l.master_is_repo() { fail kitcore.Problem { message: no_master(l) } }
+                return run_home("wash", [], if name is .Some(_) { target(name, l)? } else { "" }, d, p)?
+            }
+            if name is .None { fail kitcore.Problem { message: "which worktree? Use `bkit wash <name>`" } }
+            wash(c, l, target(name, l)?, yes, p)?
         }
         .Names => say(std.text.join(kitcore.known_names(c, l), "\n"))?
         .Gallery => run_gallery(d)

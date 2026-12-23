@@ -1,0 +1,19 @@
+/// `wash` without a screen. It never discards work: that takes the screen.
+namespace bkit
+
+priv fn wash(c: kitcore.Config, l: kitcore.Layout, name: str, yes: bool, p: Paint)
+    needs { Machine, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let s = kitcore.scan_wash(c, l, name, std.sys.cwd()?)?
+    let lost = s.losses()
+    if !yes || !lost.is_empty() { print(printed(wash_plan(s), p))? }
+    if !lost.is_empty() { fail kitcore.Problem { message: "${name} still has work in it, so it was left alone; run `bkit wash ${name}` in a terminal to decide" } }
+    if !yes { fail kitcore.Problem { message: "nothing was removed; add --yes to wash ${name}" } }
+    let notes = kitcore.wash(l, s, { => false }, { move n =>
+        if n.state == .Done { std.sys.Stdio.eprintln("  ✓ ${n.step.title()}") }
+        if n.state == .Failed { std.sys.Stdio.eprintln("  ✗ ${n.step.title()}") }
+    })?
+    for n in notes { say(n)? }
+    say("washed ${name}${if s.commits > 0 { " (its last commit was ${s.head})" } else { "" }}")?
+}
