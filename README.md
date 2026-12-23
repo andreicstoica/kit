@@ -19,7 +19,9 @@ Kit is built for Liftoff's macOS setup and expects the Liftoff repo, so it won't
 curl -fsSL https://raw.githubusercontent.com/andreicstoica/kit/main/install.sh | bash
 ```
 
-This also runs `kit setup`. Open a new terminal and check your tools with `kit doctor`, or [let Claude Code guide you](https://claude.ai/claude-code/onboard/adfUH5YojkA_). You need an Apple silicon Mac with macOS 15 or newer. Older Macs get the last version written in Go.
+**New to Kit?** [Set it up with Claude Code](https://claude.ai/claude-code/onboard/adfUH5YojkA_), which walks you through each step. If that link doesn't open for you, give [ONBOARDING.md](ONBOARDING.md) to any coding agent.
+
+The command also runs `kit setup`. Open a new terminal afterwards and check your tools with `kit doctor`. You need an Apple silicon Mac with macOS 15 or newer. Older Macs get the last version written in Go.
 
 ## Use
 
