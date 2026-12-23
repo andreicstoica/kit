@@ -1,13 +1,15 @@
 /// `wash --merged`, with and without its screen.
 namespace bkit
 
-priv fn run_sweep(d: Desk, p: Paint)
+/// With `known`, what an earlier look found, the screen opens on the choice.
+priv fn run_sweep(d: Desk, known: Option<kitcore.Finds>, p: Paint)
     needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
     let here = std.sys.cwd()?
     let w = Sweep.new(here)
-    let end = session(mut w, d, .Some(Ask.Find { here: here.clone() }), 100,
+    let opening: Option<Ask> = if known is .Some(finds) { let _ = w.hear(News.Found(finds.clone())); .None } else { .Some(Ask.Find { here: here.clone() }) }
+    let end = session(mut w, d, opening, 100,
         { st, v, dark => let a = area(mut v); let now = v.now(); show(mut v, st.lines(now, a.0, a.1), dark) },
         { st, n => st.hear(n) },
         { st, k => st.key(k) })

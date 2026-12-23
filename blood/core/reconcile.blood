@@ -63,7 +63,7 @@ pub fn find_orphans(c: Config, l: Layout) -> Vec<Orphan>
         }
         if (w.cleanup_removes_tabs ?? true) && !l.tab_files(c, w.name).is_empty() { o.resources.push("gtab") }
         if exists(run_dir(w.name)) { o.resources.push("run state") }
-        if w.terminal { o.resources.push("terminal session") }
+        if has_session(w, if w.path.is_empty() { l.new_path(w.name) } else { w.path.clone() })? { o.resources.push("terminal session") }
         out.push(o)
     }
     out.sort_by { a, b => a.name.cmp(b.name) }
@@ -96,7 +96,7 @@ priv fn reconcile_locked(l: Layout, name: str, hear: |str| -> ())
     if !o.kept.is_empty() { fail Problem { message: o.kept.clone() } }
     let w = c.find(name) ?? Worktree { name: name.clone() }
     // First, because a session that cannot be closed must keep its record.
-    if w.terminal { close_workspaces(name, if w.path.is_empty() { l.new_path(name) } else { w.path.clone() })? }
+    if o.resources.contains("terminal session") { close_workspaces(name, if w.path.is_empty() { l.new_path(name) } else { w.path.clone() })? }
     if !o.git_path.is_empty() {
         run_logged(wash_log()?, l.master, ["git", "worktree", "remove", "--force", o.git_path.clone()], { => false }, hear)?
     }

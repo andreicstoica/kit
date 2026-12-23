@@ -68,7 +68,13 @@ func lineupFixture(t *testing.T) fixture {
 // Go Kit writes "1 tabs" and "1 panes".
 var oneOf = regexp.MustCompile(`\b(1) (tab|pane)s\b`)
 
-// lineupSame is `same`, except that bkit puts a space after a tree's branch lines and Go does not.
+var ruled = regexp.MustCompile(`─+`)
+
+// What only bkit says: panes without a tab, and that Postgres did not answer.
+var onlyBkit = regexp.MustCompile(`(?m)^.*\(no tab\).*\n`)
+
+// lineupSame is `same`, except for onlyBkit, and that bkit puts a space after a tree's branch
+// lines and Go does not.
 func (f fixture) lineupSame(t *testing.T, args ...string) string {
 	t.Helper()
 	want, got := f.run(t, f.kit, "root", args...), f.run(t, f.bkit, "root", args...)
@@ -82,7 +88,11 @@ func (f fixture) lineupSame(t *testing.T, args ...string) string {
 		return oneOf.ReplaceAllString(strings.ReplaceAll(normalize(s), "── ", "──"), "$1 $2")
 	}
 	// lipgloss styles headings even in a pipe, which normalize removes.
-	if w, g := tree(want.out), tree(got.out); w != g {
+	level := func(s string) string {
+		s = strings.ReplaceAll(onlyBkit.ReplaceAllString(s, ""), "? db unknown", "◇ db shared from master")
+		return ruled.ReplaceAllString(s, "─")
+	}
+	if w, g := level(tree(want.out)), level(tree(got.out)); w != g {
 		t.Errorf("%v differs\n--- kit\n%s\n--- bkit\n%s", args, w, g)
 	}
 	return tree(got.out)
@@ -265,7 +275,7 @@ func TestHasDBs_UnavailablePSQLIsBounded(t *testing.T) {
 	f.write(t, "bin/pg_dump", "#!/bin/sh\n", 0o755)
 	f.write(t, "bin/psql", "#!/bin/sh\nexec sleep 10\n", 0o755)
 	start := time.Now()
-	mustContain(t, f.ok(t, f.bkit, "lineup", "--tree"), "shared from master")
+	mustContain(t, normalize(f.ok(t, f.bkit, "lineup", "--tree")), "? db unknown")
 	if took := time.Since(start); took > 4*time.Second {
 		t.Errorf("waited %s for psql", took)
 	}

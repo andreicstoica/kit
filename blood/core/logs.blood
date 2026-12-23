@@ -27,6 +27,18 @@ pub fn open_tails(name: str, services: Vec<Service>) -> Vec<Tail> needs { std.sy
     out
 }
 
+/// Creates the logs that a first `play` will write, so that readers can open them before it. Lines
+/// that are already there stay.
+pub fn prepare_logs(name: str) needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    make_dirs(run_dir(name))?
+    for s in all_services() {
+        let path = run_path(name, s, "log")
+        try { std.sys.Fs.close_quiet(move std.sys.Fs.open(path, .Append)?) } catch {
+            std.sys.IoError { kind, path: _ } => fail Problem { message: "create ${path}: ${std.sys.IoKind.message(kind)}" }
+        }
+    }
+}
+
 /// The complete lines written since the last call, at most one chunk at a time. A log that got
 /// shorter was cleared, so reading starts over.
 pub fn Tail.poll(mut t: Tail) -> Vec<LogLine> needs { std.sys.Fs } {

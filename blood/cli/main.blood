@@ -13,6 +13,9 @@ pub enum SlotsAction { Renumber }
 @derive(cli.Value)
 pub enum CompletionShell { Zsh, Bash, Fish }
 
+@derive(cli.Value)
+pub enum IdleAction { Enable, Disable }
+
 @derive(cli.Command)
 @cli.Command(name: "bkit", about: "Run every Liftoff branch at once", version: "0.1.0")
 pub enum Command {
@@ -71,6 +74,8 @@ pub enum Command {
         follow: bool,
         @cli.Command(help: "Print the lines instead of opening the viewer")
         plain: bool,
+        @cli.Command(help: "Do not fail when nothing has started yet; wait for its logs")
+        wait: bool,
         @cli.Command(long: "delete-all", help: "Empty every log instead; needs --yes")
         delete_all: bool,
         @cli.Command(help: "Confirm --delete-all")
@@ -114,6 +119,13 @@ pub enum Command {
         yes: bool,
         @cli.Command(help: "Choose among the worktrees whose work has landed or whose pull request was closed")
         merged: bool,
+    },
+    @cli.Command(help: "Run `gt sync` in master, migrate its database, then offer to wash what has landed")
+    Sync {
+        @cli.Command(long: "no-tear", help: "Do not look for worktrees to wash")
+        no_tear: bool,
+        @cli.Command(long: "no-migrate", help: "Leave master's database as it is")
+        no_migrate: bool,
     },
     @cli.Command(help: "Clean config records left by removed worktrees, and drop their own databases; branches are kept")
     Reconcile {
@@ -230,6 +242,17 @@ pub enum Command {
         @cli.Command(help: "Show only parked worktrees")
         parked: bool,
     },
+    @cli.Command(help: "Show which worktrees nobody uses, or pause them automatically")
+    Idle {
+        @cli.Command(positional: true, help: "enable or disable the monitor, which checks every five minutes")
+        action: Option<IdleAction>,
+        @cli.Command(default: "2h", help: "How long nothing may have happened, such as 90m")
+        after: str,
+        @cli.Command(help: "Remember what was seen, and stop the services of worktrees unused for that long")
+        apply: bool,
+        @cli.Command(help: "Print the details as JSON")
+        json: bool,
+    },
     @cli.Command(help: "List worktree names, one per line", hidden: true)
     Names,
     @cli.Command(help: "Show the animations", hidden: true)
@@ -329,7 +352,7 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
         .Wash { name, yes, merged } => {
             if merged {
                 if name.is_some() { fail kitcore.Problem { message: "--merged takes no name" } }
-                if !yes && interactive() { return run_sweep(d, p)? }
+                if !yes && interactive() { return run_sweep(d, .None, p)? }
                 return sweep(c, l, yes, p)?
             }
             if name is .Some(n) && n == "master" { fail kitcore.Problem { message: "that is the master checkout, which bkit never removes" } }
@@ -359,7 +382,17 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
             if interactive() { return run_lineup(tree, remote, parked, d, p)? }
             lineup_text(c, l, tree, remote, parked, p)?
         }
+        .Sync { no_tear, no_migrate } => sync(c, l, no_tear, no_migrate, d, p)?
         .Reconcile { yes } => reconcile(c, l, yes, p)?
+        .Idle { action, after, apply, json } => {
+            if action.is_some() && (apply || json) { fail kitcore.Problem { message: "enable and disable take no --apply or --json" } }
+            let span = kitcore.parse_span(after)?
+            match action {
+                .Some(.Enable) => idle_enable(span)?
+                .Some(.Disable) => idle_disable()?
+                .None => idle(l, span, apply, json)?
+            }
+        }
         .Names => say(std.text.join(kitcore.known_names(c, l), "\n"))?
         .Gallery => run_gallery(d)
         .Play { name, only, no_celery } => {
@@ -390,14 +423,17 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
             if named(name, "submit", d)? is .Some(who) { submit(c, l, who, stack, draft, no_edit)? }
         }
         .Restart { name, only, keep_cache } => { if named(name, "restart", d)? is .Some(who) { restart(c, l, who, only ?? "", keep_cache, p)? } }
-        .Log { name, only, lines, follow, plain, delete_all, yes } => {
+        .Log { name, only, lines, follow, plain, wait, delete_all, yes } => {
             if !delete_all && !follow && !plain && interactive() {
                 let asked = kitcore.parse_services(only ?? "")?
                 if name.is_none() { return run_home("log", asked, "", "", d, p)? }
                 return run_logs(target(name, l)?, asked, d)
             }
             let who = target(name, l)?
-            if !delete_all { return log(who, only ?? "", lines, follow, p)? }
+            if !delete_all {
+                if wait { kitcore.prepare_logs(who)? }
+                return log(who, only ?? "", lines, follow || (wait && !plain), p)?
+            }
             if !yes { fail kitcore.Problem { message: "this empties every log of ${who}; add --yes to go ahead" } }
             say("cleared ${kitcore.clear_logs(who)?} log file(s)")?
         }

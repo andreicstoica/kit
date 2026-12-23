@@ -58,9 +58,16 @@ priv fn first_line(s: str) -> str { s.split("\n")[0].clone() }
 
 priv fn home() -> str needs { std.sys.Env } { std.sys.home_dir() ?? "/" }
 
-priv fn has_app(app: str) -> bool needs { std.sys.Env, std.sys.Fs } {
-    exists(std.path.join("/Applications", app)) || exists(std.path.join(std.path.join(home(), "Applications"), app))
+/// Where an app is installed, or nothing.
+priv fn app_path(app: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for dir in ["/Applications", std.path.join(home(), "Applications")] {
+        let path = std.path.join(dir, app)
+        if exists(path) { return .Some(path) }
+    }
+    .None
 }
+
+priv fn has_app(app: str) -> bool needs { std.sys.Env, std.sys.Fs } { app_path(app).is_some() }
 
 priv fn brew_binary() -> Option<str> needs { std.sys.Fs } {
     for p in ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"] {
@@ -127,11 +134,15 @@ pub fn Check.run(c: Check, k: Clinic) -> Finding needs { std.sys.Env, std.sys.Fs
             ok("postgres", "${printed_by(["psql", "--version"])}  reachable on :5432")
         }
         .Ghostty => {
-            if has_app("Ghostty.app") { return ok("ghostty", "/Applications/Ghostty.app") }
+            if app_path("Ghostty.app") is .Some(p) { return ok("ghostty", p) }
             warn("ghostty", "not installed", "brew install --cask ghostty")
         }
         .Herdr => {
-            if !has_program("herdr") { return warn("herdr", "not installed; `bkit open` and `bkit focus` need Herdr", "brew install herdr") }
+            if !has_program("herdr") {
+                let chosen = try workspace_backend()
+                if chosen is .Ok(b) && b == .Rex { return Finding { health: .Skip, name: "herdr", detail: "not installed" } }
+                return warn("herdr", "not installed; `bkit open` and `bkit focus` need Herdr", "brew install herdr")
+            }
             ok("herdr", first_line(printed_by(["herdr", "--version"])))
         }
         .Rex => check_rex()

@@ -6,9 +6,6 @@
 /// creation that was never confirmed is neither used nor dropped.
 namespace kitcore
 
-/// Master's database, which is the source of every copy and never dropped.
-priv const MASTER_DATABASE: str = "liftoff"
-
 /// How long Postgres may take to answer a question. A server that is still writing a copy is slow.
 priv const ANSWER_NS: u64 = 20_000_000_000
 /// The same for progress, which can be left out.

@@ -15,7 +15,8 @@ import (
 // Worktrees with a database of their own. Subtests and comments carry the names of the Go tests
 // whose cases they are.
 
-func (f fixture) knob(t *testing.T, name, value string) {
+// server sets how the fake Postgres behaves.
+func (f fixture) server(t *testing.T, name, value string) {
 	t.Helper()
 	f.write(t, "home/"+name, value, 0o600)
 }
@@ -146,10 +147,10 @@ func TestDesignRefusesBeforeItMakesAnything(t *testing.T) {
 	refuse("already exists", name)
 	refuse("already registered", wt+"old")
 	refuse("too long", strings.Repeat("a", 56))
-	f.knob(t, "no-permission", "")
+	f.server(t, "no-permission", "")
 	refuse("pg_control_system", wt+"new")
 	f.unknob(t, "no-permission")
-	f.knob(t, "server-down", "")
+	f.server(t, "server-down", "")
 	refuse("Postgres did not answer", wt+"new")
 }
 
@@ -185,7 +186,7 @@ func TestUncertainDatabaseIsNeverUsedOrDropped(t *testing.T) {
 				f.ok(t, f.bkit, "design", name, "--db", "none")
 				args = []string{"db", name, "--mode", "empty"}
 			}
-			f.knob(t, "connection-lost", "")
+			f.server(t, "connection-lost", "")
 			f.fails(t, "never confirmed", args...)
 			f.unknob(t, "connection-lost")
 			if f.table(t, name, ".database_create_intent") == "" || f.table(t, name, ".database_identity") != "" {
@@ -225,14 +226,14 @@ func TestOwnedDatabaseHasToBeTheSameOne(t *testing.T) {
 		name, why string
 		change    func(t *testing.T, f fixture, db string)
 	}{
-		{"cluster", "another Postgres server", func(t *testing.T, f fixture, _ string) { f.knob(t, "cluster", "42") }},
+		{"cluster", "another Postgres server", func(t *testing.T, f fixture, _ string) { f.server(t, "cluster", "42") }},
 		{"database", "no longer the database", func(t *testing.T, f fixture, db string) { f.database(t, db, 999) }},
 		{"renamed", "was renamed", func(t *testing.T, f fixture, db string) {
 			if err := os.Rename(filepath.Join(f.dir, "home/databases", db), filepath.Join(f.dir, "home/databases/liftoff_zz_parity_other")); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"permission", "pg_control_system", func(t *testing.T, f fixture, _ string) { f.knob(t, "no-permission", "") }},
+		{"permission", "pg_control_system", func(t *testing.T, f fixture, _ string) { f.server(t, "no-permission", "") }},
 		{"incomplete", "is incomplete", func(t *testing.T, f fixture, _ string) {
 			f.write(t, "state/config.toml", strings.Replace(f.read(t, "state/config.toml"), "oid = 500", "oid = 0", 1), 0o600)
 		}},
@@ -258,7 +259,7 @@ func TestOwnedDatabaseHasToBeTheSameOne(t *testing.T) {
 		t.Parallel()
 		name := wt + "swap"
 		f := owner(t, name)
-		f.knob(t, "swap-before-drop", owned(name))
+		f.server(t, "swap-before-drop", owned(name))
 		f.refuses(t, name, "ownership changed", "home/databases/"+owned(name))
 		mustContain(t, f.table(t, name, ".database_identity"), "oid = 500")
 		if !regexp.MustCompile(`psql DO \$kit\$.* ;; DROP DATABASE`).MatchString(f.asked()) {
@@ -273,7 +274,7 @@ func TestCopyNeverDumpsWithoutPermission(t *testing.T) {
 	name := wt + "copy"
 	f := repo(t)
 	f.postgres(t)
-	f.knob(t, "source-busy", "")
+	f.server(t, "source-busy", "")
 	out := f.fails(t, "--allow-pg-dump", "design", name, "--db", "copy")
 	mustContain(t, out, "accessed by other users")
 	mustContain(t, out, "bkit wash "+name)
@@ -304,13 +305,13 @@ func TestFailedDesignKeepsItsDatabaseUntilWash(t *testing.T) {
 			name := wt + "half"
 			f := repo(t)
 			f.postgres(t)
-			f.knob(t, "source-busy", "")
+			f.server(t, "source-busy", "")
 			switch c.name {
 			case "restore":
-				f.knob(t, "restore-fails", "")
-				f.knob(t, "dump-hangs", "")
+				f.server(t, "restore-fails", "")
+				f.server(t, "dump-hangs", "")
 			case "dump":
-				f.knob(t, "dump-fails", "")
+				f.server(t, "dump-fails", "")
 			case "deps":
 				f.write(t, "bin/uv", "#!/bin/sh\nexit 3\n", 0o755)
 			}
@@ -328,7 +329,7 @@ func TestFailedDesignKeepsItsDatabaseUntilWash(t *testing.T) {
 				mustContain(t, f.table(t, name, ""), "database_deferred = true")
 			}
 
-			f.knob(t, "drop-fails", "")
+			f.server(t, "drop-fails", "")
 			f.refuses(t, name, "Close what is still connected", "home/databases/"+owned(name))
 			mustContain(t, f.table(t, name, ".database_identity"), testCluster)
 			f.unknob(t, "drop-fails")
@@ -363,7 +364,7 @@ func TestDBCommand(t *testing.T) {
 	f.fails(t, "--mode empty or --mode copy", "db", name, "--mode", "shared")
 	f.fails(t, "requires --mode copy", "db", name, "--mode", "empty", "--allow-pg-dump")
 	f.fails(t, "not registered", "db", wt+"ghost", "--mode", "empty")
-	f.knob(t, "source-busy", "")
+	f.server(t, "source-busy", "")
 	f.fails(t, "--allow-pg-dump", "db", name, "--mode", "copy")
 	if strings.Contains(f.asked(), "pg_dump") {
 		t.Error("it dumped without permission")
@@ -390,7 +391,7 @@ func TestDBCommandRefusesUnsafeTargets(t *testing.T) {
 		}},
 		{"cleanup-pending", "bkit wash", func(t *testing.T, f fixture) { f.set(t, name, "cleanup_pending = true") }},
 		{"claimed-by-other", "reserved by " + wt + "old", func(t *testing.T, f fixture) { f.set(t, wt+"old", `database_name = "`+owned(name)+`"`) }},
-		{"unknown-db-state", "Postgres did not answer", func(t *testing.T, f fixture) { f.knob(t, "server-down", "") }},
+		{"unknown-db-state", "Postgres did not answer", func(t *testing.T, f fixture) { f.server(t, "server-down", "") }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -415,15 +416,15 @@ func TestDBCommandUndoesAnUnfinishedCopy(t *testing.T) {
 	t.Parallel()
 	name := wt + "undo"
 	f := deferred(t, name)
-	f.knob(t, "source-busy", "")
-	f.knob(t, "restore-fails", "")
+	f.server(t, "source-busy", "")
+	f.server(t, "restore-fails", "")
 	f.fails(t, "dropped again", "db", name, "--mode", "copy", "--allow-pg-dump")
 	if f.databases(t) != "liftoff" || strings.Contains(f.table(t, name, ""), "database_name") || f.table(t, name, ".database_identity") != "" {
 		t.Errorf("left %s and\n%s", f.databases(t), f.read(t, "state/config.toml"))
 	}
 	mustContain(t, f.table(t, name, ""), "database_deferred = true")
 
-	f.knob(t, "drop-fails", "")
+	f.server(t, "drop-fails", "")
 	f.fails(t, "still recorded as its own", "db", name, "--mode", "copy", "--allow-pg-dump")
 	mustContain(t, f.table(t, name, ""), "cleanup_pending = true")
 	mustContain(t, f.table(t, name, ""), `database_name = "`+owned(name)+`"`)
@@ -477,7 +478,7 @@ func TestDatabaseCommandsTakeTurns(t *testing.T) {
 	t.Parallel()
 	name := wt + "turns"
 	f := deferred(t, name)
-	f.knob(t, "copy-waits", "")
+	f.server(t, "copy-waits", "")
 	first := make(chan result, 1)
 	go func() { first <- f.run(t, f.bkit, "root", "db", name, "--mode", "copy") }()
 	f.waitFor(t, "home/copying")
@@ -575,7 +576,7 @@ func TestWashAsksTwiceAboutANameOnly(t *testing.T) {
 	s.press("\r")
 	s.wait("enter again")
 	// It fails on the way, and by then the record is precise.
-	f.knob(t, "drop-fails", "")
+	f.server(t, "drop-fails", "")
 	s.press("\r")
 	s.wait("not completely washed")
 	s.press("\r")
@@ -703,9 +704,9 @@ func TestInterruptedDropIsFinishedByEitherKit(t *testing.T) {
 				t.Parallel()
 				name := wt + "cut"
 				f := owner(t, name)
-				f.knob(t, "drop-waits", "")
+				f.server(t, "drop-waits", "")
 				if !landed {
-					f.knob(t, "drop-fails", "")
+					f.server(t, "drop-fails", "")
 				}
 				cmd := exec.Command(f.bkit, "wash", name, "--yes")
 				cmd.Dir, cmd.Env = f.dir, f.env
@@ -821,7 +822,7 @@ func TestDesignFormCopies(t *testing.T) {
 		t.Parallel()
 		f := repo(t)
 		f.postgres(t)
-		f.knob(t, "copy-waits", "")
+		f.server(t, "copy-waits", "")
 		s := start(t, f)
 		// First only the size, then the size again, further to the right.
 		s.wait("6.0 GB")
@@ -836,7 +837,7 @@ func TestDesignFormCopies(t *testing.T) {
 		t.Parallel()
 		f := repo(t)
 		f.postgres(t)
-		f.knob(t, "copy-waits", "")
+		f.server(t, "copy-waits", "")
 		s := start(t, f)
 		f.waitFor(t, "home/copying")
 		s.press("\x03")
@@ -878,9 +879,9 @@ func TestCtrlCCancelsACopy(t *testing.T) {
 				f.ok(t, f.bkit, "design", name, "--db", "none")
 				args = []string{"db", name, "--mode", "copy", "--allow-pg-dump"}
 			}
-			f.knob(t, "copy-waits", "")
+			f.server(t, "copy-waits", "")
 			if c.deaf {
-				f.knob(t, "deaf", "")
+				f.server(t, "deaf", "")
 			}
 			var said strings.Builder
 			cmd := exec.Command(f.bkit, args...)

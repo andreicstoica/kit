@@ -1,0 +1,61 @@
+/// Migrating master's own database. The database of a worktree is never touched.
+namespace kitcore
+
+priv const MASTER_DATABASE: str = "liftoff"
+
+/// The migrations that arrived in master between two commits, or none when that was not a plain
+/// step forward.
+pub fn Layout.new_migrations(l: Layout, old: str, new: str) -> Vec<str> needs { std.sys.Env, std.sys.Process } {
+    if old.is_empty() || new.is_empty() || old == new { return [] }
+    if output_of(l.master, ["git", "merge-base", "--is-ancestor", old.clone(), new.clone()]).is_none() { return [] }
+    let dir = pick("KIT_ALEMBIC_VERSIONS_DIR", "", "backend/api/migrations/versions")
+    let out = output_of(l.master, ["git", "diff", "--name-only", "--diff-filter=A", old.clone(), new.clone(), "--", dir]) ?? ""
+    [base_name(f.trim()) for f in out.lines() if f.trim().ends_with(".py") && !f.trim().ends_with("__init__.py")]
+}
+
+/// This process's environment, naming master's database and no other.
+priv fn alembic_env() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for kv in environment(["environment=dev", "SQLALCHEMY_DATABASE_NAME=${MASTER_DATABASE}"]) {
+        let elsewhere = kv.starts_with("SQLALCHEMY_DATABASE_URL=") || kv.starts_with("SQLALCHEMY_DATABASE_URI=") || kv.starts_with("DATABASE_URL=")
+        if !elsewhere { out.push(kv.clone()) }
+    }
+    out
+}
+
+/// Master's settings may point at the database of a worktree, whose migrations are its own.
+priv fn check_master_database(l: Layout) needs { std.sys.Fs } fails { Problem } {
+    let path = std.path.join(l.master, "backend/.env")
+    if !exists(path) { return }
+    let named = ""
+    for line in read_file(path)?.lines() { if dotenv_value(line, "SQLALCHEMY_DATABASE_NAME") is .Some(v) { named = v } }
+    if !named.is_empty() && named != MASTER_DATABASE {
+        fail Problem { message: "refusing alembic: master backend/.env points at SQLALCHEMY_DATABASE_NAME=${named}, want ${MASTER_DATABASE}" }
+    }
+}
+
+priv fn alembic_program(s: Settings) -> str needs { std.sys.Env, std.sys.Fs } {
+    let own = std.path.join(venv(s), "bin/alembic")
+    if exists(own) { own } else { "alembic" }
+}
+
+pub fn alembic_at_head(s: Settings, l: Layout) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    check_master_database(l)?
+    let cmd = std.sys.command(alembic_program(s))
+    std.sys.arg(mut cmd, "current")
+    cmd.cwd = std.path.join(l.master, "backend")
+    cmd.env = .Some(alembic_env())
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "alembic current: ${std.sys.IoKind.message(kind)}" }
+    }
+    if !succeeded(out) { fail Problem { message: "alembic current: ${said(out)}" } }
+    // An empty answer is a database without any migration.
+    out.stdout.contains("(head)")
+}
+
+/// Runs in the foreground, so its progress shows as it comes.
+pub fn alembic_upgrade(s: Settings, l: Layout) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    check_master_database(l)?
+    run_here(std.path.join(l.master, "backend"), [alembic_program(s), "upgrade", "head"], alembic_env())?
+}

@@ -82,6 +82,8 @@ func TestDoctorMatchesGo(t *testing.T) {
 	mustContain(t, out, "✓ rex 1 sessions")
 	mustContain(t, out, "0 failure")
 
+	// Go Kit warns about a missing Herdr even when Rex is in use; see TestDoctorAsksForHerdrOnlyWhenChosen.
+	f.env = append(f.env, "KIT_WORKSPACE_BACKEND=herdr")
 	// Everything that can be wrong without a program going missing.
 	f.write(t, "bin/gh", "#!/bin/sh\n[ \"$1\" = auth ] && exit 1\necho gh version 2.0\n", 0o755)
 	f.write(t, "bin/redis-cli", "#!/bin/sh\nexit 1\n", 0o755)

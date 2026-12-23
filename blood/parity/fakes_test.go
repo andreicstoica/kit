@@ -256,9 +256,28 @@ type fakeHerd struct {
 
 func fakeHerdr(args []string) error {
 	herd := fakeHerd{Workspaces: []fakeSpace{}, Tabs: []fakeTab{}, Panes: []fakePane{}}
+	verb := strings.Join(args[:min(2, len(args))], " ")
+	switch {
+	case knob("herdr-down"):
+		return fmt.Errorf("server not running")
+	case verb == "workspace focus" && knob("herdr-fail-focus"):
+		return fmt.Errorf("injected focus failure")
+	case verb == "workspace focus" && knob("herdr-slow-focus"):
+		note("herdr focusing")
+		time.Sleep(time.Second)
+	case verb == "workspace create" && knob("herdr-new-config"):
+		// The config changes while the workspace is being made.
+		data, err := os.ReadFile(home("herdr-new-config"))
+		if err == nil {
+			err = os.WriteFile(filepath.Join(os.Getenv("KIT_STATE_DIR"), "config.toml"), data, 0o600)
+		}
+		if err != nil {
+			return err
+		}
+	}
 	load("herdr.json", &herd)
 	id := func(prefix string) string { herd.Next++; return fmt.Sprintf("%s%d", prefix, herd.Next) }
-	switch verb := strings.Join(args[:min(2, len(args))], " "); verb {
+	switch verb {
 	case "api snapshot":
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"result": map[string]any{"snapshot": herd}})
 		return nil

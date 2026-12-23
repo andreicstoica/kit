@@ -6,6 +6,10 @@ pub struct StackLine { glyph: str, branch: str, hint: str, current: bool }
 
 pub struct ServiceState { service: Service, port: Option<u16>, live: bool }
 
+/// Whose database a worktree uses. `Asking` until Postgres has answered, `Unknown` when it did not.
+@derive(Copy, Eq)
+pub enum DbState { Asking, Own, Shared, Unknown }
+
 /// One row of `lineup`.
 pub struct Kit {
     name: str
@@ -26,7 +30,9 @@ pub struct Kit {
     terminal: Option<str> = .None
     /// The Graphite stack from the trunk up to this branch, for the tree.
     stack: Vec<StackLine>
-    own_db: bool = false
+    /// The name of its own database, if it has one.
+    db_name: str = ""
+    db: DbState = .Asking
     shared_frontend: bool = false
 }
 
@@ -67,7 +73,7 @@ pub enum Fact {
     Distance { kit: u64, ahead: u64, behind: u64 },
     Terminal { kit: u64, text: str },
     Stack { kit: u64, stack: Vec<StackLine> },
-    Database { kit: u64, own: bool },
+    Database { kit: u64, db: DbState },
     Pr { branch: str, pr: Pr },
     /// Some pull requests stay unknown, for this reason.
     Unchecked(str),
@@ -80,7 +86,7 @@ pub fn Board.learn(mut b: Board, f: Fact) {
         .Distance { kit, ahead, behind } => { b.kits[kit].ahead = ahead; b.kits[kit].behind = behind }
         .Terminal { kit, text } => b.kits[kit].terminal = .Some(text.clone())
         .Stack { kit, stack } => b.kits[kit].stack = [s.clone() for s in stack]
-        .Database { kit, own } => b.kits[kit].own_db = own
+        .Database { kit, db } => b.kits[kit].db = db
         .Pr { branch, pr } => b.prs.push(PrFor { branch: branch.clone(), pr: pr.clone() })
         .Unchecked(why) => if b.problem.is_empty() { b.problem = why.clone() }
         .Checked => b.checked = true
@@ -100,11 +106,35 @@ priv fn Layout.listed(l: Layout) -> Vec<Checkout> needs { std.sys.Process } fail
     }
 }
 
+/// The worktrees with a celery worker or a beat of Kit's.
+priv struct Workers { workers: Vec<(str, i32)>, beats: Vec<str> }
+
+priv fn find_workers(c: Config) -> Workers
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock }
+    fails { Problem }
+{
+    let names: Vec<str> = [w.name.clone() for w in c.worktrees]
+    let dirs = try { std.sys.Fs.list(run_dir(""))? } catch { std.sys.IoError { .. } => [] }
+    for d in dirs { if !names.contains(d.name) { names.push(d.name.clone()) } }
+    let live = [n.clone() for n in names if recorded_alive(n, .Celery) || recorded_alive(n, .Beat)]
+    let found = Workers { workers: [], beats: [] }
+    // Reading every process takes a moment, and mostly there is nothing to look for.
+    if live.is_empty() { return found }
+    let table = Procs.read()?
+    let now = std.sys.Clock.wall()
+    for n in live {
+        if recorded_ours(n, .Celery, table, now) && read_pid(n, .Celery) is .Some(pid) { found.workers.push((n.clone(), pid)) }
+        if recorded_ours(n, .Beat, table, now) { found.beats.push(n.clone()) }
+    }
+    found
+}
+
 /// Lineup counts what `play` starts by default, with celery as one.
-priv fn service_states(name: str, slot: u64) -> Vec<ServiceState> needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net } {
+priv fn service_states(name: str, slot: u64, found: Workers) -> Vec<ServiceState> needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net } {
     let p = Ports.for_slot(slot)
+    let celery = found.workers.any({ w => w.0 == name }) || found.beats.contains(name)
     let shown: Vec<Service> = [.App, .Admin, .Api, .AdminBe, .Celery]
-    [ServiceState { service: s, port: s.port(p), live: service_alive(name, s, p) } for s in shown]
+    [ServiceState { service: s, port: s.port(p), live: if s == .Celery { celery } else { service_alive(name, s, p) } } for s in shown]
 }
 
 priv fn is_link(dir: str, name: str) -> bool needs { std.sys.Fs } {
@@ -112,16 +142,6 @@ priv fn is_link(dir: str, name: str) -> bool needs { std.sys.Fs } {
     let .Ok(entries) = got else { return false }
     for e in entries { if e.name == name { return e.kind == .Symlink } }
     false
-}
-
-priv fn worker_of(c: Config) -> Option<(str, i32)> needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys } {
-    let names: Vec<str> = [w.name.clone() for w in c.worktrees]
-    let dirs = try { std.sys.Fs.list(run_dir(""))? } catch { std.sys.IoError { .. } => [] }
-    for d in dirs { if !names.contains(d.name) { names.push(d.name.clone()) } }
-    for n in names {
-        if read_pid(n, .Celery) is .Some(pid) && pid_alive(pid) { return .Some((n.clone(), pid)) }
-    }
-    .None
 }
 
 priv fn remote_rows(c: Config, l: Layout, all: Vec<Checkout>, parked: bool) -> Vec<RemoteRow> needs { std.sys.Fs } {
@@ -151,10 +171,11 @@ priv fn remote_rows(c: Config, l: Layout, all: Vec<Checkout>, parked: bool) -> V
 /// The local facts: every worktree that is parked, or every one that is not, most recently used
 /// first. Master is never parked and always leads.
 pub fn lineup(c: Config, l: Layout, parked: bool) -> Board
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock }
     fails { Problem }
 {
     let all = l.listed()?
+    let found = find_workers(c)?
     let backend = workspace_backend()?
     let master = real_path(l.master)
     let kits: Vec<Kit> = []
@@ -173,9 +194,10 @@ pub fn lineup(c: Config, l: Layout, parked: bool) -> Board
             emoji: emoji_for(name), path: k.path.clone(), branch: k.branch.clone(), master: is_master, slot
             legacy: !is_master && dir.starts_with("liftoff-") && dir != "liftoff-app-master"
             missing: !exists(k.path)
-            services: if slot is .Some(n) { service_states(name, n) } else { [] }
+            services: if slot is .Some(n) { service_states(name, n, found) } else { [] }
             shared_frontend: is_link(std.path.join(k.path, "frontend/app"), "node_modules")
             stack: []
+            db_name: if record.database_name.is_empty() { database_name(name) } else { record.database_name.clone() }
             name
         })
     }
@@ -185,7 +207,7 @@ pub fn lineup(c: Config, l: Layout, parked: bool) -> Board
         terminal: if backend == .Rex { "REX" } else { "HERDR" }
         kits: [kits[o.1].clone() for o in order]
         remote: remote_rows(c, l, all, parked)
-        celery: worker_of(c)
+        celery: if found.workers.is_empty() { .None } else { .Some(found.workers[0].clone()) }
         prs: []
     }
 }
@@ -247,6 +269,14 @@ priv fn Config.rex_session_of(c: Config, k: Kit) -> str {
     if c.find(k.name) is .Some(w) { w.rex_session.clone() } else { "" }
 }
 
+/// `found` is what Postgres listed, if it was `asked` with success.
+priv fn database_of(c: Config, k: Kit, asked: bool, found: Vec<str>) -> DbState {
+    if !asked { return .Unknown }
+    if found.contains(k.db_name) { return .Own }
+    // A recorded database that is gone does not make master's the one in use.
+    if c.find(k.name) is .Some(w) && !w.database_name.is_empty() { .Unknown } else { .Shared }
+}
+
 priv fn session_of(found: Vec<Session>, id: str) -> str {
     for s in found { if !id.is_empty() && s.id == id { return s.summary() } }
     "—"
@@ -273,10 +303,11 @@ pub fn ask_around(c: Config, l: Layout, b: Board, want: Wanted, halt: || -> bool
         if k.missing { continue }
         jobs.push(asked(mut queries, .Status(i), git_job(k.path, ["status", "--porcelain"])))
         if !k.master { jobs.push(asked(mut queries, .Distance(i), git_job(k.path, ["rev-list", "--left-right", "--count", "HEAD...origin/${l.main_branch}"]))) }
-        if want.tree && !k.master && l.uses_graphite() { jobs.push(asked(mut queries, .Stack(i), Job { tag: 0, argv: ["gt", "ls", "-s"], cwd: k.path.clone(), env: [] })) }
+        if !want.tree || k.master { continue }
+        if !l.uses_graphite() { tell(Fact.Stack { kit: i, stack: [] }) } else { jobs.push(asked(mut queries, .Stack(i), Job { tag: 0, argv: ["gt", "ls", "-s"], cwd: k.path.clone(), env: [] })) }
     }
-    if want.tree && has_program("pg_dump") {
-        let names = std.text.join(["'${std.text.replace(database_name(k.name), "'", "''")}'" for k in b.kits if !k.master], ",")
+    if want.tree {
+        let names = std.text.join(["'${std.text.replace(k.db_name, "'", "''")}'" for k in b.kits if !k.master], ",")
         if !names.is_empty() {
             let sql = "SELECT datname FROM pg_database WHERE datname IN (${names})"
             jobs.push(asked(mut queries, .Databases, Job { tag: 0, argv: ["psql", "-d", "postgres", "-Atc", sql], env: ["PGCONNECT_TIMEOUT=2"], seconds: 2 }))
@@ -320,11 +351,11 @@ pub fn ask_around(c: Config, l: Layout, b: Board, want: Wanted, halt: || -> bool
                 let n: (u64, u64) = if a.ok { parse_distance(a.out) } else { (0, 0) }
                 tell(Fact.Distance { kit: i, ahead: n.0, behind: n.1 })
             }
-            .Stack(i) => if a.ok { tell(Fact.Stack { kit: i, stack: parse_gt_stack(a.out) }) }
-            .Databases => if a.ok {
+            .Stack(i) => tell(Fact.Stack { kit: i, stack: if a.ok { parse_gt_stack(a.out) } else { [] } })
+            .Databases => {
                 let found = [x.trim().clone() for x in a.out.lines()]
                 for i in 0..b.kits.len() {
-                    if !b.kits[i].master && found.contains(database_name(b.kits[i].name)) { tell(Fact.Database { kit: i, own: true }) }
+                    if !b.kits[i].master { tell(Fact.Database { kit: i, db: database_of(c, b.kits[i], a.ok, found) }) }
                 }
             }
             .RexList => {
@@ -382,6 +413,16 @@ priv fn gh_reason(a: Answer) -> str {
     let last = ""
     for line in a.err.lines() { if !line.trim().is_empty() { last = line.trim().clone() } }
     if last.is_empty() { "gh did not answer" } else { last }
+}
+
+test "a database is unknown rather than guessed" {
+    let c = Config.parse("[worktrees.a]\nslot = 1\n[worktrees.b]\ndatabase_name = \"mine\"\n")?
+    let a = Kit { name: "a", emoji: "", path: "", branch: "", master: false, slot: .None, legacy: false, missing: false, services: [], stack: [], db_name: "liftoff_a" }
+    let b = a.clone()
+    b.name = "b"
+    b.db_name = "mine"
+    assert database_of(c, a, true, ["liftoff_a"]) == .Own && database_of(c, a, true, []) == .Shared && database_of(c, a, false, []) == .Unknown
+    assert database_of(c, b, true, ["mine"]) == .Own && database_of(c, b, true, ["liftoff_b"]) == .Unknown
 }
 
 test "distance and stack come from what git and gt print" {

@@ -90,7 +90,7 @@ priv fn launch_for(plan: PlayPlan, s: Service, b: Broker, set: Settings) -> Laun
 }
 
 /// This process's environment with `extra` on top.
-priv fn environment(extra: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+pub fn environment(extra: Vec<str>) -> Vec<str> needs { std.sys.Env } {
     let keys: Vec<str> = []
     for kv in extra { keys.push(kv[0..(std.text.find(kv, "=") ?? kv.len())].clone()) }
     let out: Vec<str> = []

@@ -170,7 +170,12 @@ priv fn node_of(b: kitcore.Board, i: u64) -> Node {
     let below: Vec<Node> = []
     if k.stack.len() >= 2 { for e in k.stack { below.push(leaf(stack_line(e, b.main_branch))) } }
     let setup: Vec<Node> = [
-        leaf(setup_line(k.own_db, "db", kitcore.database_name(k.name), "shared from master")),
+        leaf(match k.db {
+            .Own => setup_line(true, "db", k.db_name, "")
+            .Shared => setup_line(false, "db", "", "shared from master")
+            .Unknown => [inked("? ${pad("db", 10)}unknown", .Dim)]
+            .Asking => [inked("◇ ${pad("db", 10)}…", .Dim)]
+        }),
         leaf(setup_line(k.shared_frontend, "frontend", "symlinked to master", "own copy")),
     ]
     below.push(Node { kit: .None, label: [inked("setup", .Dim)], below: setup })
@@ -235,20 +240,21 @@ priv fn rule(widths: Vec<u64>, left: str, mid: str, right: str) -> str {
     "${left}${std.text.join(parts, mid)}${right}\n"
 }
 
+priv fn pane_rows(workspace: str, tab: str, p: kitcore.Pane, mut rows: Vec<Vec<str>>) {
+    if p.records.is_empty() { rows.push([workspace.clone(), tab.clone(), "—", "unknown", "no OSC 7501 report"]) }
+    for r in p.records {
+        let state = if r.kind.is_empty() { r.state.clone() } else { "${r.state} (${r.kind})" }
+        let app = if r.app.is_empty() { "—" } else { r.app.clone() }
+        rows.push([workspace.clone(), tab.clone(), app, state, std.text.replace(r.message, "\n", " ")])
+    }
+}
+
 /// `--agents`: what the programs in every Rex pane report about themselves.
 priv fn agent_table(found: Vec<kitcore.Session>) -> str {
     let rows: Vec<Vec<str>> = [["WORKSPACE", "TAB", "PROGRAM", "STATE", "DETAIL"]]
     for s in found {
-        for t in s.tabs {
-            for p in t.panes {
-                if p.records.is_empty() { rows.push([s.label.clone(), t.label.clone(), "—", "unknown", "no OSC 7501 report"]) }
-                for r in p.records {
-                    let state = if r.kind.is_empty() { r.state.clone() } else { "${r.state} (${r.kind})" }
-                    let app = if r.app.is_empty() { "—" } else { r.app.clone() }
-                    rows.push([s.label.clone(), t.label.clone(), app, state, std.text.replace(r.message, "\n", " ")])
-                }
-            }
-        }
+        for t in s.tabs { for p in t.panes { pane_rows(s.label, t.label, p, mut rows) } }
+        for p in s.loose { pane_rows(s.label, "(no tab)", p, mut rows) }
     }
     let widths: Vec<u64> = [0, 0, 0, 0, 0]
     for r in rows { for i in 0..r.len() { widths[i] = std.num.max(widths[i], cells(r[i])) } }
@@ -265,7 +271,7 @@ priv fn agent_table(found: Vec<kitcore.Session>) -> str {
 
 /// `lineup` for a pipe: every answer is waited for, then printed once.
 priv fn lineup_text(c: kitcore.Config, l: kitcore.Layout, tree: bool, remote: bool, parked: bool, p: Paint)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Stdio }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.sys.Stdio }
     fails { kitcore.Problem, std.sys.IoError }
 {
     let b = kitcore.lineup(c, l, parked)?

@@ -7,18 +7,18 @@ priv const ZSH_NAMES: str = r#"_bkit() {
     local i named=0
     if (( CURRENT > 2 )) && [[ ${words[CURRENT]} != -* ]]; then
         case ${words[2]} in
-            links|ports|urls|play|start|pause|stop|restart|bounce|log|logs|db|wash|rm|remove)
+            @COMMANDS@)
                 for (( i = 3; i < CURRENT; i++ )); do
                     case ${words[i]} in
-                        --only|--lines|--mode|-n) (( i++ )) ;;
+                        @OPTIONS@) (( i++ )) ;;
                         -*) ;;
                         *) named=1 ;;
                     esac
                 done
-                if (( ! named )) && [[ ${words[CURRENT-1]} != (--only|--lines|--mode|-n) ]]; then
+                if (( ! named )) && [[ ${words[CURRENT-1]} != (@OPTIONS@) ]]; then
                     local -a names
                     names=(${(f)"$(bkit names 2>/dev/null)"})
-                    [[ ${words[2]} == (wash|rm|remove) ]] && names=(${names:#master})
+                    [[ ${words[2]} == (@NOT_MASTER@) ]] && names=(${names:#master})
                     compadd -a names
                     return
                 fi ;;
@@ -37,19 +37,19 @@ priv const BASH_NAMES: str = r#"_bkit() {
     local cur="${COMP_WORDS[COMP_CWORD]}" prev="${COMP_WORDS[COMP_CWORD-1]}" i name named=0
     if (( COMP_CWORD > 1 )) && [[ $cur != -* ]]; then
         case "${COMP_WORDS[1]}" in
-            links|ports|urls|play|start|pause|stop|restart|bounce|log|logs|db|wash|rm|remove)
+            @COMMANDS@)
                 for (( i = 2; i < COMP_CWORD; i++ )); do
                     case "${COMP_WORDS[i]}" in
-                        --only|--lines|--mode|-n) (( i++ )); [[ ${COMP_WORDS[i]} == = ]] && (( i++ )) ;;
+                        @OPTIONS@) (( i++ )); [[ ${COMP_WORDS[i]} == = ]] && (( i++ )) ;;
                         -*) ;;
                         *) named=1 ;;
                     esac
                 done
-                case "$prev" in --only|--lines|--mode|-n|=) named=1 ;; esac
+                case "$prev" in @OPTIONS@|=) named=1 ;; esac
                 if (( ! named )); then
                     COMPREPLY=()
                     while IFS= read -r name; do
-                        case "${COMP_WORDS[1]}:$name" in wash:master|rm:master|remove:master) continue ;; esac
+                        case "${COMP_WORDS[1]}" in @NOT_MASTER@) [[ $name == master ]] && continue ;; esac
                         [[ $name == "$cur"* ]] && COMPREPLY+=("$name")
                     done < <(bkit names 2>/dev/null)
                     return 0
@@ -64,11 +64,11 @@ complete -o default -F _bkit bkit
 priv const FISH_NAMES: str = r#"function __bkit_needs_name
     set -l words (commandline -opc)
     test (count $words) -ge 2; or return 1
-    contains -- $words[2] links ports urls play start pause stop restart bounce log logs db wash rm remove; or return 1
+    contains -- $words[2] @COMMANDS@; or return 1
     set -l i 3
     while test $i -le (count $words)
         switch $words[$i]
-            case --only --lines --mode -n
+            case @OPTIONS@
                 set i (math $i + 1)
             case '-*'
             case '*'
@@ -80,7 +80,7 @@ priv const FISH_NAMES: str = r#"function __bkit_needs_name
 end
 function __bkit_names
     set -l words (commandline -opc)
-    if contains -- $words[2] wash rm remove
+    if contains -- $words[2] @NOT_MASTER@
         bkit names 2>/dev/null | string match -v master
     else
         bkit names 2>/dev/null
@@ -89,14 +89,66 @@ end
 complete -c bkit -n __bkit_needs_name -f -a '(__bkit_names)'
 "#
 
-/// `std.cli`'s script for `shell`, wrapped. The script itself arrives as the help of a parse.
+/// `std.cli`'s script for `shell`. It arrives as the help of a parse.
+priv fn plain_script(shell: str) -> str {
+    try { let _ = cli.parse<Command>(["--completions", shell.clone()])?; "" } catch { u => u.message.clone() }
+}
+
 priv fn completion_script(shell: str) -> str {
-    let script = try { let _ = cli.parse<Command>(["--completions", shell.clone()])?; "" } catch { u => u.message.clone() }
+    let script = plain_script(shell)
+    let between = if shell == "fish" { " " } else { "|" }
+    let names = takers()
+    let part = match shell { "zsh" => ZSH_NAMES, "bash" => BASH_NAMES, _ => FISH_NAMES }
+    part = std.text.replace(part, "@COMMANDS@", std.text.join(names.commands, between))
+    part = std.text.replace(part, "@NOT_MASTER@", std.text.join(names.not_master, between))
+    part = std.text.replace(part, "@OPTIONS@", std.text.join(value_options(), between))
     match shell {
-        "zsh" => without_last(script, "_bkit_complete \"$$@\"\n", ZSH_NAMES)
-        "bash" => without_last(script, "complete -o default -F _bkit_complete 'bkit'\n", BASH_NAMES)
-        _ => "${script}${FISH_NAMES}"
+        "zsh" => without_last(script, "_bkit_complete \"$$@\"\n", part)
+        "bash" => without_last(script, "complete -o default -F _bkit_complete 'bkit'\n", part)
+        _ => "${script}${part}"
     }
+}
+
+/// The words that start a command which takes an existing worktree, aliases included.
+priv struct Takers { commands: Vec<str>, not_master: Vec<str> }
+
+/// A command takes one when it has an argument called `name`. Only `design` means a new name by it.
+priv fn takers() -> Takers {
+    let spec = cli.describe<Command>("bkit")
+    let out = Takers { commands: [], not_master: [] }
+    let root = cli.ROOT_CMD
+    // The spec keeps aliases private too, and the fish script has one line for each word.
+    for line in plain_script("fish").lines() {
+        let word = between(line, "'__fish_use_subcommand' -a '", "'")
+        let .Some(cmd) = spec.find_child(root, word) else { continue }
+        let name = spec.command_name(cmd)
+        if name == "design" || spec.find_arg(cmd, "name").is_none() { continue }
+        out.commands.push(word.clone())
+        if name == "wash" || name == "park" || name == "resume" || name == "adopt" { out.not_master.push(word.clone()) }
+    }
+    out
+}
+
+/// Every spelling of an option that is followed by a value. `std.cli` keeps them private, but its
+/// bash script lists them as `'--lines'|'-n') skip=1`.
+priv fn value_options() -> Vec<str> {
+    let out: Vec<str> = []
+    for line in plain_script("bash").lines() {
+        if !line.contains(") skip=1;") { continue }
+        for quoted in line.split(")")[0].split("|") {
+            let option = between(quoted, "'", "'")
+            if !out.contains(option) { out.push(option) }
+        }
+    }
+    out
+}
+
+/// The part of `line` between `from` and the next `to`, or `""`.
+priv fn between(line: str, from: str, to: str) -> str {
+    let start: Option<std.text.Pair> = try std.text.split_once(line, from)
+    let .Some(rest) = start else { return "" }
+    let end: Option<std.text.Pair> = try std.text.split_once(rest.after, to)
+    if end is .Some(found) { found.before.clone() } else { "" }
 }
 
 /// Replaces the line that registers or calls the generated function.
@@ -108,6 +160,15 @@ priv fn without_last(script: str, line: str, instead: str) -> str {
 test "every script offers names and no longer registers the generated function alone" {
     for shell in ["zsh", "bash", "fish"] { assert completion_script(shell).contains("bkit names") }
     assert !completion_script("zsh").contains("\n_bkit_complete \"$$@\"\nif")
-    assert completion_script("zsh").ends_with(ZSH_NAMES)
+    assert completion_script("zsh").ends_with("compdef _bkit bkit\nfi\n")
     assert !completion_script("bash").contains("-F _bkit_complete")
+}
+
+test "names go to every command with a worktree argument, under every spelling" {
+    let t = takers()
+    for word in ["links", "ports", "log", "logs", "wash", "rm", "open", "swap", "gtab", "focus", "close", "diff", "submit", "adopt", "register", "park", "resume"] { assert t.commands.contains(word) }
+    for word in ["design", "new", "slots", "completion", "lineup"] { assert !t.commands.contains(word) }
+    assert t.not_master.contains("remove") && !t.not_master.contains("links")
+    for option in ["--only", "--lines", "-n", "--layout", "--editor", "-e", "--backend"] { assert value_options().contains(option) }
+    for shell in ["zsh", "bash", "fish"] { for mark in ["@COMMANDS@", "@OPTIONS@", "@NOT_MASTER@"] { assert !completion_script(shell).contains(mark) } }
 }
