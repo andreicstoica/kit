@@ -4,16 +4,14 @@ namespace kitcore
 
 priv const IMPORT_WINDOW_LUA: str = """
     local a = rex.args
-    local w, err = rex.session.new_window{layout=rex.layout.block{flavor="com.superlogical.terminal.shell", options={cwd=a.cwd}}, focus=false}
+    local w, err = rex.session.new_window{layout=rex.layout.block{flavor="com.superlogical.terminal.shell", options={cwd=a.cwd}}, window_label=a.marker, focus=false}
     if err then error(err, 0) end
-    local id = w.window_id or w.id
-    local _, label_err = rex.session.set_window_label{window_id=id, label=a.marker}
-    return {window_id=id, block_ids=w.block_ids or {}, marker_error=label_err}
+    return {window_id=w.window_id, block_ids=w.block_ids or {}}
     """
 
 priv const IMPORT_SPLIT_LUA: str = """
     local a = rex.args
-    local s, err = rex.session.new_split{block_id=a.anchor, direction="horizontal", side="after", focus=false, layout=rex.layout.block{flavor="com.superlogical.terminal.shell", options={cwd=a.cwd}}}
+    local s, err = rex.session.new_split{anchor_id=a.anchor, direction="horizontal", side="after", focus=false, layout=rex.layout.block{flavor="com.superlogical.terminal.shell", options={cwd=a.cwd}}}
     if err then error(err, 0) end
     local id = s.block_ids and s.block_ids[1]
     if not id then error("split returned no block id", 0) end

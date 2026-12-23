@@ -37,23 +37,53 @@ pub fn Session.summary(s: Session) -> str {
     "${count(s.tabs.len(), "tab")} · ${count(panes, "pane")} · ${s.status()}"
 }
 
-/// Go Kit's `snapshot.lua` without the process details, which the list does not show. It only
-/// reads. Attaching is required for session reads, and ends with the script.
-priv fn rex_snapshot() -> str {
-    "local result = {sessions={}}\nlocal list, err = rex.call(\"session.list\")\nif err then error(err, 0) end\nfor _, s in ipairs(list.sessions or {}) do\n  local _, attach_err = rex.session.attach{session_id=s.session_id}\n  local v, e, b, be\n  if not attach_err then\n    v, e = rex.session.view{session_id=s.session_id}\n    b, be = rex.session.list_blocks{session_id=s.session_id}\n  end\n  if not (attach_err or e or be) then\n    local session = {session_id=s.session_id, label=s.label, windows={}, detached_blocks={}}\n    local by_window = {}\n    for _, block in ipairs(b.blocks or {}) do\n      if block.creator_name == \"com.superlogical.terminal\" then\n        block.program_status = rex.block.call(block.creator_name, \"program_status\", {session_id=s.session_id, block_id=block.block_id})\n      end\n      if block.window_id then\n        by_window[block.window_id] = by_window[block.window_id] or {}\n        table.insert(by_window[block.window_id], block)\n      else\n        table.insert(session.detached_blocks, block)\n      end\n    end\n    for _, w in ipairs(v.windows or {}) do\n      table.insert(session.windows, {window_id=w.window_id, label=w.label, blocks=by_window[w.window_id] or {}})\n    end\n    table.insert(result.sessions, session)\n  end\nend\nreturn result\n"
+/// Every session with its panes and what their programs report. It only reads: `attach_all` listens
+/// without joining a session. With `wait` it first gives an agent that many seconds to change state.
+priv const AGENTS_LUA: str = """
+    local a = rex.args
+    local all, err = rex.call("session.attach_all", {event_scope="session"})
+    if err then error(err, 0) end
+    -- What a wait misses, such as a new session, the next round sees.
+    if a.wait then rex.wait("terminal.program_status_changed", a.wait) end
+    local result = {sessions={}}
+    for _, s in ipairs(all.sessions or {}) do
+      local v, e = rex.session.view{session_id=s.session_id}
+      local b, be
+      if v then b, be = rex.session.list_blocks{session_id=s.session_id} end
+      local bad = e or be
+      if bad and not tostring(bad):find("session_not_found", 1, true) then error(bad, 0) end
+      if not bad then
+        local session = {session_id=s.session_id, label=s.label, windows={}, detached_blocks={}}
+        local by_window = {}
+        for _, block in ipairs(b.blocks or {}) do
+          if block.creator_name == "com.superlogical.terminal" then
+            block.program_status = rex.block.call(block.creator_name, "program_status", {session_id=s.session_id, block_id=block.block_id})
+          end
+          if block.window_id then
+            by_window[block.window_id] = by_window[block.window_id] or {}
+            table.insert(by_window[block.window_id], block)
+          else
+            table.insert(session.detached_blocks, block)
+          end
+        end
+        for _, w in ipairs(v.windows or {}) do
+          table.insert(session.windows, {window_id=w.window_id, label=w.label, blocks=by_window[w.window_id] or {}})
+        end
+        table.insert(result.sessions, session)
+      end
+    end
+    return result
+    """
+
+/// Asks for [[AGENTS_LUA]]'s answer, which must never start a server.
+priv fn agents_job(tag: u64, rex: str, wait: u64) -> Job {
+    let argv: Vec<str> = [rex.clone(), "do", "-e", AGENTS_LUA.clone(), "--autostart=false"]
+    if wait > 0 {
+        // Only `--all` lets a script hear of every session.
+        for w in ["--all", "--timeout", "${wait + 5}s", "--args", "{\"wait\":${wait}}"] { argv.push(w.clone()) }
+    }
+    Job { tag, argv, env: [], seconds: wait + 5 }
 }
-
-priv fn rex_job(tag: u64, rex: str, words: Vec<str>) -> Job {
-    let argv: Vec<str> = [rex.clone()]
-    for w in words { argv.push(w.clone()) }
-    // A read must never start a server.
-    argv.push("--autostart=false")
-    Job { tag, argv, env: [], seconds: 5 }
-}
-
-priv fn rex_list_job(tag: u64, rex: str) -> Job { rex_job(tag, rex, ["ls", "--json"]) }
-
-priv fn rex_read_job(tag: u64, rex: str, session: str) -> Job { rex_job(tag, rex, ["do", "-s", session.clone(), "-e", rex_snapshot()]) }
 
 priv fn members(v: std.json.Value, key: str) -> Vec<std.json.Value> {
     if (try v.get(key)) is .Ok(x) { items_of(x) } else { [] }
@@ -92,25 +122,10 @@ priv fn parse_sessions(text: str) -> Vec<Session> fails { Problem } {
 pub fn read_agents() -> Vec<Session> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
     let rex = rex_cli()
     if rex.is_empty() { fail Problem { message: "Rex is unavailable: `rex` was not found on PATH and no Rex app has it" } }
-    let out: Vec<Session> = []
-    let problem = ""
-    gather([rex_list_job(0, rex)], { => false }, { a =>
-        let next: Vec<Job> = []
-        if !a.ok { problem = "Rex did not answer: ${a.err}" }
-        else {
-            let got = try parse_sessions(a.out)
-            match got {
-                .Ok(found) => {
-                    if a.tag == 1 { out = [x.clone() for x in found] }
-                    else if !found.is_empty() { next.push(rex_read_job(1, rex, found[0].id)) }
-                }
-                .Err(e) => problem = e.message.clone()
-            }
-        }
-        next
-    })
-    if !problem.is_empty() { fail Problem { message: problem } }
-    out
+    let answer = Answer { tag: 0, ok: false }
+    gather([agents_job(0, rex, 0)], { => false }, { a => answer = a.clone(); [] })
+    if !answer.ok { fail Problem { message: "Rex did not answer: ${answer.err}" } }
+    parse_sessions(answer.out)?
 }
 
 pub struct HerdrSpace { id: str, label: str, path: str }

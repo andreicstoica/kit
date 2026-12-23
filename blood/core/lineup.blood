@@ -118,9 +118,10 @@ priv fn find_workers(c: Config) -> Workers
     for d in dirs { if !names.contains(d.name) { names.push(d.name.clone()) } }
     let live = [n.clone() for n in names if recorded_alive(n, .Celery) || recorded_alive(n, .Beat)]
     let found = Workers { workers: [], beats: [] }
-    // Reading every process takes a moment, and mostly there is nothing to look for.
     if live.is_empty() { return found }
-    let table = Procs.read()?
+    let pids: Vec<i32> = []
+    for n in live { for s in [Service.Celery, .Beat] { if read_pid(n, s) is .Some(pid) { pids.push(pid) } } }
+    let table = Procs.read_only(pids)?
     let now = std.sys.Clock.wall()
     for n in live {
         if recorded_ours(n, .Celery, table, now) && read_pid(n, .Celery) is .Some(pid) { found.workers.push((n.clone(), pid)) }
@@ -215,7 +216,7 @@ pub fn lineup(c: Config, l: Layout, parked: bool) -> Board
 /// What [[ask_around]] looks up beside Git's answers.
 pub struct Wanted { terminal: bool = false, tree: bool = false, github: bool = false }
 
-priv enum Query { Status(u64), Distance(u64), Stack(u64), Databases, RexList, RexRead, Snapshot, Repo, Pulls(str, str) }
+priv enum Query { Status(u64), Distance(u64), Stack(u64), Databases, Agents, Snapshot, Repo, Pulls(str, str) }
 
 /// Remembers what was asked, so that the answer's tag leads back to it.
 priv fn asked(mut queries: Vec<Query>, q: Query, move job: Job) -> Job {
@@ -293,6 +294,33 @@ priv fn rex_column(b: Board, c: Config, found: Vec<Session>) -> Vec<str> {
     out
 }
 
+/// Tells the session column. An answer that never came must not look like a worktree without one.
+priv fn tell_agents(c: Config, b: Board, a: Answer, tell: |move Fact| -> ()) {
+    let got = try parse_sessions(a.out)
+    if a.ok && got is .Ok(found) {
+        let column = rex_column(b, c, found)
+        for i in 0..column.len() { tell(Fact.Terminal { kit: i, text: column[i].clone() }) }
+        return
+    }
+    for i in 0..b.kits.len() { tell(Fact.Terminal { kit: i, text: if c.rex_session_of(b.kits[i]).is_empty() { "—" } else { "?" } }) }
+}
+
+/// Tells the session column again whenever an agent changes state, until `halt`.
+pub fn watch_agents(c: Config, b: Board, halt: || -> bool, tell: |move Fact| -> ()) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let rex = if b.terminal == "REX" { rex_cli() } else { "" }
+    if rex.is_empty() { return }
+    let up = true
+    while up && !halt() {
+        up = false
+        gather([agents_job(0, rex, 10)], halt, { a =>
+            if a.ok { up = true; tell_agents(c, b, a, tell) }
+            []
+        })
+        // Busy agents report every few seconds, and nobody reads faster than this.
+        for _ in 0..10 { if up && !halt() { std.sys.Clock.sleep(std.time.millis(100)) } }
+    }
+}
+
 /// Runs every slow lookup at once and tells each answer as it comes, until all are in or `halt`
 /// says to stop.
 pub fn ask_around(c: Config, l: Layout, b: Board, want: Wanted, halt: || -> bool, tell: |move Fact| -> ())
@@ -300,6 +328,21 @@ pub fn ask_around(c: Config, l: Layout, b: Board, want: Wanted, halt: || -> bool
 {
     let queries: Vec<Query> = []
     let jobs: Vec<Job> = []
+    // First, because Rex takes longest.
+    if want.terminal {
+        let asking = false
+        if b.terminal == "REX" {
+            let found = rex_cli()
+            if !found.is_empty() {
+                jobs.push(asked(mut queries, .Agents, agents_job(0, found, 0)))
+                asking = true
+            }
+        } else if has_program("herdr") {
+            jobs.push(asked(mut queries, .Snapshot, herdr_job(0, c.settings)))
+            asking = true
+        }
+        if !asking { for i in 0..b.kits.len() { tell(Fact.Terminal { kit: i, text: b.terminal_of(c, b.kits[i].name) }) } }
+    }
     for i in 0..b.kits.len() {
         let k = b.kits[i].clone()
         if k.missing { continue }
@@ -315,23 +358,6 @@ pub fn ask_around(c: Config, l: Layout, b: Board, want: Wanted, halt: || -> bool
             jobs.push(asked(mut queries, .Databases, Job { tag: 0, argv: ["psql", "-X", "-w", "-d", "postgres", "-Atc", sql], env: ["PGCONNECT_TIMEOUT=2"], seconds: 2 }))
         }
     }
-    let rex = ""
-    if want.terminal {
-        let asking = false
-        if b.terminal == "REX" {
-            let found = rex_cli()
-            if !found.is_empty() {
-                rex = found.clone()
-                jobs.push(asked(mut queries, .RexList, rex_list_job(0, found)))
-                asking = true
-            }
-        } else if has_program("herdr") {
-            jobs.push(asked(mut queries, .Snapshot, herdr_job(0, c.settings)))
-            asking = true
-        }
-        if !asking { for i in 0..b.kits.len() { tell(Fact.Terminal { kit: i, text: b.terminal_of(c, b.kits[i].name) }) } }
-    }
-
     let branches: Vec<str> = []
     for r in b.remote { if !r.branch.is_empty() && !branches.contains(r.branch) { branches.push(r.branch.clone()) } }
     let left: u64 = 0
@@ -360,18 +386,7 @@ pub fn ask_around(c: Config, l: Layout, b: Board, want: Wanted, halt: || -> bool
                     if !b.kits[i].master { tell(Fact.Database { kit: i, db: database_of(c, b.kits[i], a.ok, found) }) }
                 }
             }
-            .RexList => {
-                let got = try parse_sessions(a.out)
-                if a.ok && got is .Ok(found) && !found.is_empty() { more.push(asked(mut queries, .RexRead, rex_read_job(0, rex, found[0].id))) }
-                else { for i in 0..b.kits.len() { tell(Fact.Terminal { kit: i, text: "—" }) } }
-            }
-            .RexRead => {
-                let got = try parse_sessions(a.out)
-                let found: Vec<Session> = []
-                if a.ok && got is .Ok(all) { found = [x.clone() for x in all] }
-                let column = rex_column(b, c, found)
-                for i in 0..column.len() { tell(Fact.Terminal { kit: i, text: column[i].clone() }) }
-            }
+            .Agents => tell_agents(c, b, a, tell)
             .Snapshot => {
                 let h = parse_herdr(if a.ok { a.out.clone() } else { "" })
                 for i in 0..b.kits.len() {

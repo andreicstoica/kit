@@ -643,7 +643,7 @@ func TestRexActionPlaysAndPauses(t *testing.T) {
 // ---- the tab that design ran in
 
 func TestCloseOwnRexTabNeedsRexTerminalEnv(t *testing.T) {
-	for _, env := range [][]string{nil, {"REX_SESSION=s:here"}, {"REX_BLOCK=b:here"}, {"REX_SESSION=s:here", "REX_BLOCK=b:here"}} {
+	for _, env := range [][]string{nil, {"REX_BLOCK=b:here"}} {
 		f := repo(t)
 		f.use(t, "rex")
 		f.env = append(f.env, env...)
@@ -656,7 +656,7 @@ func TestCloseOwnRexTabNeedsRexTerminalEnv(t *testing.T) {
 		s.press("o")
 		s.end(0)
 		calls := strings.Split(f.calls(t), "\n")
-		if last := calls[len(calls)-1]; (last == "rex own tab s:here b:here") != (len(env) == 2) {
+		if last := calls[len(calls)-1]; (last == "rex own tab b:here") != (len(env) == 1) {
 			t.Errorf("%v: %s", env, strings.Join(calls, "\n"))
 		}
 	}
@@ -665,7 +665,7 @@ func TestCloseOwnRexTabNeedsRexTerminalEnv(t *testing.T) {
 func TestOpenKeepsTheTabItRunsIn(t *testing.T) {
 	t.Parallel()
 	f, name := places(t)
-	f.env = append(f.env, "REX_SESSION=s:here", "REX_BLOCK=b:here")
+	f.env = append(f.env, "REX_BLOCK=b:here")
 	f.ok(t, f.bkit, "open", name, "--rex")
 	f.ok(t, f.bkit, "close", name)
 	f.didNot(t, "own tab")
@@ -779,6 +779,26 @@ func TestMigrateRexMakesWhatGoMakes(t *testing.T) {
 	}
 	if sides[0] != sides[1] {
 		t.Errorf("--- kit\n%s\n--- bkit\n%s", sides[0], sides[1])
+	}
+}
+
+// Go Kit splits whichever pane has the focus.
+func TestMigrateRexSplitsTheTabThatWasSplit(t *testing.T) {
+	t.Parallel()
+	f, name := herds(t)
+	dir := filepath.Join(f.dir, "root", name)
+	f.herd(t, fakeHerd{
+		Workspaces: []fakeSpace{space("w1", name, dir)},
+		Tabs:       []fakeTab{{"t1", "w1", "work"}, {"t2", "w1", "logs"}},
+		Panes:      []fakePane{{ID: "p1", Tab: "t1", Space: "w1", CWD: dir}, {ID: "p2", Tab: "t2", Space: "w1", CWD: dir}, {ID: "p3", Tab: "t2", Space: "w1", CWD: dir}},
+	})
+	f.ok(t, f.bkit, "migrate", "rex", "--apply")
+	var rex fakeRexState
+	if err := json.Unmarshal([]byte(f.has("home/rex.json")), &rex); err != nil {
+		t.Fatal(err)
+	}
+	if w := rex.Sessions[0].Windows; len(w) != 2 || len(w[0].Blocks) != 1 || len(w[1].Blocks) != 2 {
+		t.Errorf("%+v", rex)
 	}
 }
 

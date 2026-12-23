@@ -176,7 +176,7 @@ func fakeRex(args []string) error {
 		kind = "create"
 	case strings.Contains(script, "a.argv"):
 		kind = "agent"
-	case strings.Contains(script, "close_window"):
+	case strings.Contains(script, "block.close"):
 		kind = "own tab"
 	case strings.Contains(script, "new_split"):
 		kind = "split"
@@ -275,7 +275,7 @@ func fakeRex(args []string) error {
 		store("rex.json", state)
 		print(map[string]string{"window_id": id})
 	case kind == "own tab":
-		note("rex own tab " + in.Session + " " + in.Block)
+		note("rex own tab " + os.Getenv("REX_BLOCK"))
 		if knob("rex-fail-own-tab") {
 			return fmt.Errorf("injected failure")
 		}
@@ -306,6 +306,10 @@ func fakeRex(args []string) error {
 			return err
 		}
 		s := state.session(flag(args, "-s"))
+		// Rex ignores a name that it does not know, and then splits the pane in focus.
+		if !strings.Contains(script, "anchor_id=") {
+			in.Anchor = s.Windows[0].Blocks[0].ID
+		}
 		for i := range s.Windows {
 			if w := &s.Windows[i]; slices.Contains(w.Blocks, fakeBlock{in.Anchor}) {
 				id := fmt.Sprintf("%s+%d", in.Anchor, len(w.Blocks))

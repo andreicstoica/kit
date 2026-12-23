@@ -36,13 +36,11 @@ priv struct Terminals {
 
 priv const PROCESSES_LUA: str = """
     local result = {blocks={}, unread={}}
-    local list, err = rex.call("session.list")
+    local list, err = rex.call("session.attach_all", {event_scope="session"})
     if err then error(err, 0) end
     for _, s in ipairs(list.sessions or {}) do
-      local _, attach_err = rex.session.attach{session_id=s.session_id}
-      local b, be
-      if not attach_err then b, be = rex.session.list_blocks{session_id=s.session_id} end
-      if attach_err or be then
+      local b, be = rex.session.list_blocks{session_id=s.session_id}
+      if be then
         table.insert(result.unread, s.session_id)
       else
         for _, block in ipairs(b.blocks or {}) do
@@ -97,9 +95,7 @@ priv fn parse_terminals(text: str) -> Terminals fails { Problem } {
 }
 
 priv fn read_terminals() -> Terminals needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
-    let listed = parse_rex(run_rex(["ls", "--json"], false)?)?
-    if listed.is_empty() { return Terminals { blocks: [], unread: [] } }
-    parse_terminals(run_rex(["do", "-s", listed[0].id.clone(), "-e", PROCESSES_LUA], false)?)?
+    parse_terminals(run_rex(["do", "-e", PROCESSES_LUA], false)?)?
 }
 
 priv fn is_shell(p: Option<Program>) -> bool {

@@ -499,7 +499,7 @@ func TestIdleLooksAgainBeforeItStops(t *testing.T) {
 	f.waited(t, name)
 	// The second look finds Rex broken.
 	f.write(t, "bin/rex", `#!/bin/sh
-test "$1" = ls && { test -e "$HOME/looked" && exit 1; touch "$HOME/looked"; }
+test "$1" = do && { test -e "$HOME/looked" && exit 1; touch "$HOME/looked"; }
 exec cat "$HOME/$1.json"
 `, 0o755)
 	mustContain(t, f.ok(t, f.bkit, "idle", "--apply"), name+": activity changed before pause")

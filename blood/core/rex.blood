@@ -3,36 +3,28 @@ namespace kitcore
 
 priv const REX_MS: u64 = 5000
 
-/// Read-only. Attaching is required for session reads, and the connection ends with the script.
+/// Read-only. Listening to all sessions is required to read them, and joins none.
 priv const SNAPSHOT_LUA: str = """
     local a = rex.args
     local result = {sessions={}}
-    local list, err = rex.call("session.list")
+    local list, err = rex.call("session.attach_all", {event_scope="session"})
     if err then error(err, 0) end
     for _, s in ipairs(list.sessions or {}) do
       if not a.session_id or a.session_id == s.session_id then
-        -- A session that vanishes mid-read must not fail a fleet-wide snapshot.
-        local function fail(err)
-          if a.session_id then error(err, 0) end
-          return true
-        end
-        local _, attach_err = rex.session.attach{session_id=s.session_id}
-        local v, e
-        if not attach_err then v, e = rex.session.view{session_id=s.session_id} end
+        local v, e = rex.session.view{session_id=s.session_id}
         local b, be
         if a.blocks and v then b, be = rex.session.list_blocks{session_id=s.session_id} end
-        local skip = false
-        if attach_err then skip = fail(attach_err)
-        elseif e then skip = fail(e)
-        elseif be then skip = fail(be) end
-        if not skip then
+        -- Only a session that is gone may be left out: Kit makes a new one for what is missing here.
+        local bad = e or be
+        if bad and not tostring(bad):find("session_not_found", 1, true) then error(bad, 0) end
+        if not bad then
           local session = {session_id=s.session_id, label=s.label, windows={}}
           for _, w in ipairs(v.windows or {}) do
             local blocks = {}
             for _, block in ipairs(b and b.blocks or {}) do
               if block.window_id == w.window_id then table.insert(blocks, {block_id=block.block_id}) end
             end
-            table.insert(session.windows, {window_id=w.window_id, label=w.label, active=w.active or w.window_id == v.active_window_id, blocks=blocks})
+            table.insert(session.windows, {window_id=w.window_id, label=w.label, active=w.window_id == v.active_window_id, blocks=blocks})
           end
           table.insert(result.sessions, session)
         end
@@ -197,15 +189,8 @@ priv fn read_rex(only: str, autostart: bool) -> Vec<RexSession> needs { std.sys.
 }
 
 priv fn read_rex_with(only: str, blocks: bool, autostart: bool) -> Vec<RexSession> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
-    let listed = parse_rex(run_rex(["ls", "--json"], autostart)?)?
-    if listed.is_empty() { return listed }
-    let target = listed[0].id.clone()
-    if !only.is_empty() {
-        if by_id(listed, only).is_none() { return [] }
-        target = only.clone()
-    }
     let args = "{\"status\":false,\"blocks\":${blocks}${if only.is_empty() { "" } else { ",\"session_id\":${toml_text(only)}" }}}"
-    parse_rex(run_rex(["do", "-s", target.clone(), "-e", SNAPSHOT_LUA, "--args", args.clone()], autostart)?)?
+    parse_rex(run_rex(["do", "-e", SNAPSHOT_LUA, "--args", args.clone()], autostart)?)?
 }
 
 /// The window title Kit asks for. The shell tab stays unlabeled, so that Rex can title it.

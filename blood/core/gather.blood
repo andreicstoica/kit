@@ -2,7 +2,7 @@
 namespace kitcore
 
 /// A program to run, and the caller's own `tag` for its answer.
-struct Job {
+pub struct Job {
     tag: u64
     argv: Vec<str>
     cwd: str = ""
@@ -13,13 +13,13 @@ struct Job {
 }
 
 /// What a finished job printed. `ok` means it exited with zero.
-struct Answer { tag: u64, ok: bool, out: str = "", err: str = "" }
+pub struct Answer { tag: u64, ok: bool, out: str = "", err: str = "" }
 
 priv const WIDTH: u64 = 16
 
 /// Runs `jobs`, and those that `hear` adds after an answer, until none is left or `halt` says to
 /// stop. What still runs then is killed.
-fn gather(move jobs: Vec<Job>, halt: || -> bool, hear: |Answer| -> Vec<Job>) needs { std.sys.Env, std.sys.Process } {
+pub fn gather(move jobs: Vec<Job>, halt: || -> bool, hear: |Answer| -> Vec<Job>) needs { std.sys.Env, std.sys.Process } {
     let queued = move jobs
     // Parallel to `children`.
     let running: Vec<Job> = []
@@ -50,7 +50,8 @@ fn gather(move jobs: Vec<Job>, halt: || -> bool, hear: |Answer| -> Vec<Job>) nee
         if ready.is_empty() && running.is_empty() { break }
         let at: u64 = 0
         while at < children.len() {
-            let done = try children[at].wait_within(2_000_000)
+            // Only the first may hold up the round, or many programs together would wait for each other.
+            let done = try children[at].wait_within(if at == 0 { 2_000_000 } else { 0 })
             if done is .Ok(.None) { at = at + 1; continue }
             let .Ok(job) = try running.remove(at) else { break }
             let .Ok(child) = try children.remove(at) else { break }

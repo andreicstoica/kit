@@ -121,6 +121,7 @@ priv fn answer(l: kitcore.Layout, ask: Ask, stop: std.sync.WaitFlag, newer: || -
             let board = kitcore.lineup(c, l, parked)?
             tell(News.Lineup { round, board: board.clone() })
             kitcore.ask_around(c, l, board, kitcore.Wanted { terminal: true, tree, github: true }, newer, { move f => tell(News.Fact { round, fact: move f }) })
+            kitcore.watch_agents(c, board, newer, { move f => tell(News.Fact { round, fact: move f }) })
         }
     }
 }

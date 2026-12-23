@@ -34,7 +34,7 @@ func main() {
 		return
 	}
 	// A test that fails to stop us must not leave us behind.
-	time.AfterFunc(60*time.Second, func() { os.Exit(3) })
+	time.AfterFunc(180*time.Second, func() { os.Exit(3) })
 	fmt.Println(name, "started")
 	if exists("die") {
 		os.Exit(1)

@@ -43,6 +43,7 @@ func lineupFixture(t *testing.T) fixture {
 	t.Helper()
 	f := newFixture(t)
 	f.write(t, "state/config.toml", fmt.Sprintf(lineupConfig, spare(95), spare(94)), 0o600)
+	f.write(t, "bin/rex", "#!/bin/sh\necho '{\"sessions\":[]}'\n", 0o755)
 	master := filepath.Join(f.dir, "root/liftoff-app-master")
 	f.git(t, f.dir, "init", "-q", "-b", "master", master)
 	f.commit(t, master, "one", "1")
@@ -170,6 +171,39 @@ printf '%s\n' '{"sessions":[{"session_id":"rex-master","label":"master","windows
 		t.Error("lineup asked Herdr while Rex is selected")
 	}
 	mustContain(t, f.lineupSame(t, "lineup", "--agents"), "blocked (permission)")
+}
+
+// rexAgent makes Rex say that alpha's agent is in this state.
+func (f fixture) rexAgent(t *testing.T, state string) {
+	t.Helper()
+	f.write(t, "home/rex.json", `{"sessions":[{"session_id":"rex-alpha","label":"alpha","windows":[{"window_id":"w","blocks":[{"block_id":"p","program_status":{"records":[{"state":"`+state+`"}]}}]}]}]}`, 0o600)
+	f.write(t, "bin/rex", "#!/bin/sh\n[ -e \"$HOME/broken\" ] && exit 1\nexec cat \"$HOME/rex.json\"\n", 0o755)
+}
+
+// The open screen follows an agent without a key press.
+func TestLineupScreenFollowsAgents(t *testing.T) {
+	t.Parallel()
+	f := lineupFixture(t)
+	f.rexAgent(t, "working")
+	s := f.open(t, "lineup")
+	s.wait("1 working")
+	f.rexAgent(t, "blocked")
+	s.wait("1 blocked")
+	s.press("\x1b")
+	s.end(0)
+}
+
+// A failed read must not look like a worktree that has no session.
+func TestLineupSaysWhenRexDidNotAnswer(t *testing.T) {
+	t.Parallel()
+	f := lineupFixture(t)
+	f.rexAgent(t, "working")
+	f.write(t, "home/broken", "", 0o600)
+	for _, l := range strings.Split(f.ok(t, f.bkit, "lineup"), "\n") {
+		if strings.Contains(l, "alpha") && !strings.Contains(l, "?") || strings.Contains(l, "beta") && strings.Contains(l, "?") {
+			t.Error(l)
+		}
+	}
 }
 
 func TestLineupReadsHerdr(t *testing.T) {

@@ -482,7 +482,7 @@ priv fn run(cmd: Command) -> u8
 {
     let auto = std.sys.ColorMode.Auto
     try {
-        let dark = rex_is_dark()
+        let dark: Option<bool> = if auto.is_enabled(1) || interactive() { rex_is_dark() } else { .None }
         let p = Paint { on: auto.is_enabled(1), dark: dark ?? true }
         if cmd is .Doctor { self_test } { return if diagnose(self_test, p)? { 1 } else { 0 } }
         // An agent reads the skill to learn about Kit, perhaps before there is any setup.

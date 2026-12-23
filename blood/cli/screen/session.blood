@@ -16,19 +16,24 @@ priv fn interactive() -> bool needs { std.sys.Stdio } { std.sys.Stdio.is_tty(0) 
 /// appearance. Everywhere else this returns nothing.
 priv fn rex_is_dark() -> Option<bool> needs { std.sys.Env, std.sys.Process } {
     if (std.sys.Env.var_non_empty("TERM_PROGRAM") ?? "") != "rex" { return .None }
-    let mode = std.text.ascii_lower_str(setting(["com.superlogical.rex", "Workspace.appearance"]))
+    // At once, because each takes 20 ms and every command waits for them.
+    let mode = ""
+    let system = ""
+    kitcore.gather([setting(0, ["com.superlogical.rex", "Workspace.appearance"]), setting(1, ["-g", "AppleInterfaceStyle"])], { => false }, { a =>
+        let said = if a.ok { std.text.ascii_lower_str(a.out.trim()) } else { "" }
+        if a.tag == 0 { mode = said } else { system = said }
+        []
+    })
     if mode.contains("dark") { return .Some(true) }
     if mode.contains("light") { return .Some(false) }
     // macOS leaves this setting out in light mode.
-    .Some(std.text.ascii_lower_str(setting(["-g", "AppleInterfaceStyle"])) == "dark")
+    .Some(system == "dark")
 }
 
-priv fn setting(words: Vec<str>) -> str needs { std.sys.Process } {
-    let cmd = std.sys.command("/usr/bin/defaults")
-    std.sys.arg(mut cmd, "read")
-    for w in words { std.sys.arg(mut cmd, w) }
-    let out: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
-    if out is .Some(o) && (o.status == std.sys.Exit.Code { code: 0 }) { o.stdout.trim().clone() } else { "" }
+priv fn setting(tag: u64, words: Vec<str>) -> kitcore.Job {
+    let argv: Vec<str> = ["/usr/bin/defaults", "read"]
+    for w in words { argv.push(w.clone()) }
+    kitcore.Job { tag, argv, env: [], seconds: 5 }
 }
 
 /// What is known once a screen has closed: whether the terminal turned out to be dark, and what the

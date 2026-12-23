@@ -105,6 +105,14 @@ pub fn Procs.read() -> Procs needs { std.sys.Process, std.sys.Fs } fails { Probl
     Procs { all, tags, own_pid }
 }
 
+/// Only `pids`, which takes a fraction of the time. Those that are gone are left out.
+pub fn Procs.read_only(pids: Vec<i32>) -> Procs needs { std.sys.Process, std.sys.Fs } fails { Problem } {
+    let (own_pid, _) = std.sys.Fs.temp_seed("")
+    let list = std.text.join(["${p}" for p in pids], ",")
+    let out = if pids.is_empty() { "" } else { ps(["-E", "-ww", "-o", "${COLUMNS},command=", "-p", list])? }
+    Procs { all: parse_table(out), tags: parse_tags(out), own_pid }
+}
+
 pub fn Procs.find(t: Procs, pid: i32) -> Option<Proc> {
     for p in t.all {
         if p.pid == pid && !p.zombie { return .Some(p) }
@@ -190,4 +198,11 @@ test "a ps that fails never means that nothing runs" {
     assert listed(answer(1, "", "")) == .Some([])
     assert listed(answer(0, "7 1 7 Z 00:01\n8 1 8 S 00:01\n", "")) == .Some([8])
     assert (try whole(answer(1, "1 0 1 S 00:01\n", ""))) is .Err(_) && (try whole(answer(0, "", ""))) is .Err(_)
+}
+
+test "one line of ps holds both the process and its tag" {
+    let out = "  42     1    42 Ss   01:02 /venv/bin/celery worker HOME=/u KIT_SERVICE=otter/celery\n"
+    let t = Procs { all: parse_table(out), tags: parse_tags(out), own_pid: 1 }
+    assert t.find(42) is .Some(p) && p.pgid == 42 && p.age == 62
+    assert t.tagged(42, "KIT_SERVICE=otter/celery") && !t.tagged(42, "KIT_SERVICE=otter/beat")
 }
