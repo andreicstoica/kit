@@ -187,11 +187,10 @@ func TestDesignFailureStaysUntilWash(t *testing.T) {
 	s.wait("enter wash workspace")
 	s.press("\r")
 	folder := filepath.Join(f.dir, "root", name)
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-		if _, err := os.Stat(folder); os.IsNotExist(err) && !strings.Contains(f.read(t, "state/config.toml"), "broken") {
-			break
-		}
-	}
+	eventually(10*time.Second, func() bool {
+		_, err := os.Stat(folder)
+		return os.IsNotExist(err) && !strings.Contains(f.read(t, "state/config.toml"), "broken")
+	})
 	if _, err := os.Stat(folder); err == nil || strings.Contains(f.read(t, "state/config.toml"), "broken") {
 		t.Errorf("wash left the worktree behind:\n%q", s.text())
 	}

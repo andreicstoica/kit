@@ -1,7 +1,6 @@
 package parity
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"net"
 	"os"
@@ -359,21 +358,11 @@ func TestPlayWaitsForGoLocks(t *testing.T) {
 			t.Parallel()
 			name := wt + "lock-" + lock
 			f := services(t, map[string]int{name: spare(79 - i)})
-			path := filepath.Join(f.dir, "state/config.lock")
+			path := "state/config.lock"
 			if lock == "start" {
-				path = filepath.Join(f.dir, "state/workspace-locks", fmt.Sprintf("%x.lock", sha256.Sum256([]byte("start:"+name+":app"))))
+				path = workspaceLock("start:" + name + ":app")
 			}
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			held, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer held.Close()
-			if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
-				t.Fatal(err)
-			}
+			release := f.lock(t, path)
 			before := f.read(t, "state/config.toml")
 			done := make(chan result, 1)
 			go func() { done <- f.run(t, f.bkit, "root", "play", name, "--only", "app") }()
@@ -384,14 +373,10 @@ func TestPlayWaitsForGoLocks(t *testing.T) {
 			if lock == "config" && f.read(t, "state/config.toml") != before {
 				t.Error("wrote the config while the lock was held")
 			}
-			if err := syscall.Flock(int(held.Fd()), syscall.LOCK_UN); err != nil {
-				t.Fatal(err)
-			}
+			release()
 			r := <-done
 			// The fake service starts its child a moment after it opens its port.
-			for end := time.Now().Add(3 * time.Second); len(f.pids(name)) != 2 && time.Now().Before(end); {
-				time.Sleep(20 * time.Millisecond)
-			}
+			eventually(3*time.Second, func() bool { return len(f.pids(name)) == 2 })
 			if r.code != 0 || len(f.pids(name)) != 2 {
 				t.Errorf("exit %d, %d processes\n%s", r.code, len(f.pids(name)), r.out)
 			}

@@ -3,7 +3,6 @@ package parity
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -16,8 +15,8 @@ const brief = "Fix the login redirect; marker-7f3a"
 // feed is run with something on standard input.
 func (f fixture) feed(t *testing.T, bin, stdin string, args ...string) result {
 	t.Helper()
-	cmd := exec.Command(bin, args...)
-	cmd.Dir, cmd.Env, cmd.Stdin = filepath.Join(f.dir, "root"), f.env, strings.NewReader(stdin)
+	cmd := f.command(t, bin, args...)
+	cmd.Stdin = strings.NewReader(stdin)
 	var out, errs strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	_ = cmd.Run()
@@ -124,8 +123,7 @@ func TestEnterRejectsNoninteractiveResume(t *testing.T) {
 	f.didNot(t, "fx")
 	// In the background of a terminal, fx would stop at once.
 	script := `"$0" "$@" & wait $!; echo "exit=$?"`
-	cmd := exec.Command("/usr/bin/script", append([]string{"-q", "/dev/null", "/bin/bash", "-mc", script, f.bkit}, "enter", name, "--session", "s1")...)
-	cmd.Dir, cmd.Env = filepath.Join(f.dir, "root"), f.env
+	cmd := f.command(t, "/usr/bin/script", append([]string{"-q", "/dev/null", "/bin/bash", "-mc", script, f.bkit}, "enter", name, "--session", "s1")...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	out, _ := cmd.CombinedOutput()
 	mustContain(t, string(out), "--print")

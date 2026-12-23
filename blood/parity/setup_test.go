@@ -3,7 +3,6 @@ package parity
 import (
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -107,8 +106,7 @@ func (f *fixture) remote(t *testing.T, url string, files map[string]string, tags
 // detached runs a command with no terminal at all, even when the tests have one.
 func (f fixture) detached(t *testing.T, bin string, args ...string) result {
 	t.Helper()
-	cmd := exec.Command(bin, args...)
-	cmd.Dir, cmd.Env = filepath.Join(f.dir, "root"), f.env
+	cmd := f.command(t, bin, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	out, err := cmd.CombinedOutput()
 	if cmd.ProcessState == nil {

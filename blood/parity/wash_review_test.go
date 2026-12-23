@@ -191,11 +191,11 @@ func TestWashIsNeverStuck(t *testing.T) {
 	// Rex does not say whose pane this is.
 	lost := f
 	lost.env = append(slices.Clone(f.env), "REX_BLOCK=block:abc")
-	f.knob(t, "rex-down", true)
+	f.server(t, "rex-down", "")
 	if r := lost.run(t, f.bkit, "root/"+name, "wash", name, "--yes"); r.code != 1 || !strings.Contains(r.out+r.err, "from outside") {
 		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
 	}
-	f.knob(t, "rex-down", false)
+	f.unknob(t, "rex-down")
 	if r := f.run(t, f.bkit, "root/"+name+"-two", "wash", name, "--yes"); r.code != 0 {
 		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
 	}

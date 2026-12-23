@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -34,12 +33,8 @@ type screen struct {
 
 func (f fixture) open(t *testing.T, args ...string) *screen {
 	t.Helper()
-	if why := f.exposed(); why != "" {
-		t.Fatal("refusing to run near a real Postgres: " + why)
-	}
 	script := `"$0" "$@"; code=$?; stty -a; echo "exit=$code"`
-	cmd := exec.Command("/bin/sh", append([]string{"-c", script, f.bkit}, args...)...)
-	cmd.Dir, cmd.Env = filepath.Join(f.dir, "root"), f.env
+	cmd := f.command(t, "/bin/sh", append([]string{"-c", script, f.bkit}, args...)...)
 	tty, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 30, Cols: 110})
 	if err != nil {
 		t.Fatal(err)

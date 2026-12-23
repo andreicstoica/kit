@@ -1,8 +1,6 @@
 package parity
 
 import (
-	"crypto/sha256"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -252,12 +250,9 @@ func TestCtrlCStopsBetweenTwoSteps(t *testing.T) {
 	// interrupted sends a signal once `at` is there, lets the step end, and returns what bkit said.
 	interrupted := func(t *testing.T, f fixture, at, waits string, args ...string) string {
 		t.Helper()
-		if why := f.exposed(); why != "" {
-			t.Fatal(why)
-		}
 		var said strings.Builder
-		cmd := exec.Command(f.bkit, args...)
-		cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = filepath.Join(f.dir, "root"), f.env, &said, &said
+		cmd := f.command(t, f.bkit, args...)
+		cmd.Stdout, cmd.Stderr = &said, &said
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -533,18 +528,7 @@ func TestEveryCommandRespectsBothLocks(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				path := fmt.Sprintf("state/workspace-locks/%x.lock", sha256.Sum256([]byte(key)))
-				if err := os.MkdirAll(filepath.Join(f.dir, "state/workspace-locks"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				lock, err := os.OpenFile(filepath.Join(f.dir, path), os.O_CREATE|os.O_RDWR, 0o600)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer lock.Close()
-				if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-					t.Fatal(err)
-				}
+				f.lock(t, workspaceLock(key))
 				config := f.read(t, "state/config.toml")
 				f.fails(t, "busy", args...)
 				if f.read(t, "state/config.toml") != config || strings.Contains(f.asked(), "CREATE") || f.dropped() {

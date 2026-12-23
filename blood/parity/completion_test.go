@@ -50,8 +50,8 @@ eval "$(bkit completion zsh)"; words=("$@"); CURRENT=$#; _bkit`
 		script = `eval "$(bkit completion bash)"; COMP_WORDS=("$@"); COMP_CWORD=$(($# - 1)); _bkit; printf '%s\n' "${COMPREPLY[@]}"`
 		args = []string{"--noprofile", "--norc", "-c", script, "bash"}
 	}
-	cmd := exec.Command("/bin/"+shell, append(args, words...)...)
-	cmd.Dir, cmd.Env = f.dir, f.env
+	cmd := f.command(t, "/bin/"+shell, append(args, words...)...)
+	cmd.Dir = f.dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%s %v: %v\n%s", shell, words, err, out)
