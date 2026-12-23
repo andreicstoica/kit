@@ -49,7 +49,7 @@ priv fn start_all(c: kitcore.Config, l: kitcore.Layout, name: str, services: Vec
     loop {
         if report(run.poll()?, p)? { failed = true }
         if run.done() { break }
-        std.sys.Clock.sleep(std.time.millis(100))
+        std.sys.Clock.sleep(std.time.millis(50))
     }
     say(p.ink(.Dim, "logs: ${kitcore.run_dir(name)}"))?
     failed

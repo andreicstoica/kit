@@ -121,9 +121,17 @@ priv fn rabbitmqctl(args: Vec<str>) -> std.sys.Output needs { std.sys.Env, std.s
     }
 }
 
-/// Creates the vhost and lets `guest` use it. Both steps may be repeated.
+/// Creates the vhost and lets `guest` use it. Both may be repeated.
 pub fn ensure_vhost(vhost: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
-    let steps: Vec<Vec<str>> = [["add_vhost", vhost.clone()], ["set_permissions", "-p", vhost.clone(), "guest", ".*", ".*", ".*"]]
+    // RabbitMQ's web interface answers in milliseconds, and every rabbitmqctl call takes 300. It is
+    // on in Homebrew's RabbitMQ, but nobody has to have it.
+    let allow = "permissions/${vhost}/guest"
+    let all = "{\"configure\":\".*\",\"write\":\".*\",\"read\":\".*\"}"
+    if managed(allow, all) || (managed("vhosts/${vhost}", "{}") && managed(allow, all)) { return }
+    let set: Vec<str> = ["set_permissions", "-p", vhost.clone(), "guest", ".*", ".*", ".*"]
+    // This works at once for a vhost that is there, as it is on every start but the first.
+    if (rabbitmqctl(set)?.status == std.sys.Exit.Code { code: 0 }) { return }
+    let steps: Vec<Vec<str>> = [["add_vhost", vhost.clone()], set]
     for s in steps {
         let out = rabbitmqctl(s)?
         if (out.status == std.sys.Exit.Code { code: 0 }) { continue }
@@ -133,6 +141,12 @@ pub fn ensure_vhost(vhost: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process
         let lines = said.split("\n")
         fail Problem { message: "rabbitmqctl ${s[0]}: ${lines[lines.len() - 1]}" }
     }
+}
+
+/// Whether the web interface of the local RabbitMQ took `body`. The login is the one that Liftoff's
+/// own broker address has, which RabbitMQ accepts from this machine only.
+priv fn managed(what: str, body: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    output_of("/", ["curl", "-qsf", "--noproxy", "*", "--max-time", "3", "-u", "guest:guest", "-X", "PUT", "-H", "content-type: application/json", "-d", body.clone(), "http://localhost:15672/api/${what}"]).is_some()
 }
 
 test "only Liftoff's own default broker is replaceable" {

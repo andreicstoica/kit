@@ -149,7 +149,7 @@ func newFixture(t *testing.T) fixture {
 		}
 	}
 	// Anything that reaches outside the fixture hits a stub that fails loudly.
-	for _, name := range []string{"brew", "codesign", "createdb", "dropdb", "gh", "gt", "herdr", "launchctl", "open", "osascript", "pg_dump", "pg_dumpall", "pg_restore", "psql", "rex", "yarn"} {
+	for _, name := range []string{"brew", "codesign", "createdb", "curl", "dropdb", "gh", "gt", "herdr", "launchctl", "open", "osascript", "pg_dump", "pg_dumpall", "pg_restore", "psql", "rex", "yarn"} {
 		f.write(t, "bin/"+name, "#!/bin/sh\necho \"parity: blocked "+name+"\" >&2\nexit 97\n", 0o755)
 	}
 	f.write(t, "state/config.toml", config, 0o600)

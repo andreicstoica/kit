@@ -176,10 +176,24 @@ pub fn scan_wash(c: Config, l: Layout, name: str, here: str, leaves: bool) -> Wa
     fails { Problem }
 {
     let s = removable(c, l, name, here, leaves)?
-    s.fetched = fetch_main(l)?
-    l.measure(mut s)?
+    // Both take most of the time of a scan, and neither depends on the other.
+    let jobs: Vec<Job> = [Job { tag: 0, argv: ["git", "fetch", "origin", l.main_branch.clone()], cwd: l.master.clone(), env: ["GIT_TERMINAL_PROMPT=0"], seconds: 20 }]
+    let ask = !s.branch.is_empty() && l.uses_graphite()
+    if ask { jobs.push(Job { tag: 1, argv: gt_state(), cwd: l.master.clone(), env: [], seconds: 60 }) }
+    let state = ""
+    let said = ""
+    gather(move jobs, { => false }, { a =>
+        if a.tag == 1 { if a.ok { state = a.out.clone() } }
+        else { s.fetched = a.ok; said = a.err.clone() }
+        []
+    })
+    if !s.fetched { append_line(wash_log()?, "git fetch: ${said}")? }
+    l.weigh(mut s)?
+    if ask { l.see_stack(mut s, state) }
     s
 }
+
+priv fn gt_state() -> Vec<str> { ["gt", "state", "--no-interactive"] }
 
 /// [[scan_wash]] for a caller that has fetched main already.
 pub fn scan_fetched(c: Config, l: Layout, name: str, here: str, fetched: bool) -> WashScan
@@ -241,12 +255,17 @@ pub fn Layout.weigh(l: Layout, mut s: WashScan) needs { std.sys.Env, std.sys.Pro
 /// [[Layout.weigh]], and what Graphite stacks on the branch.
 priv fn Layout.measure(l: Layout, mut s: WashScan) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
     l.weigh(mut s)?
-    if !s.branch.is_empty() && l.uses_graphite() {
-        // When Graphite cannot answer, its record may well exist.
-        s.tracked = true
-        if output_of(l.master, ["gt", "state", "--no-interactive"]) is .Some(state) && (try parse_stack(state)) is .Ok(stack) {
-            s.tracked = ![b.name.clone() for b in stack if b.name == s.branch].is_empty()
-            s.children = above(stack, s.branch)
+    if !s.branch.is_empty() && l.uses_graphite() { l.see_stack(mut s, output_of(l.master, gt_state()) ?? "") }
+}
+
+/// What Graphite stacks on the branch, from what `gt state` printed.
+priv fn Layout.see_stack(l: Layout, mut s: WashScan, state: str) needs { std.sys.Process } {
+    // When Graphite cannot answer, its record may well exist.
+    s.tracked = true
+    if (try parse_stack(state)) is .Ok(stack) {
+        s.tracked = ![b.name.clone() for b in stack if b.name == s.branch].is_empty()
+        s.children = above(stack, s.branch)
+        if !s.children.is_empty() {
             let homes = [k.branch.clone() for k in l.checkouts()]
             // Graphite goes up the stack until it meets a branch that a worktree has checked out.
             let next = [b.clone() for b in s.children]
@@ -392,11 +411,13 @@ pub fn wash(l: Layout, seen: WashScan, halt: || -> bool, tell: |move WashNews| -
     record(now.name, facts)?
 
     let notes: Vec<str> = []
+    let bin = Bin.beside(now.path)
+    let trouble = ""
     for s in now.steps {
         tell(WashNews { step: s, state: .Running })
         let went = try {
             if halt() { fail Problem { message: "stopped" } }
-            wash_step(c, l, now, seen, s, { line => tell(WashNews { step: s, state: .Running, line: line.clone() }) })?
+            wash_step(c, l, now, seen, s, mut bin, { line => tell(WashNews { step: s, state: .Running, line: line.clone() }) })?
         }
         match went {
             .Ok(said) => {
@@ -405,14 +426,20 @@ pub fn wash(l: Layout, seen: WashScan, halt: || -> bool, tell: |move WashNews| -
             }
             .Err(e) => {
                 tell(WashNews { step: s, state: .Failed })
-                fail Problem { message: "${e.message}\nThe steps after this one were not done. Run `kit wash ${now.name}` again to finish." }
+                trouble = "${e.message}\nThe steps after this one were not done. Run `kit wash ${now.name}` again to finish."
+                break
             }
         }
     }
+    // After a failure this only sees the deleting to its end; the next run deals with what is left.
+    if (try bin.wait()) is .Err(_) {}
+    let Bin { path: _, emptying } = move bin
+    for child in move emptying { let _ = child.abort() }
+    if !trouble.is_empty() { fail Problem { message: trouble } }
     notes
 }
 
-priv fn wash_step(c: Config, l: Layout, w: WashScan, seen: WashScan, s: WashStep, hear: |str| -> ()) -> Vec<str>
+priv fn wash_step(c: Config, l: Layout, w: WashScan, seen: WashScan, s: WashStep, mut bin: Bin, hear: |str| -> ()) -> Vec<str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
@@ -433,8 +460,18 @@ priv fn wash_step(c: Config, l: Layout, w: WashScan, seen: WashScan, s: WashStep
                 // to remember it from here on, down to the ID that nothing created since can have.
                 record(w.name, [("database_name", toml_text(d.name)), ("database_identity.cluster_id", toml_text(d.cluster)), ("database_identity.oid", "${d.oid}")])?
             }
+            // An interrupted run may have left it.
+            if exists(bin.path) { remove_dir(bin.path)? }
             if l.owned_checkout(c, w.path, w.name, w.branch)?.is_some() {
-                run_logged(log, l.master, ["git", "worktree", "remove", "--force", w.path.clone()], { => false }, hear)?
+                // Git deletes the files one by one, while the rest waits. Without the folder it only
+                // forgets the worktree.
+                let moved = bin.take(w.path)
+                let went = try run_logged(log, l.master, ["git", "worktree", "remove", "--force", w.path.clone()], { => false }, hear)
+                if went is .Err(e) {
+                    if moved { bin.give_back(w.path)? }
+                    fail e
+                }
+                if moved { bin.empty()? }
             }
             if exists(w.path) { fail Problem { message: "${w.path} is still there" } }
         }
@@ -443,9 +480,55 @@ priv fn wash_step(c: Config, l: Layout, w: WashScan, seen: WashScan, s: WashStep
             drop_database(l, w.name, w.path, d, log, hear)?
             if d.oid > 0 { return ["dropped database ${d.name}"] }
         }
-        .Slot => forget_worktree(w.name)?
+        .Slot => {
+            // Last, so that another run can finish what is left.
+            bin.wait()?
+            forget_worktree(w.name)?
+        }
     }
     []
+}
+
+/// Where a removed folder waits while its files are deleted: beside where it was, because only a
+/// move within a disk is instant.
+priv struct Bin { path: str, emptying: Vec<std.sys.IoChild> }
+
+priv fn Bin.beside(folder: str) -> Bin needs { std.sys.Fs } {
+    let at = real_path(folder)
+    Bin { path: std.path.join(parent_of(at), ".${base_name(at)}.kit-washed"), emptying: [] }
+}
+
+/// Moves `folder` in, and returns whether it did. A link stays, because its target has another place.
+priv fn Bin.take(b: Bin, folder: str) -> bool needs { std.sys.Fs } {
+    if !exists(folder) || real_path(folder) != std.path.join(real_path(parent_of(folder)), base_name(folder)) { return false }
+    let went = try std.sys.Fs.rename(folder, b.path)
+    went is .Ok(_)
+}
+
+priv fn Bin.give_back(b: Bin, folder: str) needs { std.sys.Fs } fails { Problem } {
+    try { std.sys.Fs.rename(b.path, folder)? } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "the folder is now at ${b.path}, and could not be moved back: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+/// Starts deleting, and returns at once.
+priv fn Bin.empty(mut b: Bin) needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command("/bin/rm")
+    for a in ["-rf", "--", b.path.clone()] { std.sys.arg(mut cmd, a) }
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = std.sys.StdinMode.Null
+    opts.stdout = std.sys.Stream.Null
+    opts.stderr = std.sys.Stream.Null
+    // ctrl+c reaches the whole group, and half a folder is of no use to anyone.
+    opts.detached = true
+    try { b.emptying.push(std.sys.spawn_io(cmd, opts)?) } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "delete ${b.path}: ${std.sys.IoKind.message(kind)}" }
+    }
+}
+
+priv fn Bin.wait(mut b: Bin) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    for child in move std.mem.take(mut b.emptying) { if (try child.close_exit()) is .Err(_) {} }
+    if exists(b.path) { fail Problem { message: "${b.path} could not be deleted completely" } }
 }
 
 /// Stops what Kit started for `name`, found by its records and by the tag in its environment.
@@ -519,7 +602,8 @@ priv fn delete_branch(l: Layout, w: WashScan, seen: WashScan, log: str, hear: |s
     let .Some(tip) = l.tip_of(w.branch) else { return [] }
     if tip != w.head { fail Problem { message: "branch ${w.branch} has moved since you looked at it" } }
     let notes: Vec<str> = []
-    if l.uses_graphite() {
+    // What Graphite has never heard of, it has nothing to forget about.
+    if seen.tracked && l.uses_graphite() {
         // Graphite restacks onto main as it is here. An older one would lack what just landed.
         if !seen.loose.is_empty() && !l.main_is_current(log, hear) {
             notes.push("${l.main_branch} here is behind origin; run `gt sync` to bring ${std.text.join(seen.loose, ", ")} up to date")
@@ -531,8 +615,7 @@ priv fn delete_branch(l: Layout, w: WashScan, seen: WashScan, log: str, hear: |s
             if line.starts_with("Restacked ") || line.contains("could not be restacked") { notes.push("Graphite: ${line.trim()}") }
         }
         if l.tip_of(w.branch).is_none() { return notes }
-        // For a branch that Graphite never tracked, this is no problem.
-        if seen.tracked && went is .Err(e) { notes.push("Graphite may still list ${w.branch}, because ${e.message}") }
+        if went is .Err(e) { notes.push("Graphite may still list ${w.branch}, because ${e.message}") }
     }
     run_logged(log, l.master, ["git", "branch", "-D", w.branch.clone()], { => false }, hear)?
     notes

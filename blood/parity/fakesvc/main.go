@@ -30,7 +30,14 @@ func appendLine(path, line string) {
 func main() {
 	name := filepath.Base(os.Args[0])
 	if name == "rabbitmqctl" {
-		appendLine(filepath.Join(filepath.Dir(os.Args[0]), "rabbitmqctl.log"), strings.Join(os.Args[1:], " "))
+		log := filepath.Join(filepath.Dir(os.Args[0]), "rabbitmqctl.log")
+		before, _ := os.ReadFile(log)
+		appendLine(log, strings.Join(os.Args[1:], " "))
+		// As the real one does for a vhost that nobody has added.
+		if os.Args[1] == "set_permissions" && !strings.Contains(string(before), "add_vhost "+os.Args[3]+"\n") {
+			fmt.Fprintln(os.Stderr, "Virtual host does not exist")
+			os.Exit(65)
+		}
 		return
 	}
 	// A test that fails to stop us must not leave us behind.
