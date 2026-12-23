@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -114,5 +115,69 @@ func TestInstallKeepsTheOldBkitOnAnyFailure(t *testing.T) {
 			mustContain(t, r.out, c.want)
 			f.untouched(t)
 		})
+	}
+}
+
+// The script behind the README's command, with the inner installer and GitHub's list from the fixture.
+func (f fixture) installFromReadme(t *testing.T, env ...string) result {
+	t.Helper()
+	f.listed(t, "bkit-v9.2.0")
+	for name, from := range map[string]string{"outer.sh": "../../install.sh", "inner.sh": "../install.sh"} {
+		script, err := os.ReadFile(from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.write(t, name, string(script), 0o644)
+	}
+	f.write(t, "bin/curl", strings.Replace(f.read(t, "bin/curl"), "case $1 in", "case $1 in */main/blood/install.sh) exec /bin/cp \""+f.dir+"/inner.sh\" \"$out\";;", 1), 0o755)
+	cmd := exec.Command("/bin/bash", "-c", "/bin/cat outer.sh | /bin/bash")
+	cmd.Dir = f.dir
+	// Without a terminal, setup only says what is missing.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Env = append([]string{"HOME=" + f.dir + "/home", "PATH=" + f.dir + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"}, env...)
+	out, _ := cmd.CombinedOutput()
+	return result{out: string(out), code: cmd.ProcessState.ExitCode()}
+}
+
+const setupTeller = "#!/bin/sh\n[ \"$1\" = setup ] && { echo \"setup ran as $0\"; exit 1; }\necho 9.2.0\n"
+
+func TestTheReadmeInstallsWhereKitAlreadyIs(t *testing.T) {
+	t.Parallel()
+	f := releases(t, setupTeller, "bkit-v9.2.0")
+	r := f.installFromReadme(t)
+	mustContain(t, r.out, "setup ran as "+f.dir+"/home/.local/bin/kit")
+	mustContain(t, r.out, "setup is not finished")
+	if r.code != 0 || f.read(t, "home/.local/bin/kit") != setupTeller || f.read(t, "install/kit") != "go kit\n" {
+		t.Errorf("exit %d\n%s", r.code, r.out)
+	}
+
+	f = releases(t, setupTeller, "bkit-v9.2.0")
+	r = f.installFromReadme(t, "PATH="+f.dir+"/bin:"+f.dir+"/install:/usr/bin:/bin:/usr/sbin:/sbin")
+	if r.code != 0 || f.read(t, "install/kit") != setupTeller || f.read(t, "install/kit-go") != "go kit\n" || f.exists("home/.local") {
+		t.Errorf("exit %d\n%s", r.code, r.out)
+	}
+}
+
+func TestTheReadmeBuildsTheGoVersionOnOlderMacs(t *testing.T) {
+	t.Parallel()
+	f := releases(t, newBkit, "bkit-v9.2.0")
+	f.write(t, "bin/sw_vers", "#!/bin/sh\necho 14.7\n", 0o755)
+	f.write(t, "bin/brew", "#!/bin/sh\n", 0o755)
+	f.write(t, "bin/go", `#!/bin/sh
+case "$*" in
+"env GOBIN") ;;
+"env GOPATH") echo "$HOME/go";;
+"install github.com/andreicstoica/kit@latest") mkdir -p "$HOME/go/bin"; printf '#!/bin/sh\necho setup of the Go version\n' > "$HOME/go/bin/kit"; chmod +x "$HOME/go/bin/kit";;
+esac
+`, 0o755)
+	for range 2 {
+		r := f.installFromReadme(t, "SHELL=/bin/zsh")
+		mustContain(t, r.out, "setup of the Go version")
+		if r.code != 0 || f.exists("curl.log") {
+			t.Errorf("exit %d\n%s", r.code, r.out)
+		}
+	}
+	if got := strings.Count(f.read(t, "home/.zshrc"), "/go/bin:$PATH"); got != 1 {
+		t.Errorf("%d PATH lines", got)
 	}
 }

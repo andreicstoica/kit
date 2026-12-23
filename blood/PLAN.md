@@ -9,7 +9,7 @@ Status on 2026-12-22: feasibility checked with Blood 0.0.19 on macOS arm64, and 
 ## Decisions
 
 1. **UI library:** `pkg/tui` for the terminal, `pkg/ui` for the GUI. Rune and OpenTUI are not used.
-2. **Side by side:** Blood code lives in `blood/` and builds a binary called `bkit`. Go `kit` stays the released tool until cutover.
+2. **Side by side:** Blood code lives in `blood/` and builds a binary called `bkit`. Go `kit` was the released tool until `1.0.0`, which is called `kit` as well.
 3. **Workspace of separate packages:** `kit.core` (no UI), `kit.cli` (builds `bkit`, CLI and TUI) and `kit.gui`. Only `kit.gui` depends on `ui`: in one shared package, the CLI binary linked AppKit and Metal. CI checks the linked libraries of `bkit`.
 4. **Core reports typed events.** Both UIs show the same events and hold no business logic.
 5. **Go is the reference:** a parity test runs both binaries on the same fixture and compares stdout, exit code and state. It normalizes times, PIDs, temporary paths and ANSI codes, and compares TOML by value, because Go drops comments when it saves.
@@ -84,7 +84,7 @@ Blood does not take outside pull requests, so we contribute issues. For each pro
 ## Open decisions
 
 1. **Platform:** decided on Dec 22, 2026. Blood binaries need macOS 15+ on Apple Silicon, and Intel Macs are not supported.
-2. **Distribution:** `blood/release.sh` publishes finished Apple silicon programs and `blood/install.sh` installs them. Betas ship as `bkit` beside `kit`. Proposed move for everyone else:
-   1. A last Go release, whose `kit update` installs the first stable Blood release as `kit` and keeps Go as `kit-go`. Intel Macs and macOS 14 stay on Go.
+2. **Distribution:** decided on Dec 23, 2026. `blood/release.sh` publishes finished Apple silicon programs, which install as `kit`. Their tags stay `bkit-v*`, because installed versions look for those.
+   1. Go `v0.17.0` is the last Go release. Its `kit update` installs the newest Blood release and keeps Go as `kit-go`. Intel Macs and macOS 14 stay on Go.
    2. That release stays the highest `v*` tag for good and keeps building with `go build .`, because older versions of `kit update` build the highest `v*` tag.
-   3. The main `install.sh` switches last.
+   3. The main `install.sh` picks the version that the Mac can run.

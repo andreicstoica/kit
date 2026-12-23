@@ -424,24 +424,24 @@ func (f fixture) tidy(t *testing.T, want string) {
 	}
 }
 
-func TestUpdateReplacesBkitAndKeepsTheOldOne(t *testing.T) {
+func TestUpdateReplacesBkit(t *testing.T) {
 	t.Parallel()
 	f := releases(t, newBkit, "v9.0.0", "bkit-v9.2.0")
-	old := f.read(t, "install/bkit")
+	// A beta left this.
+	f.write(t, "install/bkit.previous", "older", 0o755)
 	r := f.detached(t, f.bkit, "update", "--check")
 	mustContain(t, r.out, "kit 9.2.0 is out, and you have "+current(t))
 	if f.exists("curl.log") {
 		t.Error("--check downloaded something")
 	}
-	f.untouched(t)
 	if r = f.detached(t, f.bkit, "update"); r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.out)
 	}
 	mustContain(t, r.out, "kit "+current(t)+" → 9.2.0\n✓ updated\n")
-	if f.read(t, "install/bkit") != newBkit || f.read(t, "install/bkit.previous") != old || f.read(t, "install/kit") != "go kit\n" {
+	if f.read(t, "install/bkit") != newBkit || f.read(t, "install/kit") != "go kit\n" {
 		t.Error("the wrong files changed")
 	}
-	f.tidy(t, "install/bkit install/bkit.previous install/kit")
+	f.tidy(t, "install/bkit install/kit")
 }
 
 func TestUpdateSaysWhenThereIsNothing(t *testing.T) {
@@ -499,12 +499,16 @@ func TestUpdateTakesBetasOnlyWhenAsked(t *testing.T) {
 	}
 	mustContain(t, f.detached(t, f.bkit, "update", "--check", "--beta").out, "kit 9.0.0-beta.10 is out")
 	f.untouched(t)
+	old := f.read(t, "install/bkit")
 	r := f.detached(t, f.bkit, "update", "--beta")
 	if r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.out)
 	}
 	mustContain(t, r.out, "→ 9.0.0-beta.10")
 	mustContain(t, f.read(t, "curl.log"), "/releases/download/bkit-v9.0.0-beta.10/"+program+"\n")
+	if f.read(t, "install/bkit.previous") != old {
+		t.Error("the beta did not keep the version before it")
+	}
 	f.tidy(t, "install/bkit install/bkit.previous install/kit")
 }
 
@@ -548,7 +552,7 @@ func TestUpdateFollowsALinkToBkitOnly(t *testing.T) {
 	if r := f.detached(t, filepath.Join(f.dir, "install/kit"), "update"); r.code != 0 || f.read(t, "install/kit") != newBkit {
 		t.Errorf("exit %d\n%s", r.code, r.out)
 	}
-	f.tidy(t, "install/bkit install/kit install/kit.previous")
+	f.tidy(t, "install/bkit install/kit")
 }
 
 // A curl that gets its headers first and the file in two halves shows how far it is.
@@ -623,8 +627,20 @@ func TestUpdateRollsBack(t *testing.T) {
 	t.Parallel()
 	f := releases(t, newBkit)
 	r := f.detached(t, f.bkit, "update", "--rollback")
-	mustContain(t, r.out, "no previous kit")
+	if r.code != 1 {
+		t.Errorf("exit %d", r.code)
+	}
+	mustContain(t, r.out, "there is no release before "+current(t))
 	f.untouched(t)
+	for want, tags := range map[string][]string{"0.0.9-beta.10": {"bkit-v9.2.0", "bkit-v0.0.9-beta.9", "bkit-v0.0.9-beta.10"}, "0.0.8": {"bkit-v0.0.7", "bkit-v0.0.8", "bkit-v0.0.9-beta.1", "bkit-v" + current(t)}} {
+		g := releases(t, newBkit, tags...)
+		r = g.detached(t, g.bkit, "update", "--rollback")
+		mustContain(t, r.out, "/kit/bkit-v"+want+"/blood/install.sh | KIT_VERSION="+want+" KIT_INSTALL_DIR=")
+		if r.code != 0 {
+			t.Errorf("exit %d\n%s", r.code, r.out)
+		}
+		g.untouched(t)
+	}
 
 	f.write(t, "install/bkit.previous", "#!/bin/sh\nexit 1\n", 0o755)
 	r = f.detached(t, f.bkit, "update", "--rollback")

@@ -1,7 +1,7 @@
 /// The `kit` command. Its package and namespace keep the name it had beside Go Kit.
 Package {
     name: "bkit"
-    version: "1.0.0-beta.6"
+    version: "1.0.0"
     entry: "bkit.main"
     ffi: Ffi { symbols: ["setenv"] }
     deps: [

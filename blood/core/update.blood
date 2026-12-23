@@ -38,14 +38,16 @@ pub fn newer_version(a: str, b: str) -> bool {
 
 pub fn is_beta(v: str) -> bool { v.contains("-beta.") }
 
-/// The highest version among the release tags that `git ls-remote` listed.
-priv fn highest_release(listed: str, betas: bool) -> Option<str> {
+/// The highest version among the release tags that `git ls-remote` listed, and below `under` when
+/// that is a version.
+priv fn highest_release(listed: str, betas: bool, under: str) -> Option<str> {
     let best: Option<str> = .None
     for line in listed.lines() {
         let parts = line.split("refs/tags/bkit-v")
         if parts.len() != 2 { continue }
         let v = parts[1].trim().clone()
         if version_numbers(v).is_none() || (is_beta(v) && !betas) { continue }
+        if !under.is_empty() && !newer_version(under, v) { continue }
         let higher = if best is .Some(b) { newer_version(v, b) } else { true }
         if higher { best = .Some(v.clone()) }
     }
@@ -56,9 +58,22 @@ priv fn highest_release(listed: str, betas: bool) -> Option<str> {
 pub fn latest_release(betas: bool) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { Problem } { ask_for_releases(betas, 30_000)? }
 
 priv fn ask_for_releases(betas: bool, limit_ms: u64) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    highest_release(release_tags(limit_ms)?, betas, "")
+}
+
+priv fn release_tags(limit_ms: u64) -> str needs { std.sys.Env, std.sys.Process } fails { Problem } {
     let out = bounded(["git", "ls-remote", "--tags", "--refs", RELEASES, "bkit-v*"], ["GIT_TERMINAL_PROMPT=0"], limit_ms, "look for releases")?
     if !succeeded(out) { fail Problem { message: "look for releases: ${said(out)}" } }
-    highest_release(out.stdout, betas)
+    out.stdout.clone()
+}
+
+/// The command that puts the release before `current` at `binary`, or nothing when there is none. A
+/// beta only counts when no finished release came before.
+pub fn way_back(binary: str, current: str) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    let listed = release_tags(30_000)?
+    let version = highest_release(listed, false, current) ?? (highest_release(listed, true, current) ?? "")
+    if version.is_empty() { return .None }
+    .Some("curl -fsSL https://raw.githubusercontent.com/andreicstoica/kit/bkit-v${version}/blood/install.sh | KIT_VERSION=${version} KIT_INSTALL_DIR=${shell_quote(parent_of(binary))} bash")
 }
 
 /// A release above `current`, for a hint. Asks GitHub at most once a day and only briefly, and counts
@@ -86,7 +101,7 @@ pub fn running_binary() -> str needs { std.sys.Fs, std.sys.Process } fails { Pro
     real_path(path)
 }
 
-/// The running file, which has to be called `kit` or `kit` to be replaced. It is always a Blood
+/// The running file, which has to be called `kit` or `bkit` to be replaced. It is always a Blood
 /// version, because it is the one that runs.
 pub fn replaceable_binary() -> str needs { std.sys.Fs, std.sys.Process } fails { Problem } {
     let path = running_binary()?
@@ -198,8 +213,18 @@ priv fn install_from(stage: str, binary: str, version: str, hear: |u64, u64| -> 
     if !succeeded(runs) { fail Problem { message: "check the download: ${said(runs)}" } }
     let got = version_of(new)?
     if got != version { fail Problem { message: "release ${version} holds a kit that calls itself ${got}" } }
-    put_in_place(new, binary, previous_binary(binary))?
+    // Only betas keep the one before at hand. A finished release clears it away, and can be
+    // downloaded again.
+    let kept = previous_binary(binary)
+    if is_beta(version) { return put_in_place(new, binary, kept)? }
+    try { std.sys.Fs.rename(new, binary)? } catch {
+        std.sys.IoError { kind, path: at } => fail Problem { message: "replace ${binary}: ${at}: ${std.sys.IoKind.message(kind)}" }
+    }
+    if exists(kept) && (try std.sys.Fs.remove(kept)) is .Err(_) {}
 }
+
+/// Whether a beta kept the version before it.
+pub fn keeps_previous(binary: str) -> bool needs { std.sys.Fs } { exists(previous_binary(binary)) }
 
 /// Swaps `binary` with the one kept by the last update, and returns that one's version.
 pub fn roll_back(binary: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
@@ -230,8 +255,9 @@ test "releases are compared as numbers, and a beta comes before its release" {
 
 test "betas count only when asked for" {
     let listed = "a\trefs/tags/bkit-v0.2.0\nb\trefs/tags/bkit-v0.10.0\nc\trefs/tags/bkit-v1.0.0-beta.1\nd\trefs/tags/v9.0.0\n"
-    assert highest_release(listed, false) == .Some("0.10.0") && highest_release(listed, true) == .Some("1.0.0-beta.1")
-    assert highest_release("d\trefs/tags/v9.0.0\n", true) == .None
+    assert highest_release(listed, false, "") == .Some("0.10.0") && highest_release(listed, true, "") == .Some("1.0.0-beta.1")
+    assert highest_release(listed, false, "0.10.0") == .Some("0.2.0") && highest_release(listed, true, "1.0.0") == .Some("1.0.0-beta.1") && highest_release(listed, true, "0.2.0").is_none()
+    assert highest_release("d\trefs/tags/v9.0.0\n", true, "") == .None
 }
 
 test "the size comes from the answer that holds the file" {

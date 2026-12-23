@@ -2,7 +2,7 @@
 # Installs kit, the Blood version of Kit. A Go `kit` in the same folder stays as `kit-go`. Safe to
 # run again.
 #
-#   curl -fsSL https://raw.githubusercontent.com/andreicstoica/kit/blood-port/blood/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/andreicstoica/kit/main/blood/install.sh | bash
 #
 # KIT_VERSION picks a release, such as 0.2.0-beta.1. KIT_INSTALL_DIR picks the folder.
 set -euo pipefail

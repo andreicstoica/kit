@@ -19,7 +19,7 @@ Kit is built for Liftoff's macOS dev environment. It expects the Liftoff repo, s
 curl -fsSL https://raw.githubusercontent.com/andreicstoica/kit/main/install.sh | bash
 ```
 
-The installer runs `kit setup`. Open a new terminal and run `kit doctor` to check your tools. For guided setup, [open onboarding in Claude Code](https://claude.ai/claude-code/onboard/adfUH5YojkA_).
+The installer runs `kit setup`. Kit needs an Apple silicon Mac with macOS 15 or newer. Older Macs get the last version written in Go. Open a new terminal and run `kit doctor` to check your tools. For guided setup, [open onboarding in Claude Code](https://claude.ai/claude-code/onboard/adfUH5YojkA_).
 
 ## Work on a feature
 
@@ -43,7 +43,11 @@ While `kit design` works, it plays one of five animations:
 
 ## Development
 
-Run `make test` and `make vet` to check the build. `make test-race` runs the race detector. `make test-live` runs the opt-in Twig and Rex live tests, which create and remove disposable Rex sessions. Run `make demo` with VHS installed to record the animation gallery.
+Kit is written in [Blood](https://blood-lang.org), in `blood/`. Install Blood, then run `make blood` to build `blood/kit` and `make blood-check` to run every check. `blood/release.sh` publishes a release.
+
+The folders `cmd/` and `internal/` hold the older Go version, which still serves Macs that cannot run the new one. `make test` and `make vet` check it, `make test-race` runs the race detector, and `make test-live` runs the opt-in Twig and Rex live tests, which create and remove disposable Rex sessions.
+
+`kit update` moves the Go version to the new one. Versions before `v0.17.0` build the highest `v*` tag themselves, so the last Go release has to stay the highest `v*` tag. Run `make demo` with VHS installed to record the animation gallery.
 
 ## License
 

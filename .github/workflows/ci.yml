@@ -20,7 +20,7 @@ jobs:
 
   blood:
     # Blood needs macOS 15+ on Apple silicon.
-    runs-on: macos-26
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

@@ -7,7 +7,13 @@ priv fn update(check: bool, beta: bool, rollback: bool, p: Paint)
 {
     if rollback {
         if check || beta { fail kitcore.Problem { message: "--rollback takes no other option" } }
-        let version = kitcore.roll_back(kitcore.replaceable_binary()?)?
+        let binary = kitcore.replaceable_binary()?
+        if !kitcore.keeps_previous(binary) {
+            let current = kitcore.version_of(binary)?
+            let .Some(command) = kitcore.way_back(binary, current)? else { fail kitcore.Problem { message: "there is no release before ${current}" } }
+            return say("kit ${current} keeps no copy of the version before it. This puts the last one back:\n\n  ${command}")?
+        }
+        let version = kitcore.roll_back(binary)?
         return say(p.ink(.Ok, "✓ back to kit ${version}; `kit update --rollback` again undoes this"))?
     }
     let current = kitcore.version_of(kitcore.running_binary()?)?
@@ -27,7 +33,7 @@ priv fn update(check: bool, beta: bool, rollback: bool, p: Paint)
     let done = try kitcore.install_release(binary, latest, { got, all => if live && (try print("\r\x1b[K${download_line(got, all, room, p)}")) is .Err(_) {} })
     if live { print("\r\x1b[K")? }
     done?
-    say("${p.ink(.Ok, "✓ updated")}\n${p.ink(.Dim, "`kit update --rollback` goes back")}")?
+    say("${p.ink(.Ok, "✓ updated")}\n${p.ink(.Dim, "`kit update --rollback` ${if kitcore.is_beta(latest) { "goes back" } else { "shows how to go back" }}")}")?
 }
 
 priv fn columns() -> u64 needs { std.os.Libc } {

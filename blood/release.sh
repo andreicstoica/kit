@@ -4,7 +4,7 @@
 #   blood/release.sh 0.2.0-beta.1            build and check, publish nothing
 #   blood/release.sh 0.2.0-beta.1 --publish
 #
-# A release never becomes the repository's "latest", which stays the Go Kit.
+# A finished release becomes the repository's "latest", and a beta never does.
 set -euo pipefail
 
 fail() { printf 'error: %s\n' "$1" >&2; exit 1; }
@@ -40,9 +40,9 @@ if [ $# -lt 2 ]; then
   printf 'checked, not published: %s\n' "$work/$program"
   exit 0
 fi
-kind=()
-case $version in *-beta.*) kind=(--prerelease) ;; esac
-gh release create "$tag" "$work/$program" "$work/$program.sha256" --repo andreicstoica/kit --target "$commit" --title "kit $version" --latest=false ${kind[@]+"${kind[@]}"} \
+kind=(--latest)
+case $version in *-beta.*) kind=(--prerelease --latest=false) ;; esac
+gh release create "$tag" "$work/$program" "$work/$program.sha256" --repo andreicstoica/kit --target "$commit" --title "kit $version" "${kind[@]}" \
   --notes "Kit rewritten in Blood, for Apple silicon and macOS 15 or newer. It installs as \`kit\`, and keeps a Go \`kit\` in the same folder as \`kit-go\`.
 
 \`\`\`sh
