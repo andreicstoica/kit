@@ -23,8 +23,11 @@ pub struct Logs {
 
 priv const KEEP: u64 = 5000
 
-pub fn Logs.new(name: str, dir: str) -> Logs {
-    Logs { name: name.clone(), dir: dir.clone(), entries: [], search: tui.TextInputState.single_line(), services: kitcore.all_services(), ticks: Ticks { on: [true for _ in kitcore.all_services()] } }
+/// Shows the services in `only`, or all of them when it is empty.
+pub fn Logs.new(name: str, dir: str, only: Vec<kitcore.Service>) -> Logs {
+    let services = kitcore.all_services()
+    let on = [only.is_empty() || only.contains(s) for s in services]
+    Logs { name: name.clone(), dir: dir.clone(), entries: [], search: tui.TextInputState.single_line(), services, ticks: Ticks { on } }
 }
 
 /// A log line without escape codes, and with tabs widened.
@@ -44,7 +47,7 @@ pub fn Logs.hear(mut g: Logs, news: News) -> Reply {
         let text = clean(l.text)
         g.entries.push(Entry { service: l.service, low: std.text.ascii_lower_str(text), text })
         // Scrolled up, the visible lines stay where they are.
-        if !g.follow && g.matches(g.entries.len() - 1) { g.below = g.below + 1 }
+        if !g.follow && g.matches(g.entries.len() - 1, g.query()) { g.below = g.below + 1 }
     }
     // Dropped in blocks, because each drop moves everything that is kept.
     if g.entries.len() > KEEP + 500 { g.entries = g.entries[g.entries.len() - KEEP..g.entries.len()].to_vec() }
@@ -56,16 +59,16 @@ priv fn Logs.shows(g: Logs, s: kitcore.Service) -> bool {
     true
 }
 
-priv fn Logs.matches(g: Logs, i: u64) -> bool {
-    let q = std.text.ascii_lower_str(g.search.text())
+/// The search as [[Logs.matches]] takes it.
+priv fn Logs.query(g: Logs) -> str { std.text.ascii_lower_str(g.search.text()) }
+
+priv fn Logs.matches(g: Logs, i: u64, q: str) -> bool {
     g.shows(g.entries[i].service) && (q.is_empty() || g.entries[i].low.contains(q))
 }
 
 priv fn Logs.visible(g: Logs) -> Vec<u64> {
-    let q = std.text.ascii_lower_str(g.search.text())
-    let out: Vec<u64> = []
-    for i in 0..g.entries.len() { if g.shows(g.entries[i].service) && (q.is_empty() || g.entries[i].low.contains(q)) { out.push(i) } }
-    out
+    let q = g.query()
+    [i for i in 0..g.entries.len() if g.matches(i, q)]
 }
 
 /// Moves up by `n` lines, or down when `up` is false. Reaching the end follows again.
@@ -147,7 +150,7 @@ pub fn Logs.lines(mut g: Logs, width: u64, height: u64) -> Vec<Vec<Bit>> {
 }
 
 priv fn some_logs(n: u64) -> Logs {
-    let g = Logs.new("otter", "/run/otter")
+    let g = Logs.new("otter", "/run/otter", [])
     let all: Vec<kitcore.LogLine> = []
     for i in 0..n { all.push(kitcore.LogLine { service: if i % 2 == 0 { .App } else { .Api }, text: "line ${i}" }) }
     let _ = g.hear(News.Lines(all))

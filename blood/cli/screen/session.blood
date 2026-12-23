@@ -253,8 +253,7 @@ priv fn run_flow(mut f: Flow, d: Desk, opening: Option<Ask>, p: Paint)
 priv fn run_logs(name: str, only: Vec<kitcore.Service>, d: Desk)
     needs { Machine, Terminal }
 {
-    let g = Logs.new(name, kitcore.run_dir(name))
-    if !only.is_empty() { g.ticks.on = [only.contains(s) for s in g.services] }
+    let g = Logs.new(name, kitcore.run_dir(name), only)
     let _ = session(mut g, d, .Some(Ask.Follow { name: name.clone() }), 0,
         { st, v, dark => let a = area(mut v); show(mut v, st.lines(a.0, a.1), dark) },
         { st, n => st.hear(n) },

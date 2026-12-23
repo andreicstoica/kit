@@ -56,7 +56,7 @@ pub fn Home.new(item: str, only: Vec<kitcore.Service>, runs: str, dir: str, root
         page: if item.is_empty() { .Menu } else { .Waiting }
         direct: !item.is_empty()
         picker: Picker.new("bkit · what do you want to do?", rows)
-        item: item.clone(), places: [], early: [], flow: Flow.new(.Play, [], "", []), logs: Logs.new("", ""), wizard: Wizard.new(root), scrub: Scrub.new(""), roster: Roster {}
+        item: item.clone(), places: [], early: [], flow: Flow.new(.Play, [], "", []), logs: Logs.new("", "", []), wizard: Wizard.new(root), scrub: Scrub.new(""), roster: Roster {}
         targets: [], opener: Opener.new("open", "", []), only: only.clone(), runs: runs.clone(), dir: dir.clone()
     }
 }
@@ -239,8 +239,7 @@ priv fn Home.settle(mut h: Home, name: str) -> Reply {
     if (h.item == "open" || h.item == "swap") && !h.pick_only { return h.offer() }
     if h.item != "log" { return .Quit }
     h.page = .Logs
-    h.logs = Logs.new(name, std.path.join(h.runs, name))
-    if !h.only.is_empty() { h.logs.ticks.on = [h.only.contains(s) for s in h.logs.services] }
+    h.logs = Logs.new(name, std.path.join(h.runs, name), h.only)
     .Do(Ask.Follow { name: name.clone() })
 }
 
