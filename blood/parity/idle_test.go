@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -17,18 +18,21 @@ import (
 // Services are found by a tag that is the same on the whole machine, so every worktree here is
 // named after wt, and master is never one of them.
 
+var idleSlots atomic.Int64
+
+// idleSlot is one that no other test uses, so that these slow tests can run side by side.
+func idleSlot() int { return spare(60 + int(idleSlots.Add(1))) }
+
 // idlers starts services in Git worktrees that nobody has used for a long time. Rex runs and shows
 // nothing.
 func idlers(t *testing.T, services_ map[string]string) fixture {
 	t.Helper()
 	slots := map[string]int{}
-	next := 85
 	for name := range services_ {
 		if !strings.HasPrefix(name, wt) {
 			t.Fatalf("%s may be a real worktree", name)
 		}
-		slots[name] = spare(next)
-		next++
+		slots[name] = idleSlot()
 	}
 	f := services(t, slots)
 	for i, v := range f.env {
@@ -113,6 +117,7 @@ func (f fixture) waited(t *testing.T, name string) {
 }
 
 func TestIdlePausesOnlyWhatNobodyUses(t *testing.T) {
+	t.Parallel()
 	name, other := wt+"idle", wt+"idle-other"
 	f := idlers(t, map[string]string{name: "app,api", other: "app"})
 
@@ -158,6 +163,7 @@ func TestIdlePausesOnlyWhatNobodyUses(t *testing.T) {
 }
 
 func TestIdleJSONMatchesGo(t *testing.T) {
+	t.Parallel()
 	name := wt + "idle-json"
 	f := idlers(t, map[string]string{name: "app"})
 	read := func(bin string) []map[string]any {
@@ -177,6 +183,7 @@ func TestIdleJSONMatchesGo(t *testing.T) {
 
 // Each sign of use blocks a pause that is otherwise due, and both programs name the same one.
 func TestIdleSeesEverySignOfUse(t *testing.T) {
+	t.Parallel()
 	name := wt + "idle-used"
 	f := idlers(t, map[string]string{name: "app"})
 	dir := filepath.Join(f.dir, "root", name)
@@ -265,6 +272,7 @@ func TestIdleSeesEverySignOfUse(t *testing.T) {
 }
 
 func TestIdleLeavesProtectedWorktreesAlone(t *testing.T) {
+	t.Parallel()
 	name := wt + "idle-kept"
 	f := idlers(t, map[string]string{name: "app"})
 	config := f.read(t, "state/config.toml")
@@ -304,6 +312,7 @@ func (f fixture) stray(t *testing.T, tag string) int {
 // A process tagged for another worktree is not touched. One with this worktree's tag that works
 // elsewhere belongs to another setup, and then nothing is stopped at all.
 func TestIdleLeavesOtherTaggedProcessesAlone(t *testing.T) {
+	t.Parallel()
 	name := wt + "idle-tags"
 	f := idlers(t, map[string]string{name: "app"})
 	f.waited(t, name)
@@ -328,8 +337,9 @@ func TestIdleLeavesOtherTaggedProcessesAlone(t *testing.T) {
 }
 
 func TestIdleStopNeverEscalatesLongWork(t *testing.T) {
+	t.Parallel()
 	name := wt + "idle-long"
-	f := services(t, map[string]int{name: spare(85)})
+	f := services(t, map[string]int{name: idleSlot()})
 	f.write(t, "root/"+name+"/frontend/app/stubborn", "", 0o644)
 	f = f.again(t, name, "app")
 	f.waited(t, name)
@@ -362,6 +372,7 @@ func (f fixture) again(t *testing.T, name, only string) fixture {
 }
 
 func TestIdleStopRejectsChangedPIDAndPreservesOtherServices(t *testing.T) {
+	t.Parallel()
 	name := wt + "idle-pid"
 	f := idlers(t, map[string]string{name: "app,api"})
 	f.waited(t, name)
@@ -376,6 +387,7 @@ func TestIdleStopRejectsChangedPIDAndPreservesOtherServices(t *testing.T) {
 
 // Only a worker with an empty queue is asked to stop, and only its parent, so that it can finish.
 func TestIdleAsksCeleryFirst(t *testing.T) {
+	t.Parallel()
 	name := wt + "idle-celery"
 	f := idlers(t, map[string]string{name: "celery"})
 	celery := filepath.Join(f.dir, "venv/bin/celery")
@@ -395,11 +407,12 @@ func TestIdleAsksCeleryFirst(t *testing.T) {
 	f.write(t, "home/tasks", `{"w@1":[]}`, 0o644)
 	f.waited(t, name)
 	mustContain(t, f.read(t, "home/celery.env"), "/kit-"+name)
-	before := f.living(name)
+	worker := strings.TrimSpace(f.read(t, "run/"+name+"/celery.pid"))
 	r := f.run(t, f.bkit, "root", "idle", "--apply")
-	// The fake worker leaves its child behind, as one with a long task would.
-	if r.code != 1 || !strings.Contains(r.err, "celery is still draining; no SIGKILL sent") || len(f.living(name)) != len(before)-1 {
-		t.Errorf("exit %d\n%s%s\nfrom %v to %v", r.code, r.out, r.err, before, f.living(name))
+	// The fake worker leaves its child behind, as one with a long task would. Beat is gone.
+	left := f.living(name)
+	if r.code != 1 || !strings.Contains(r.err, "celery is still draining; no SIGKILL sent") || len(left) != 1 || strconv.Itoa(left[0]) == worker {
+		t.Errorf("exit %d\n%s%s\nleft %v of worker %s", r.code, r.out, r.err, left, worker)
 	}
 }
 

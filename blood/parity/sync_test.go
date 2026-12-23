@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -23,7 +24,7 @@ func synced(t *testing.T, script string) fixture {
 echo "$PWD $*" >> "$HOME/alembic.log"
 env > "$HOME/alembic.env"
 case "$1" in
-current) echo "INFO about (head)" >&2; cat "$HOME/revision" ;;
+current) test -e "$HOME/noisy" && echo "INFO about (head)" >&2; cat "$HOME/revision" ;;
 upgrade) test -e "$HOME/broken" && { echo "relation exists" >&2; exit 1; }; echo "Running upgrade fake -> head" ;;
 esac
 `, 0o755)
@@ -114,6 +115,8 @@ func TestSyncNamesOnlyMastersDatabase(t *testing.T) {
 	t.Parallel()
 	f := synced(t, pull)
 	f.env = append(f.env, "SQLALCHEMY_DATABASE_NAME=liftoff_x", "SQLALCHEMY_DATABASE_URL=postgres://prod", "SQLALCHEMY_DATABASE_URI=postgres://prod", "DATABASE_URL=postgres://prod", "environment=production")
+	// A log line on stderr says nothing about the revision. Go Kit takes it for one.
+	f.write(t, "home/noisy", "", 0o644)
 	mustContain(t, f.ok(t, f.bkit, "sync", "--no-tear"), "Running upgrade fake -> head")
 	env := f.read(t, "home/alembic.env")
 	mustContain(t, env, "SQLALCHEMY_DATABASE_NAME=liftoff\n")
@@ -212,6 +215,8 @@ func TestSyncLeavesGraphiteOutWhereItIsNotSetUp(t *testing.T) {
 func TestSyncWithRealGraphiteLosesNothing(t *testing.T) {
 	t.Parallel()
 	f := synced(t, "")
+	// gt waits a minute for a proxy that does not answer.
+	f.env = slices.DeleteFunc(f.env, func(v string) bool { return strings.Contains(v, "_PROXY=") })
 	f.graphite(t)
 	dir := filepath.Join(f.dir, master)
 	low, high, clash := wt+"low", wt+"high", wt+"clash"
@@ -249,7 +254,7 @@ func TestSyncOffersWhatHasLanded(t *testing.T) {
 	f.land(t, name)
 	out := f.ok(t, f.bkit, "sync", "--no-migrate")
 	mustContain(t, out, "found 1 merged/closed worktree(s)")
-	mustContain(t, out, "bkit wash --merged")
+	mustContain(t, out, "run `kit wash --merged`")
 	if !f.exists("root/" + name) {
 		t.Fatal("washed without being asked")
 	}
