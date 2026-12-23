@@ -242,8 +242,9 @@ pub fn close_herdr(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sy
 priv fn close_herdr_locked(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
     let c = load_terminal_config()?
     if !c.has_herdr(name) { return }
-    // Without the program there is no knowing whether the workspace is gone.
-    if !herdr_available() { fail Problem { message: "herdr is not installed, so the workspace of ${name} cannot be checked; install it, or remove `space` and `herdr_workspace_id` from its record" } }
+    // Forgetting a workspace that cannot be reached closes nothing. Keeping the record would block
+    // `wash` for every worktree that once used Herdr.
+    if !herdr_available() { return forget_herdr(name)? }
     let saved = c.herdr_id(name)
     let other = if saved.is_empty() { "" } else { c.other_owner(name, "herdr_workspace_id", saved) }
     if !other.is_empty() { fail Problem { message: "${name} and ${other} both record Herdr workspace ${saved}; remove the wrong herdr_workspace_id from the config first" } }
@@ -264,6 +265,10 @@ priv fn close_herdr_locked(name: str, path: str) needs { std.sys.Env, std.sys.Fs
         if closed is .Err(e) { fail Problem { message: "close Herdr workspace \"${name}\": ${e.message}" } }
         if read_herd()?.by_id(target).is_some() { fail Problem { message: "Herdr workspace ${target} of ${name} is still there" } }
     }
+    forget_herdr(name)?
+}
+
+priv fn forget_herdr(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
     let k = worktree_key(name)
     let keys = ["space", "herdr_workspace_id", "layout", "last_opened", "preferred_agents"]
     let _ = edit_config(name, [Change { key: "${k}.${x}", value: .None } for x in keys])?

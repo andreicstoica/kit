@@ -76,15 +76,15 @@ priv fn output_of(dir: str, argv: Vec<str>) -> Option<str> needs { std.sys.Env, 
 priv fn lines_of(text: str) -> Vec<str> { [l.clone() for l in text.lines() if !l.trim().is_empty()] }
 
 /// Main as it is here and as it was last fetched.
-priv fn Layout.trunks(l: Layout) -> Vec<str> needs { std.sys.Env, std.sys.Process } {
+pub fn Layout.trunks(l: Layout) -> Vec<str> needs { std.sys.Env, std.sys.Process } {
     [r.clone() for r in ["refs/heads/${l.main_branch}", "refs/remotes/origin/${l.main_branch}"] if output_of(l.master, ["git", "rev-parse", "--verify", "--quiet", r.clone()]).is_some()]
 }
 
 /// Whether main already has every change in `head`. A squash, a rebase or a merge queue gives the
 /// commits new IDs, so this merges `head` into main in memory and looks for a difference.
-priv fn Layout.has_landed(l: Layout, head: str) -> Option<bool> needs { std.sys.Env, std.sys.Process } {
+pub fn Layout.has_landed(l: Layout, head: str, mains: Vec<str>) -> Option<bool> needs { std.sys.Env, std.sys.Process } {
     let differs = false
-    for trunk in l.trunks() {
+    for trunk in mains {
         let .Some(tree) = output_of(l.master, ["git", "rev-parse", "${trunk}^{tree}"]) else { continue }
         // This also fails on a conflict, which means that main went another way.
         let .Some(merged) = output_of(l.master, ["git", "merge-tree", "--write-tree", trunk.clone(), head.clone()]) else { differs = true; continue }
@@ -115,7 +115,7 @@ priv fn database_reason(w: Worktree, path: str) -> str needs { std.sys.Env, std.
     if w.database_uncertain || w.database_proven || !w.database_name.is_empty() { return own }
     if (w.cleanup_drops_database ?? false) { return "`kit wash` has started on ${w.name}; finish it with `kit reconcile`" }
     if w.database_deferred || w.cleanup_drops_database.is_some() { return "" }
-    if !exists(path) { return "the folder of ${w.name} is gone, so its database is unknown; use `kit reconcile`" }
+    if !exists(path) { return "the folder of ${w.name} is gone, so its database is unknown; use `bkit reconcile`" }
     let env = std.path.join(path, "backend/.env")
     let named = ""
     if exists(env) {
@@ -133,7 +133,7 @@ priv fn database_reason(w: Worktree, path: str) -> str needs { std.sys.Env, std.
     }
 }
 
-priv fn Layout.tab_files(l: Layout, c: Config, name: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+pub fn Layout.tab_files(l: Layout, c: Config, name: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let dir = gtab_dir(c.settings)
     [f.clone() for f in [std.path.join(dir, "${name}.applescript"), std.path.join(dir, "liftoff-${name}.applescript")] if exists(f)]
 }
@@ -183,6 +183,27 @@ pub fn scan_wash(c: Config, l: Layout, name: str, here: str) -> WashScan
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
     fails { Problem }
 {
+    let s = removable(c, l, name, here)?
+    s.fetched = fetch_main(l)?
+    l.measure(mut s)?
+    s
+}
+
+/// [[scan_wash]] for a caller that has fetched main already.
+pub fn scan_fetched(c: Config, l: Layout, name: str, here: str, fetched: bool) -> WashScan
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { Problem }
+{
+    let s = removable(c, l, name, here)?
+    s.fetched = fetched
+    l.measure(mut s)?
+    s
+}
+
+priv fn removable(c: Config, l: Layout, name: str, here: str) -> WashScan
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { Problem }
+{
     let s = look_closely(c, l, name)?
     let w = c.find(name) ?? Worktree { name: name.clone() }
     let inside = real_path(here)
@@ -190,17 +211,26 @@ pub fn scan_wash(c: Config, l: Layout, name: str, here: str) -> WashScan
     if w.terminal && (inside == home || inside.starts_with("${home}/")) {
         fail Problem { message: "this would close the terminal it runs in; start it from outside ${name}" }
     }
-    // A slow or missing network makes the answer older, not wrong.
+    s
+}
+
+/// Whether main could be fetched just now. A slow or missing network makes the answers older, not
+/// wrong.
+pub fn fetch_main(l: Layout) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem } {
     let log = wash_log()?
     let until = std.sys.Clock.now() + 20_000_000_000
     let fetched = try run_logged(log, l.master, ["git", "fetch", "origin", l.main_branch.clone()], { => std.sys.Clock.now() > until }, { _ => })
-    s.fetched = fetched is .Ok(_)
+    fetched is .Ok(_)
+}
+
+/// How much of the branch main already has, and what Graphite stacks on it.
+priv fn Layout.measure(l: Layout, mut s: WashScan) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
     let mains = l.trunks()
     s.commits = l.count_commits(s.head, mains)?
     let anywhere = [m.clone() for m in mains]
     anywhere.push("--remotes")
     s.unpushed = l.count_commits(s.head, anywhere)?
-    s.landed = if s.commits == 0 && !mains.is_empty() { .Some(true) } else { l.has_landed(s.head) }
+    s.landed = if s.commits == 0 && !mains.is_empty() { .Some(true) } else { l.has_landed(s.head, mains) }
     if !s.branch.is_empty() && l.uses_graphite() {
         // When Graphite cannot answer, its record may well exist.
         s.tracked = true
@@ -221,7 +251,6 @@ pub fn scan_wash(c: Config, l: Layout, name: str, here: str) -> WashScan
             }
         }
     }
-    s
 }
 
 /// `gt` sets Graphite up in any repository it is asked about, so ask only where it already is.
@@ -248,7 +277,7 @@ priv fn parse_stack(text: str) -> Vec<Stacked> fails { std.json.Bad } {
 
 priv fn above(stack: Vec<Stacked>, branch: str) -> Vec<str> { [b.name.clone() for b in stack if b.parents.contains(branch)] }
 
-priv fn Layout.count_commits(l: Layout, head: str, not: Vec<str>) -> u64 needs { std.sys.Env, std.sys.Process } fails { Problem } {
+pub fn Layout.count_commits(l: Layout, head: str, not: Vec<str>) -> u64 needs { std.sys.Env, std.sys.Process } fails { Problem } {
     if head.is_empty() { return 0 }
     let argv: Vec<str> = ["git", "rev-list", "--count", head.clone(), "--not"]
     for r in not { argv.push(r.clone()) }
@@ -278,7 +307,7 @@ priv fn look_closely(c: Config, l: Layout, name: str) -> WashScan
     let s = WashScan { name: name.clone(), main: l.main_branch.clone(), path, slot: w.slot, changes: [], children: [], loose: [], steps: [] }
     if exists(s.path) {
         let .Some(head) = output_of(s.path, ["git", "rev-parse", "HEAD"]) else { fail Problem { message: "git cannot read ${s.path}" } }
-        let .Some(changes) = output_of(s.path, ["git", "status", "--porcelain"]) else { fail Problem { message: "git cannot read the changes in ${s.path}" } }
+        let .Some(changes) = output_of(s.path, ["git", "status", "--porcelain", "--untracked-files=normal"]) else { fail Problem { message: "git cannot read the changes in ${s.path}" } }
         s.head = head
         s.changes = lines_of(changes)
         if entry is .Some(k) { s.branch = k.branch.clone() }
@@ -301,7 +330,7 @@ priv fn look_closely(c: Config, l: Layout, name: str) -> WashScan
     s
 }
 
-priv fn Layout.tip_of(l: Layout, branch: str) -> Option<str> needs { std.sys.Env, std.sys.Process } {
+pub fn Layout.tip_of(l: Layout, branch: str) -> Option<str> needs { std.sys.Env, std.sys.Process } {
     if branch.is_empty() { return .None }
     output_of(l.master, ["git", "rev-parse", "--verify", "--quiet", "refs/heads/${branch}"])
 }

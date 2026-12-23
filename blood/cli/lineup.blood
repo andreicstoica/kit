@@ -64,7 +64,7 @@ priv fn cell_of(b: kitcore.Board, k: kitcore.Kit, c: Column) -> Bit {
 priv fn row_of(cells_in: Vec<Bit>, widths: Vec<u64>) -> Vec<Bit> {
     let out: Vec<Bit> = []
     for i in 0..cells_in.len() {
-        let text = cut(cells_in[i].text, widths[i])
+        let text = shorten(cells_in[i].text, widths[i])
         out.push(Bit { text: fit(text, widths[i]), ink: cells_in[i].ink, bold: cells_in[i].bold })
         if i + 1 < cells_in.len() { out.push(inked("  ", .Text)) }
     }

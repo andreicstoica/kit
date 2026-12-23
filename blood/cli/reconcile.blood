@@ -1,0 +1,51 @@
+/// `reconcile`: forget the worktrees that were removed by hand.
+namespace bkit
+
+priv fn yes_to(question: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    print("${question} [y/N] ")?
+    let answer = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in(mut answer)?
+    let said = std.text.ascii_lower_str(answer.into_str_lossy().trim())
+    said == "y" || said == "yes"
+}
+
+priv fn reconcile(c: kitcore.Config, l: kitcore.Layout, yes: bool, p: Paint)
+    needs { Machine, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let all = kitcore.find_orphans(c, l)?
+    if all.is_empty() { return say(p.ink(.Ok, "✓ no orphaned kit records."))? }
+    let ours = [o.clone() for o in all if o.kept.is_empty()]
+    if !ours.is_empty() {
+        say(p.bold(.Accent, "found ${ours.len()} orphaned kit record(s)"))?
+        for o in ours {
+            let pending = if o.pending { " ${p.ink(.Warn, "(wash pending)")}" } else { "" }
+            say("  ${o.name}${pending}  ${p.ink(.Dim, "[${std.text.join(o.resources, ", ")}]")}")?
+        }
+    }
+    for o in all {
+        if !o.kept.is_empty() { say("  ${o.name} is left alone: ${o.kept}; use `kit reconcile`")? }
+    }
+    // A database that could not be ruled out is a failure, not a choice.
+    let unsure = [o.name.clone() for o in all if o.kept.starts_with("Postgres cannot")]
+    if !ours.is_empty() && !yes {
+        if !interactive() { fail kitcore.Problem { message: "nothing was changed; add --yes to clean these records" } }
+        if !yes_to("Clean these orphaned records? Their branches are kept.")? { return }
+    }
+    let failed: u64 = 0
+    for o in ours {
+        let went = try kitcore.reconcile(l, o.name, { line => say_line(o.name, line, p) })
+        match went {
+            .Ok(_) => {
+                say(p.ink(.Ok, "✓ cleaned ${o.name}"))?
+            }
+            .Err(e) => { failed = failed + 1; say(p.ink(.Err, "✗ ${o.name}: ${e.message}"))? }
+        }
+    }
+    if failed > 0 { fail kitcore.Problem { message: "${kitcore.count(failed, "record")} could not be cleaned" } }
+    if !unsure.is_empty() { fail kitcore.Problem { message: "start Postgres and run this again for ${std.text.join(unsure, ", ")}" } }
+}
+
+priv fn say_line(name: str, line: str, p: Paint) needs { std.sys.Stdio } {
+    if !line.is_empty() { std.sys.Stdio.eprintln("  ${name}: ${p.ink(.Dim, line)}") }
+}

@@ -20,7 +20,7 @@ priv fn fit(s: str, width: u64) -> str {
 }
 
 /// `s` cut to `width` cells, with `…` at the end when something is missing. An emoji takes two.
-priv fn cut(s: str, width: u64) -> str {
+priv fn shorten(s: str, width: u64) -> str {
     if cells(s) <= width { return s.clone() }
     let out = ""
     for c in s.chars() {
@@ -33,8 +33,8 @@ priv fn cut(s: str, width: u64) -> str {
 }
 
 test "a cut never exceeds its width" {
-    assert cut("otter", 5) == "otter" && cut("otters", 5) == "otte…"
-    assert cells(cut("🎨 contact-tour", 8)) == 8
+    assert shorten("otter", 5) == "otter" && shorten("otters", 5) == "otte…"
+    assert cells(shorten("🎨 contact-tour", 8)) == 8
 }
 
 /// A keyboard hint such as `enter start`.

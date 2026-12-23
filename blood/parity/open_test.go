@@ -230,13 +230,16 @@ func TestCloseKeepsTheRecordUntilTheSessionIsGone(t *testing.T) {
 	mustContain(t, f.record(t, name), "rex_session_id")
 	mustContain(t, f.record(t, name), "herdr_workspace_id")
 
-	// Nor does a missing program prove anything.
+	// Without Herdr its record goes, or it would block `wash` forever. Go Kit does the same.
 	f.write(t, "bin/herdr-gone", "", 0o600)
 	if err := os.Rename(filepath.Join(f.dir, "bin/herdr"), filepath.Join(f.dir, "bin/herdr-gone")); err != nil {
 		t.Fatal(err)
 	}
-	f.refused(t, "not installed", "close", name, "--backend", "herdr")
-	mustContain(t, f.record(t, name), "herdr_workspace_id")
+	f.ok(t, f.bkit, "close", name, "--backend", "herdr")
+	if strings.Contains(f.record(t, name), "herdr_workspace_id") {
+		t.Error("it kept a record that nothing can clean")
+	}
+	mustContain(t, f.record(t, name), "rex_session_id")
 }
 
 func TestSessionsOfAnotherWorktreeAreLeftAlone(t *testing.T) {

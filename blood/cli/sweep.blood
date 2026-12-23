@@ -1,0 +1,57 @@
+/// `wash --merged`, with and without its screen.
+namespace bkit
+
+priv fn run_sweep(d: Desk, p: Paint)
+    needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let here = std.sys.cwd()?
+    let w = Sweep.new(here)
+    let end = session(mut w, d, .Some(Ask.Find { here: here.clone() }), 100,
+        { st, v, dark => let a = area(mut v); let now = v.now(); show(mut v, st.lines(now, a.0, a.1), dark) },
+        { st, n => st.hear(n) },
+        { st, k => st.key(k) })
+    for n in end.late { let _ = w.hear(n) }
+    print(printed(w.summary(), Paint { on: p.on, dark: end.dark }))?
+    if w.failed() { fail kitcore.Problem { message: "bkit wash --merged did not finish" } }
+}
+
+/// Without a screen, only what nothing speaks against is washed.
+priv fn sweep(c: kitcore.Config, l: kitcore.Layout, yes: bool, p: Paint)
+    needs { Machine, std.tasks.Tasks, std.sys.FsSys, std.sys.Stdio }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let here = std.sys.cwd()?
+    let finds = kitcore.find_finished(c, l, here)?
+    print(printed(warning_lines(finds.warnings), p))?
+    if finds.found.is_empty() {
+        if !finds.warnings.is_empty() { fail kitcore.Problem { message: "nothing to wash was found, but not everything could be checked" } }
+        return say("no worktree has landed or closed work to wash")?
+    }
+    let safe = [f.clone() for f in finds.found if f.safe()]
+    let rest = [f.clone() for f in finds.found if !f.safe() && f.scan.is_some()]
+    let stuck = [f.clone() for f in finds.found if f.scan.is_none()]
+    let listed: Vec<Vec<Bit>> = []
+    if !yes {
+        for f in safe { listed.push([strong("✓ ", .Ok), inked(marked(f), .Text), inked("  ${f.why}", .Dim)]) }
+    }
+    for f in rest {
+        listed.push([strong("! ", .Warn), inked(marked(f), .Text), inked("  ${f.why}", .Dim)])
+        for d in doubt_lines(f) { listed.push(d.clone()) }
+    }
+    for s in stuck_lines(stuck) { listed.push(s.clone()) }
+    print(printed(listed, p))?
+    if !yes {
+        fail kitcore.Problem { message: if safe.is_empty() { "nothing was removed; run `bkit wash --merged` in a terminal to decide" } else { "nothing was removed; add --yes to wash the ${safe.len()} marked ✓" } }
+    }
+    let failed: u64 = 0
+    for f in safe {
+        let .Some(seen) = f.scan.clone() else { continue }
+        let o = kitcore.wash_again(l, seen, here, { => false }, { move _ => })
+        if o.result != .Washed { failed = failed + 1 }
+        print(printed(outcome_lines([o.clone()]), p))?
+    }
+    if failed > 0 { fail kitcore.Problem { message: "${kitcore.count(failed, "worktree")} could not be washed" } }
+    // Then nothing could be judged, which a script should not take for "nothing to do".
+    if safe.is_empty() && !finds.warnings.is_empty() { fail kitcore.Problem { message: "nothing was removed, because not everything could be checked" } }
+}
