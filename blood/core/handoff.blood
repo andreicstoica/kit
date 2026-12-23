@@ -11,3 +11,21 @@ pub fn hand_over(dir: str, argv: Vec<str>) needs { std.sys.Env, std.sys.ProcSys 
         std.os.Errno { code } => fail Problem { message: "run ${argv[0]}: ${std.os.Errno.message(std.os.Errno { code })}" }
     }
 }
+
+/// Runs `argv` in `dir` with this process's terminal, and waits for it to succeed.
+pub fn run_here(dir: str, argv: Vec<str>, env: Vec<str>) needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command(argv[0])
+    for a in argv[1..argv.len()] { std.sys.arg(mut cmd, a) }
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(env.clone())
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = std.sys.StdinMode.Inherit
+    opts.stdout = std.sys.Stream.Inherit
+    opts.stderr = std.sys.Stream.Inherit
+    let what = "${base_name(argv[0])} ${std.text.join([a.clone() for a in argv[1..argv.len()]], " ")}"
+    opts.own_group = false
+    let end = try { std.sys.spawn_io(cmd, opts)?.wait()? } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "${what}: ${std.sys.IoKind.message(kind)}" }
+    }
+    if !(end == std.sys.Exit.Code { code: 0 }) { fail Problem { message: "${what} failed; its own message is above" } }
+}

@@ -125,7 +125,7 @@ priv fn tail_logs(name: str, services: Vec<Service>) -> str needs { std.sys.Env 
 /// What a tab of `name` runs, or nothing for a plain shell. `me` is the running program.
 priv fn tab_command(name: str, tab: str, me: str) -> str needs { std.sys.Env } {
     match tab {
-        "logs" => "${shell_quote(me)} log ${shell_quote(name)}"
+        "logs" => "${shell_quote(me)} log ${shell_quote(name)} --wait"
         "frontend" => tail_logs(name, [.App, .Admin])
         "backend" => tail_logs(name, [.Api, .AdminBe])
         "celery" => tail_logs(name, [.Celery])
@@ -194,11 +194,17 @@ priv fn edit_config_locked(owner: str, changes: Vec<Change>) -> bool needs { std
 }
 
 /// Runs a program to its end within `limit_ms`.
-priv fn bounded(argv: Vec<str>, extra: Vec<str>, limit_ms: u64, what: str) -> std.sys.Output
+priv fn bounded(argv: Vec<str>, extra: Vec<str>, limit_ms: u64, what: str) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    bounded_in("", argv, extra, limit_ms, what)?
+}
+
+/// The same, started in `dir`.
+priv fn bounded_in(dir: str, argv: Vec<str>, extra: Vec<str>, limit_ms: u64, what: str) -> std.sys.Output
     needs { std.sys.Env, std.sys.Process }
     fails { Problem }
 {
     let cmd = std.sys.command(argv[0])
+    cmd.cwd = dir.clone()
     for a in argv[1..argv.len()] { std.sys.arg(mut cmd, a) }
     cmd.env = .Some(environment(extra))
     let opts = std.sys.SpawnOptions.piped()
@@ -294,7 +300,7 @@ test "layouts come from the config, then the built-ins" {
 
 test "tab commands quote their words" {
     provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("KIT_RUN_DIR", "/r")])?) } {
-        assert tab_command("a'b", "logs", "/bin/bkit") == "'/bin/bkit' log 'a'\"'\"'b'"
+        assert tab_command("a'b", "logs", "/bin/bkit") == "'/bin/bkit' log 'a'\"'\"'b' --wait"
         assert tab_command("a", "claude", "x").contains("exec claude") && tab_command("a", "claude", "x").contains("$${SHELL:-/bin/sh}")
         assert tab_command("a", "shell", "x") == ""
     }

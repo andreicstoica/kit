@@ -4,13 +4,17 @@ namespace kitcore
 /// One worktree's slot now and after renumbering.
 pub struct SlotMove { name: str, from: u64, to: u64 }
 
+/// Whether renumbering concerns `w`. Without a slot, slot 0's ports are not its own but master's,
+/// and an unfinished cleanup still needs the slot it has.
+priv fn moves_slot(w: Worktree) -> bool { w.name != "master" && w.slot > 0 && !w.cleanup_pending }
+
 /// A running service keeps the ports of its old slot, and Kit would lose track of it.
 priv fn refuse_running(c: Config)
     needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Net }
     fails { Problem }
 {
     for w in c.worktrees {
-        if w.name == "master" { continue }
+        if !moves_slot(w) { continue }
         let up = live_services(w.name, Ports.for_slot(w.slot), []).len()
         if up > 0 { fail Problem { message: "${w.name} has ${up} running service(s); run `bkit pause --all --yes` first" } }
     }
@@ -19,11 +23,12 @@ priv fn refuse_running(c: Config)
 /// Where each worktree goes: from slot 1 up, in the order they have now. Master keeps slot 0.
 /// A slot whose ports another program holds is passed over, unless the worktree is already on it.
 priv fn compact(c: Config, free: |u64| -> bool) -> Vec<SlotMove> {
-    let moves = [SlotMove { name: w.name.clone(), from: w.slot, to: 0 } for w in c.worktrees if w.name != "master"]
+    let moves = [SlotMove { name: w.name.clone(), from: w.slot, to: 0 } for w in c.worktrees if moves_slot(w)]
+    let kept = [w.slot for w in c.worktrees if !moves_slot(w)]
     moves.sort_by { a, b => if a.from == b.from { a.name.cmp(b.name) } else { a.from.cmp(b.from) } }
     let next: u64 = 1
     for m in mut moves {
-        while next != m.from && next < 5000 && !free(next) { next = next + 1 }
+        while next != m.from && next < 5000 && (kept.contains(next) || !free(next)) { next = next + 1 }
         m.to = next
         next = next + 1
     }
@@ -57,7 +62,7 @@ priv fn renumber_locked(moves: Vec<SlotMove>)
     fails { Problem }
 {
     let c = load_config()?
-    let same = [w.name.clone() for w in c.worktrees if w.name != "master"].len() == moves.len()
+    let same = [w.name.clone() for w in c.worktrees if moves_slot(w)].len() == moves.len()
         && moves.all({ m => if c.find(m.name) is .Some(w) { w.slot == m.from } else { false } })
     if !same { fail Problem { message: "the worktrees changed while you were looking; run `bkit slots renumber` again" } }
     refuse_running(c)?
@@ -86,4 +91,10 @@ test "slots close their gaps in order, around ports in use" {
     // Slot 1 is taken by another program; b already sits on slot 5.
     let around = compact(c, { slot => slot != 1 && slot != 3 && slot != 4 })
     assert [m.to for m in around] == [2, 5, 6]
+}
+
+test "records without a slot get none, and one in cleanup keeps its own" {
+    let c = Config.parse("[worktrees.new]\nbranch = \"new\"\n[worktrees.half]\nslot = 2\ncleanup_pending = true\n[worktrees.a]\nslot = 3\n[worktrees.b]\nslot = 5\n")?
+    let all = compact(c, { slot => slot != 0 })
+    assert [m.name.clone() for m in all] == ["a", "b"] && [m.to for m in all] == [1, 3]
 }
