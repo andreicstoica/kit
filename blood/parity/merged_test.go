@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -438,4 +439,36 @@ func TestMergedScreen(t *testing.T) {
 	mustContain(t, s.text(), "git branch "+done)
 	f.gone(t, done)
 	f.gone(t, shut)
+}
+
+// Graphite's merge queue lands the work as a new commit and closes the pull request.
+func TestClosedByTheMergeQueueCountsAsLanded(t *testing.T) {
+	f := repo(t)
+	f.github(t)
+	queued, dirty, shut := wt+"queued", wt+"dirty", wt+"shut"
+	for i, n := range []string{queued, dirty, shut} {
+		f.push(t, f.feature(t, n), n)
+		if n != shut {
+			f.land(t, n)
+		}
+		f.pr(t, n, "CLOSED", strconv.Itoa(i+1))
+	}
+	f.write(t, "root/"+dirty+"/notes.txt", "", 0o644)
+
+	safe, doubted, out := f.washable(t)
+	if !safe[queued] || !doubted[dirty] || !doubted[shut] {
+		t.Errorf("safe %v, doubted %v", safe, doubted)
+	}
+	mustContain(t, out, "PR #1 landed in master")
+	mustContain(t, out, "PR #2 landed in master")
+	mustContain(t, out, "PR #3 closed without merging")
+
+	// The question names what would be lost.
+	s := f.open(t, "wash", "--merged")
+	s.wait("closed without merging")
+	s.press("a\r")
+	s.wait("Branches on GitHub stay.")
+	s.press("\x1b")
+	s.end(0)
+	mustContain(t, s.text(), "?? notes.txt")
 }

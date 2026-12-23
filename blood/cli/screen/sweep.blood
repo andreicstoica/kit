@@ -180,7 +180,10 @@ pub fn Sweep.lines(mut w: Sweep, now: u64, width: u64, height: u64) -> Vec<Vec<B
         .Ask => {
             for f in w.chosen() {
                 body.push([strong("✗ ", .Err), inked(marked(f), .Text), inked("  ${f.why}", .Dim)])
-                for l in doubt_lines(f) { body.push(l.clone()) }
+                for d in f.doubts {
+                    body.push([inked("      ● ${d}", .Warn)])
+                    if d.contains("uncommitted change") && f.scan is .Some(s) { for l in change_lines(s) { body.push(l.clone()) } }
+                }
                 if f.scan is .Some(s) && !s.extras().is_empty() { body.push([inked("      its ${std.text.join(s.extras(), " and ")} too", .Dim)]) }
                 if f.scan is .Some(s) && s.database is .Some(d) { body.push(indented(database_line(d))) }
                 if f.scan is .Some(s) && !s.children.is_empty() { body.push([inked("      Graphite moves ${std.text.join(s.children, ", ")} onto the branch below", .Dim)]) }
@@ -211,9 +214,15 @@ pub fn Sweep.lines(mut w: Sweep, now: u64, width: u64, height: u64) -> Vec<Vec<B
     }
     let foot = footer(hints, width)
     let room = if height > foot.len() + 4 { height - foot.len() - 3 } else { 1 }
-    let first = first_row(focus, body.len(), room)
+    let rows: Vec<Vec<Bit>> = []
+    let seen: u64 = 0
+    for i in 0..body.len() {
+        for l in wrapped(body[i], width) { rows.push(l.clone()) }
+        if i == focus { seen = rows.len() - 1 }
+    }
+    let first = first_row(seen, rows.len(), room)
     let out: Vec<Vec<Bit>> = [heading, []]
-    for i in first..std.num.min(first + room, body.len()) { out.push(body[i].clone()) }
+    for i in first..std.num.min(first + room, rows.len()) { out.push(rows[i].clone()) }
     out.push([])
     for f in foot { out.push(f.clone()) }
     out

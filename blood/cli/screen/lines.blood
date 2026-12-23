@@ -59,6 +59,75 @@ priv fn footer(hints: Vec<Hint>, width: u64) -> Vec<Vec<Bit>> {
     out
 }
 
+/// How many characters of `s` are indentation and marks such as `●` or `[x]`, under which the rest
+/// of a wrapped line does not go.
+priv fn lead(s: str) -> u64 {
+    let n: u64 = 0
+    let marks: Vec<str> = ["", ">", "[", "]", "[x]", "✗", "✓", "!", "●", "·"]
+    for word in s.split(" ") {
+        if !marks.contains(word) { return n }
+        for _ in word.chars() { n = n + 1 }
+        n = n + 1
+    }
+    0
+}
+
+/// `line` as rows of at most `width` cells, broken at spaces. Later rows line up with the first.
+priv fn wrapped(line: Vec<Bit>, width: u64) -> Vec<Vec<Bit>> {
+    if cells(plain(line)) <= width { return [[b.clone() for b in line]] }
+    let all: Vec<Bit> = []
+    for b in line {
+        for c in b.text.chars() {
+            let one = ""
+            std.text.push_scalar(mut one, c)
+            all.push(Bit { text: one, ink: b.ink, bold: b.bold })
+        }
+    }
+    let marks = lead(plain(line))
+    let hang: u64 = 0
+    for i in 0..marks { hang = hang + cells(all[i].text) }
+    if hang * 2 > width { hang = 0; marks = 0 }
+    let out: Vec<Vec<Bit>> = []
+    let from: u64 = 0
+    loop {
+        if from >= all.len() { break }
+        let first = out.is_empty()
+        let room = if first { width } else { std.num.max(width - hang, 1) }
+        let to = from
+        let used: u64 = 0
+        let space: Option<u64> = .None
+        loop {
+            if to >= all.len() { break }
+            let w = cells(all[to].text)
+            if used + w > room && to > from { break }
+            if all[to].text == " " && to > from && (!first || to >= marks) { space = .Some(to) }
+            used = used + w
+            to = to + 1
+        }
+        if to < all.len() && all[to].text != " " { if space is .Some(k) { to = k } }
+        let row: Vec<Bit> = []
+        if !first && hang > 0 { row.push(inked(fit("", hang), .Text)) }
+        for i in from..to {
+            let same = if row.is_empty() { false } else { let l = row[row.len() - 1].clone(); l.ink == all[i].ink && l.bold == all[i].bold }
+            if same { let l = row.len() - 1; row[l].text = "${row[l].text}${all[i].text}" } else { row.push(all[i].clone()) }
+        }
+        out.push(row)
+        from = to
+        loop {
+            if from >= all.len() || all[from].text != " " { break }
+            from = from + 1
+        }
+    }
+    out
+}
+
+test "a long line wraps at spaces, under its own text" {
+    let l: Vec<Bit> = [strong("  ● ", .Warn), inked("one two", .Text), inked(" three", .Dim)]
+    assert [plain(x) for x in wrapped(l, 80)] == ["  ● one two three"]
+    assert [plain(x) for x in wrapped(l, 12)] == ["  ● one two", "    three"]
+    assert [plain(x) for x in wrapped([inked("abcdefgh", .Text)], 3)] == ["abc", "def", "gh"]
+}
+
 /// Draws `lines` from the top left, cutting what does not fit.
 priv fn show(mut v: tui.View<News>, lines: Vec<Vec<Bit>>, dark: bool) {
     v.col(width: .Fill, height: .Fill, padding: .x(1)) { v =>

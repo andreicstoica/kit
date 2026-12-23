@@ -503,7 +503,7 @@ priv fn run(cmd: Command) -> u8
 priv fn error_text(message: str, p: Paint) -> str {
     if !p.on { return "error: $message" }
     let lines = std.text.join(["  ${l}" for l in message.split("\n")], "\n")
-    "\n  ${p.badge(.Err, "ERROR")}\n\n$lines\n"
+    "\n  ${p.alarm("ERROR")}\n\n$lines\n"
 }
 
 priv fn complain(message: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {

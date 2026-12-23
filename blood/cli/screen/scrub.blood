@@ -59,6 +59,13 @@ pub fn Scrub.hear(mut w: Scrub, news: News) -> Reply {
 /// How many changed files to name before the rest becomes a number.
 priv const NAMED: u64 = 6
 
+/// The first uncommitted files, by name.
+priv fn change_lines(s: kitcore.WashScan) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = [[inked("        ${s.changes[i]}", .Dim)] for i in 0..std.num.min(s.changes.len(), NAMED)]
+    if s.changes.len() > NAMED { out.push([inked("        and ${s.changes.len() - NAMED} more", .Dim)]) }
+    out
+}
+
 /// What washing would do, for the screen and for scripts.
 priv fn wash_plan(s: kitcore.WashScan) -> Vec<Vec<Bit>> {
     let out: Vec<Vec<Bit>> = [[inked(s.path, .Text)]]
@@ -69,8 +76,7 @@ priv fn wash_plan(s: kitcore.WashScan) -> Vec<Vec<Bit>> {
         out.push([strong("! ", .Warn), inked(l, .Warn)])
         // The changes come first, so their names follow the first line.
         if out.len() > 4 { continue }
-        for i in 0..std.num.min(s.changes.len(), NAMED) { out.push([inked("    ${s.changes[i]}", .Dim)]) }
-        if s.changes.len() > NAMED { out.push([inked("    and ${s.changes.len() - NAMED} more", .Dim)]) }
+        for l in change_lines(s) { out.push(l.clone()) }
     }
     if lost.is_empty() {
         let landed = "${s.main} has the content of its ${kitcore.count(s.commits, "commit")}"
@@ -155,7 +161,9 @@ pub fn Scrub.lines(mut w: Scrub, now: u64, width: u64) -> Vec<Vec<Bit>> {
     }
     out.push([])
     for f in footer(hints, width) { out.push(f.clone()) }
-    out
+    let rows: Vec<Vec<Bit>> = []
+    for l in out { for r in wrapped(l, width) { rows.push(r.clone()) } }
+    rows
 }
 
 priv fn scanned(changes: Vec<str>) -> kitcore.WashScan {

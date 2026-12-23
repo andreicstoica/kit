@@ -112,7 +112,11 @@ priv fn Layout.judge(l: Layout, c: Config, k: Checkout, pull: Pull, here: str, f
         f.refused = "bkit takes the name ${name} to mean ${s.path}, not ${k.path}"
         return .Some(f)
     }
-    if pull.state == .Closed { f.doubts.push("PR #${pull.number} was closed without merging") }
+    // Graphite's merge queue lands the work as a new commit and closes the pull request, which GitHub
+    // then never calls merged. Only origin's main can show the difference.
+    let queued = closed && fetched && s.commits > 0 && (s.landed ?? false) && l.changes_files(head, mains) && l.in_origin(head)
+    if queued { f.why = "PR #${pull.number} landed in ${l.main_branch}" }
+    else if pull.state == .Closed { f.doubts.push("PR #${pull.number} was closed without merging") }
     if pull.state == .Unknown { f.doubts.push("its pull request is unknown") }
     // Unless these are the very commits that were merged, the branch may be a new one with an old
     // name, or hold commits that main cannot show to have landed.
