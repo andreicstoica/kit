@@ -653,6 +653,8 @@ func TestCloseOwnRexTabNeedsRexTerminalEnv(t *testing.T) {
 		s.wait("is ready")
 		s.press("o")
 		s.end(0)
+		mustContain(t, s.text(), "opened "+wt+"born in Rex")
+		mustContain(t, f.calls(t), "rex simple "+wt+"born")
 		calls := strings.Split(f.calls(t), "\n")
 		if last := calls[len(calls)-1]; (last == "rex own tab b:here") != (len(env) == 1) {
 			t.Errorf("%v: %s", env, strings.Join(calls, "\n"))

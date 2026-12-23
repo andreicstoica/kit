@@ -405,10 +405,11 @@ func TestPlayWaitsForTheDatabase(t *testing.T) {
 	t.Parallel()
 	name := wt + "waits"
 	f := deferred(t, name)
+	f.fails(t, "bkit db "+name, "play", name)
 	for _, s := range []string{"api", "admin-be", "mcp", "celery", "beat"} {
 		f.fails(t, "bkit db "+name, "play", name, "--only", "app,"+s)
 	}
-	if f.exists("bin/rabbitmqctl.log") || len(f.living(name)) != 0 {
+	if f.exists("bin/rabbitmqctl.log") || len(f.pids(name)) != 0 {
 		t.Error("it touched the broker or started something")
 	}
 	f.ok(t, f.bkit, "play", name, "--only", "app")

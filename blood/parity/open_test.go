@@ -393,21 +393,6 @@ func TestOpenScreen(t *testing.T) {
 	mustContain(t, s.text(), "closed managed terminal workspaces")
 }
 
-// After `design`, one key opens the new worktree in Rex with its simple layout.
-func TestDesignOffersToOpen(t *testing.T) {
-	f := repo(t)
-	f.use(t, "rex")
-	name := wt + "born"
-	s := f.open(t, "design", name)
-	s.wait("create a worktree")
-	s.press("\r")
-	s.wait("is ready")
-	s.press("o")
-	s.end(0)
-	mustContain(t, s.text(), "opened "+name+" in Rex")
-	mustContain(t, f.calls(t), "rex simple "+name)
-}
-
 // Go Kit puts editors first. Here terminal workspaces lead, and `$KIT_EDITOR` leads the editors.
 func TestKitEditorLeadsTheEditors(t *testing.T) {
 	f, name := places(t)

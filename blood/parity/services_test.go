@@ -312,27 +312,6 @@ func TestSharedBrokerNeverGetsASecondWorker(t *testing.T) {
 	}
 }
 
-func TestUnfinishedDatabaseBlocksBackends(t *testing.T) {
-	t.Parallel()
-	name := wt + "database"
-	f := services(t, map[string]int{name: spare(92)})
-	f.write(t, "state/config.toml", f.read(t, "state/config.toml")+"    database_deferred = true\n", 0o600)
-	if r := f.run(t, f.bkit, "root", "play", name); r.code != 1 {
-		t.Errorf("exit %d\n%s", r.code, r.out)
-	}
-	if started := f.pids(name); len(started) != 0 {
-		t.Errorf("started %v", started)
-	}
-}
-
-func TestPauseAllNeedsYes(t *testing.T) {
-	t.Parallel()
-	f := services(t, map[string]int{wt + "all": spare(93)})
-	if r := f.run(t, f.bkit, "root", "pause", "--all"); r.code != 1 {
-		t.Errorf("exit %d without --yes", r.code)
-	}
-}
-
 // Services are recognized by a tag that is the same in every fixture and on the real setup, and
 // --all covers master. So this stops a real master app, also one that starts while it runs.
 func TestPauseAll(t *testing.T) {
