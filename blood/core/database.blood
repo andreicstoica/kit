@@ -220,7 +220,7 @@ priv fn recorded(name: str) -> Worktree needs { std.sys.Env, std.sys.Fs } fails 
 }
 
 /// Creates the database of `name`, empty or with what master's holds, and records that it is its
-/// own. Call it under the worktree's database lock. The caller says when it is ready for use.
+/// own, after which the backend may start. Call it under the worktree's database lock.
 ///
 /// Postgres copies files only while nothing is connected to the source. `allow_dump` permits the
 /// slow way when something is.
@@ -259,6 +259,7 @@ priv fn create_database(name: str, what: Database, allow_dump: bool, log: str, h
             .Refused(why) | .Unknown(why) => fail Problem { message: "copying ${MASTER_DATABASE} did not finish: ${why}" }
         }
     }
+    record(name, [("database_deferred", "false")])?
 }
 
 /// Turns the end of `CREATE DATABASE` into a record of ownership, or into none.
@@ -278,11 +279,6 @@ priv fn settle_creation(name: str, ended: Ended, hint: str)
     }
     let claimed = try change_ownership(w, [("database_name", toml_text(w.intent_name)), ("database_identity.cluster_id", toml_text(now.cluster)), ("database_identity.oid", "${now.oid}")], ["database_create_intent"])
     if claimed is .Err(e) { fail Problem { message: "${e.message}\n${uncertain(w)}" } }
-}
-
-/// The backend may start from now on.
-priv fn database_is_ready(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Problem } {
-    record(name, [("database_deferred", "false")])?
 }
 
 priv fn in_postgres(statements: Vec<str>) -> Vec<str> {
@@ -344,7 +340,7 @@ pub fn provision(l: Layout, name: str, what: Database, allow_dump: bool, halt: |
     write_private(log, "")?
     // A run that was killed got this far, and the backend never had it.
     if unfinished { discard(l, w, path, log)? }
-    let went = try { create_database(name, what, allow_dump, log, halt, hear)?; database_is_ready(name)? }
+    let went = try create_database(name, what, allow_dump, log, halt, hear)
     let .Err(e) = went else { return }
     fail Problem { message: "${e.message}${undo_provision(l, name, path, log)}" }
 }

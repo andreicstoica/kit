@@ -197,7 +197,6 @@ priv fn Design.run(d: Design, s: DesignStep, stop: std.sync.WaitFlag, tell: |mov
         }
         .Empty | .Copy => {
             create_database(n, d.plan.database, d.plan.allow_dump, d.log, { => stop.is_set() }, { line => tell(DesignNews { step: s, state: .Running, line: line.clone() }) })?
-            database_is_ready(n)?
         }
         .Backend => {
             let own = std.path.join(venv(d.settings), "bin/python")
