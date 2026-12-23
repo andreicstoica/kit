@@ -81,19 +81,7 @@ pub fn reconcile(l: Layout, name: str, halt: || -> bool, hear: |str| -> ())
     fails { Problem }
 {
     let held = lock_database(name)?
-    let done = try reconcile_locked(l, name, halt, hear)
-    held.release()
-    done?
-}
-
-priv fn go_on(halt: || -> bool) fails { Problem } {
-    if halt() { fail Problem { message: "stopped; run `bkit reconcile` again to finish" } }
-}
-
-priv fn reconcile_locked(l: Layout, name: str, halt: || -> bool, hear: |str| -> ())
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
-    fails { Problem }
-{
+    defer held.release()
     let c = load_config()?
     let found: Option<Orphan> = .None
     for o in find_orphans(c, l)? { if o.name == name { found = .Some(o.clone()) } }
@@ -118,4 +106,8 @@ priv fn reconcile_locked(l: Layout, name: str, halt: || -> bool, hear: |str| -> 
     go_on(halt)?
     if o.database is .Some(d) { drop_database(l, name, path, d, wash_log()?, hear)? }
     forget_worktree(name)?
+}
+
+priv fn go_on(halt: || -> bool) fails { Problem } {
+    if halt() { fail Problem { message: "stopped; run `bkit reconcile` again to finish" } }
 }

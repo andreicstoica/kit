@@ -1,13 +1,13 @@
 /// Herdr workspaces, read through its public snapshot.
 namespace kitcore
 
-priv struct Space { id: str, label: str, checkout: str }
+pub struct Space { id: str, label: str, checkout: str }
 
-priv struct HerdTab { id: str, space: str, label: str }
+pub struct HerdTab { id: str, space: str, label: str }
 
-priv struct HerdPane { id: str, tab: str, space: str, cwd: str, agent: str = "", status: str = "" }
+pub struct HerdPane { id: str, tab: str, space: str, cwd: str, agent: str = "", status: str = "" }
 
-priv struct Herd { spaces: Vec<Space>, tabs: Vec<HerdTab>, panes: Vec<HerdPane> }
+pub struct Herd { spaces: Vec<Space>, tabs: Vec<HerdTab>, panes: Vec<HerdPane> }
 
 /// Accepts the enveloped answer and the older flat one. An answer that cannot be read is an error,
 /// never an empty herd, which would read as "the workspace does not exist".
@@ -24,6 +24,11 @@ priv fn parse_herd(text: str) -> Herd fails { Problem } {
     for t in list_at(doc, "tabs")? { h.tabs.push(HerdTab { id: text_at(t, "tab_id"), space: text_at(t, "workspace_id"), label: text_at(t, "label") }) }
     for p in list_at(doc, "panes")? { h.panes.push(HerdPane { id: text_at(p, "pane_id"), tab: text_at(p, "tab_id"), space: text_at(p, "workspace_id"), cwd: text_at(p, "cwd"), agent: text_at(p, "agent"), status: text_at(p, "agent_status") }) }
     h
+}
+
+/// What each agent in a workspace reports.
+pub fn Herd.agents(h: Herd, id: str) -> Vec<str> {
+    ["${p.agent} ${if p.status.is_empty() { "unknown" } else { p.status.clone() }}" for p in h.panes if p.space == id && !p.agent.is_empty()]
 }
 
 pub fn herdr_available() -> bool needs { std.sys.Env, std.sys.Fs } { has_program("herdr") }
@@ -149,6 +154,30 @@ priv fn Herd.find(h: Herd, c: TermConfig, name: str, path: str) -> Option<u64> n
     .None
 }
 
+/// The workspace to show in a list, more freely than [[Herd.find]]: by saved ID, then checkout path, then label. A label match whose
+/// panes are inside the worktree wins over one that only shares the name.
+pub fn Herd.guess(h: Herd, saved: str, name: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    if !saved.is_empty() { for w in h.spaces { if w.id == saved { return .Some(w.id.clone()) } } }
+    let home = real_path(path)
+    for w in h.spaces { if !w.checkout.is_empty() && real_path(w.checkout) == home { return .Some(w.id.clone()) } }
+    let named = [w.id.clone() for w in h.spaces if w.label == name || w.label.ends_with(" ${name}")]
+    for id in named {
+        for p in h.panes {
+            if p.space != id || p.cwd.is_empty() { continue }
+            let at = real_path(p.cwd)
+            if at == home || at.starts_with("${home}/") { return .Some(id.clone()) }
+        }
+    }
+    if named.is_empty() { .None } else { .Some(named[0].clone()) }
+}
+
+/// The agents in a workspace, shortened to fit a column. `ready` means there are none.
+pub fn Herd.summary(h: Herd, id: str) -> str {
+    let agents = h.agents(id)
+    if agents.is_empty() { return "ready" }
+    clip(std.text.join(agents, ", "), 28)
+}
+
 /// Whether `name` already has a workspace, so that only a first open asks about the layout.
 pub fn herdr_has_workspace(name: str, path: str) -> bool
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
@@ -174,7 +203,7 @@ pub fn herdr_summaries(l: Layout, config: Config, names: Vec<str>) -> Vec<str>
         // A worktree whose folder or workspace is unclear stays in the list; opening it says why.
         if (try l.path_of(config, n)) is .Ok(path) && (try h.find(c, n, path)) is .Ok(.Some(i)) {
             let id = h.spaces[i].id.clone()
-            let agents = ["${p.agent} ${if p.status.is_empty() { "unknown" } else { p.status.clone() }}" for p in h.panes if p.space == id && !p.agent.is_empty()]
+            let agents = h.agents(id)
             text = "${count([t.id.clone() for t in h.tabs if t.space == id].len(), "tab")} · ${count([p.id.clone() for p in h.panes if p.space == id].len(), "pane")}"
             if !agents.is_empty() { text = "${text} · ${std.text.join(agents, ", ")}" }
         }
@@ -195,15 +224,7 @@ pub fn open_herdr(name: str, path: str, layout: str) -> str
     if name != "master" && !load_terminal_config()?.has_record(name) { fail Problem { message: "${name} is not registered with Kit; run `bkit adopt ${name}` first" } }
     ensure_herdr()?
     let held = lock_workspace("herdr:${name}")?
-    let got = try open_herdr_locked(name, path, layout, tabs)
-    unlock(move held)
-    got?
-}
-
-priv fn open_herdr_locked(name: str, path: str, layout: str, tabs: Vec<str>) -> str
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
-    fails { Problem }
-{
+    defer unlock(move held)
     let c = load_terminal_config()?
     let herd = read_herd()?
     let label = shell_tab_label(name)
@@ -307,12 +328,7 @@ priv fn build_tabs(name: str, path: str, id: str, tabs: Vec<str>, herd: Herd)
 /// Master has no record, so its workspace needs the same proof as one without an ID.
 pub fn close_herdr(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
     let held = lock_workspace("herdr:${name}")?
-    let done = try close_herdr_locked(name, path)
-    unlock(move held)
-    done?
-}
-
-priv fn close_herdr_locked(name: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem } {
+    defer unlock(move held)
     let c = load_terminal_config()?
     let recorded = c.has_herdr(name)
     if !recorded && name != "master" { return }

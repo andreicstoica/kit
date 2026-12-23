@@ -58,17 +58,21 @@ pub fn Layout.resolve(s: Settings) -> Layout needs { std.sys.Env } {
     Layout { root: root, master: master, main_branch: pick("KIT_MAIN_BRANCH", s.main_branch, "master") }
 }
 
-/// Git's checkouts, or none when git cannot answer.
-pub fn Layout.checkouts(l: Layout) -> Vec<Checkout> needs { std.sys.Process } {
+pub fn Layout.listed(l: Layout) -> Vec<Checkout> needs { std.sys.Process } fails { Problem } {
     let cmd = std.sys.command("git")
     for a in ["-C", l.master.clone(), "worktree", "list", "--porcelain"] { std.sys.arg(mut cmd, a) }
     try {
         let out = std.sys.Process.run_status(cmd)?
-        if (out.status == std.sys.Exit.Code { code: 0 }) { parse_checkouts(out.stdout) } else { [] }
+        if (out.status == std.sys.Exit.Code { code: 0 }) { return parse_checkouts(out.stdout) }
+        fail Problem { message: "git cannot list the worktrees of ${l.master}: ${out.stderr.trim()}" }
     } catch {
-        std.sys.IoError { .. } => []
+        Problem { message } => fail Problem { message }
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "run git: ${std.sys.IoKind.message(kind)}" }
     }
 }
+
+/// Git's checkouts, or none when git cannot answer.
+pub fn Layout.checkouts(l: Layout) -> Vec<Checkout> needs { std.sys.Process } { l.listed() ?? [] }
 
 priv fn real_path(p: str) -> str needs { std.sys.Fs } {
     try { std.sys.Fs.resolve(p)? } catch { std.sys.IoError { .. } => p.clone() }

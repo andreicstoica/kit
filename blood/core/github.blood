@@ -6,25 +6,21 @@ pub struct Pr { state: str, number: u64 = 0, url: str = "", draft: bool = false 
 
 pub struct PrFor { branch: str, pr: Pr }
 
-priv fn gh_job(tag: u64, l: Layout, words: Vec<str>) -> Job {
+priv fn gh_job(l: Layout, words: Vec<str>) -> Job {
     let argv: Vec<str> = ["gh"]
     for w in words { argv.push(w.clone()) }
-    Job { tag, argv, cwd: l.master.clone(), env: ["GH_PROMPT_DISABLED=1"], seconds: 30, limit: 4 }
+    Job { argv, cwd: l.master.clone(), env: ["GH_PROMPT_DISABLED=1"], seconds: 30, limit: 4 }
 }
 
-priv fn repo_job(tag: u64, l: Layout) -> Job { gh_job(tag, l, ["repo", "view", "--json", "nameWithOwner"]) }
+priv fn repo_job(l: Layout) -> Job { gh_job(l, ["repo", "view", "--json", "nameWithOwner"]) }
 
-priv fn pulls_job(tag: u64, l: Layout, repo: str, branch: str) -> Job {
+priv fn pulls_job(l: Layout, repo: str, branch: str) -> Job {
     let owner = repo.split("/")[0].clone()
-    gh_job(tag, l, ["api", "repos/${repo}/pulls", "--method", "GET", "--paginate", "--slurp", "-f", "state=all", "-f", "head=${owner}:${branch}", "-f", "sort=created", "-f", "direction=desc", "-f", "per_page=100"])
+    gh_job(l, ["api", "repos/${repo}/pulls", "--method", "GET", "--paginate", "--slurp", "-f", "state=all", "-f", "head=${owner}:${branch}", "-f", "sort=created", "-f", "direction=desc", "-f", "per_page=100"])
 }
 
 priv fn json_of(text: str) -> std.json.Value fails { std.json.Bad } {
     std.json.decode_value_bytes(std.bytes.of_str(text).view_of(), 32)?
-}
-
-priv fn field_text(v: std.json.Value, key: str) -> str {
-    if (try v.get(key)) is .Ok(.Str { value }) { value.clone() } else { "" }
 }
 
 priv fn items_of(v: std.json.Value) -> Vec<std.json.Value> {
@@ -38,7 +34,7 @@ priv fn items_of(v: std.json.Value) -> Vec<std.json.Value> {
 /// `owner/name` out of `gh repo view`.
 priv fn parse_repo(text: str) -> str fails { Problem } {
     let got = try json_of(text)
-    let repo = if got is .Ok(v) { field_text(v, "nameWithOwner") } else { "" }
+    let repo = if got is .Ok(v) { text_at(v, "nameWithOwner") } else { "" }
     let parts = repo.split("/")
     if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() { fail Problem { message: "gh did not name the GitHub repository" } }
     repo
@@ -56,14 +52,14 @@ priv fn parse_pulls(text: str, repo: str, branch: str) -> Pr fails { Problem } {
         for p in items_of(page) {
             let .Ok(head) = try p.get("head") else { continue }
             let .Ok(from) = try head.get("repo") else { continue }
-            if field_text(head, "ref") != branch || std.text.ascii_lower_str(field_text(from, "full_name")) != ours { continue }
+            if text_at(head, "ref") != branch || std.text.ascii_lower_str(text_at(from, "full_name")) != ours { continue }
             let number: u64 = if (try p.get("number")) is .Ok(n) { n.as_u64() ?? 0 } else { 0 }
-            let word = field_text(p, "state")
+            let word = text_at(p, "state")
             if word != "open" && word != "closed" { fail Problem { message: "GitHub gave PR #${number} the unknown state \"${word}\"" } }
-            let state = if !field_text(p, "merged_at").is_empty() { "MERGED" } else if word == "open" { "OPEN" } else { "CLOSED" }
+            let state = if !text_at(p, "merged_at").is_empty() { "MERGED" } else if word == "open" { "OPEN" } else { "CLOSED" }
             if out.state == "OPEN" && state != "OPEN" { continue }
             if (state == "OPEN" && out.state != "OPEN") || number > out.number {
-                out = Pr { state, number, url: field_text(p, "html_url"), draft: if (try p.get("draft")) is .Ok(d) { d.as_bool() ?? false } else { false } }
+                out = Pr { state, number, url: text_at(p, "html_url"), draft: if (try p.get("draft")) is .Ok(d) { d.as_bool() ?? false } else { false } }
             }
         }
     }

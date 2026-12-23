@@ -124,21 +124,13 @@ pub fn design(c: Config, l: Layout, p: DesignPlan, stop: std.sync.WaitFlag, tell
 {
     // Kit holds this lock whenever it creates, provisions or removes the worktree.
     let held = lock_database(p.name)?
-    let got = try design_locked(l, p, stop, tell)
-    held.release()
-    got?
-}
-
-priv fn design_locked(l: Layout, p: DesignPlan, stop: std.sync.WaitFlag, tell: |move DesignNews| -> ()) -> u64
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
-    fails { Problem }
-{
+    defer held.release()
     // Another Kit may have changed the config while this one waited for the lock.
-    let c = load_config()?
-    check_design(c, l, p)?
+    let current = load_config()?
+    check_design(current, l, p)?
     if p.database.is_created() && identity_of(database_name(p.name), 0)?.oid != 0 { fail Problem { message: "database ${database_name(p.name)} already exists; choose another name" } }
     make_private_dirs(run_dir(p.name))?
-    let d = Design { layout: l.clone(), settings: c.settings.clone(), plan: p.clone(), path: l.new_path(p.name), log: std.path.join(run_dir(p.name), "design.log") }
+    let d = Design { layout: l.clone(), settings: current.settings.clone(), plan: p.clone(), path: l.new_path(p.name), log: std.path.join(run_dir(p.name), "design.log") }
     write_private(d.log, "")?
     let slot: u64 = 0
     for s in p.steps() {
@@ -205,7 +197,6 @@ priv fn Design.run(d: Design, s: DesignStep, stop: std.sync.WaitFlag, tell: |mov
         }
         .Empty | .Copy => {
             create_database(n, d.plan.database, d.plan.allow_dump, d.log, { => stop.is_set() }, { line => tell(DesignNews { step: s, state: .Running, line: line.clone() }) })?
-            database_is_ready(n)?
         }
         .Backend => {
             let own = std.path.join(venv(d.settings), "bin/python")
@@ -351,21 +342,13 @@ priv fn record(name: str, facts: Vec<(str, str)>)
     fails { Problem }
 {
     let held = lock_config()?
-    let done = try record_locked(name, facts)
-    unlock(move held)
-    done?
+    defer unlock(move held)
+    record_locked(name, facts)?
 }
 
 priv fn record_locked(name: str, facts: Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
-    let path = config_path()
-    let text = if exists(path) { read_file(path)? } else { "schema = 2\n" }
-    try {
-        for f in facts { text = toml.set_value(text, "${worktree_key(name)}.${f.0}", f.1)? }
-        replace_private(path, text)?
-    } catch {
-        std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
-        e => fail Problem { message: "edit ${path}: ${std.text.show(e)}" }
-    }
+    let changes = [Change { key: "${worktree_key(name)}.${f.0}", value: .Some(f.1.clone()) } for f in facts]
+    rewrite_config(config_or_new()?, [], changes)?
 }
 
 priv const LAST_SLOT: u64 = 99
@@ -376,15 +359,7 @@ priv fn allocate_slot(name: str) -> u64
     fails { Problem }
 {
     let held = lock_config()?
-    let got = try allocate_locked(name)
-    unlock(move held)
-    got?
-}
-
-priv fn allocate_locked(name: str) -> u64
-    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc }
-    fails { Problem }
-{
+    defer unlock(move held)
     let slot = free_slot(load_config()?)?
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
     record_locked(name, [("slot", "${slot}"), ("created", now.clone()), ("last_used", now)])?

@@ -76,26 +76,24 @@ priv const AGENTS_LUA: str = """
     """
 
 /// Asks for [[AGENTS_LUA]]'s answer, which must never start a server.
-priv fn agents_job(tag: u64, rex: str, wait: u64) -> Job {
+priv fn agents_job(rex: str, wait: u64) -> Job {
     let argv: Vec<str> = [rex.clone(), "do", "-e", AGENTS_LUA.clone(), "--autostart=false"]
     if wait > 0 {
         // Only `--all` lets a script hear of every session.
         for w in ["--all", "--timeout", "${wait + 5}s", "--args", "{\"wait\":${wait}}"] { argv.push(w.clone()) }
     }
-    Job { tag, argv, env: [], seconds: wait + 5 }
+    Job { argv, env: [], seconds: wait + 5 }
 }
 
-priv fn members(v: std.json.Value, key: str) -> Vec<std.json.Value> {
-    if (try v.get(key)) is .Ok(x) { items_of(x) } else { [] }
-}
+priv fn members(v: std.json.Value, key: str) -> Vec<std.json.Value> { items_of(member(v, key)) }
 
 priv fn pane_of(v: std.json.Value) -> Pane {
     let records: Vec<AgentRecord> = []
     if (try v.get("program_status")) is .Ok(status) {
         for r in members(status, "records") {
-            let app = field_text(r, "effective_app")
-            if app.is_empty() { app = field_text(r, "app") }
-            records.push(AgentRecord { state: field_text(r, "state"), kind: field_text(r, "kind"), app, message: field_text(r, "msg") })
+            let app = text_at(r, "effective_app")
+            if app.is_empty() { app = text_at(r, "app") }
+            records.push(AgentRecord { state: text_at(r, "state"), kind: text_at(r, "kind"), app, message: text_at(r, "msg") })
         }
     }
     Pane { records }
@@ -106,14 +104,14 @@ priv fn parse_sessions(text: str) -> Vec<Session> fails { Problem } {
     let got = try json_of(text)
     let .Ok(root) = got else { fail Problem { message: "could not read what Rex said" } }
     // An answer without the list, such as an error, says nothing about which sessions exist.
-    if !has_key(root, "sessions") && !(root is .Object { keys, values: _ } && keys.len() == 0) { fail Problem { message: "Rex did not list its sessions${if field_text(root, "error").is_empty() { "" } else { ": ${field_text(root, "error")}" }}" } }
+    if !has_key(root, "sessions") && !(root is .Object { keys, values: _ } && keys.len() == 0) { fail Problem { message: "Rex did not list its sessions${if text_at(root, "error").is_empty() { "" } else { ": ${text_at(root, "error")}" }}" } }
     let out: Vec<Session> = []
     for s in members(root, "sessions") {
         let tabs: Vec<Tab> = []
         for w in members(s, "windows") {
-            tabs.push(Tab { label: field_text(w, "label"), panes: [pane_of(b) for b in members(w, "blocks")] })
+            tabs.push(Tab { label: text_at(w, "label"), panes: [pane_of(b) for b in members(w, "blocks")] })
         }
-        out.push(Session { id: field_text(s, "session_id"), label: field_text(s, "label"), tabs, loose: [pane_of(b) for b in members(s, "detached_blocks")] })
+        out.push(Session { id: text_at(s, "session_id"), label: text_at(s, "label"), tabs, loose: [pane_of(b) for b in members(s, "detached_blocks")] })
     }
     out
 }
@@ -123,62 +121,15 @@ pub fn read_agents() -> Vec<Session> needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     let rex = rex_cli()
     if rex.is_empty() { fail Problem { message: "Rex is unavailable: `rex` was not found on PATH and no Rex app has it" } }
     let answer = Answer { tag: 0, ok: false }
-    gather([agents_job(0, rex, 0)], { => false }, { a => answer = a.clone(); [] })
+    gather([agents_job(rex, 0)], { => false }, { a => answer = a.clone(); [] })
     if !answer.ok { fail Problem { message: "Rex did not answer: ${answer.err}" } }
     parse_sessions(answer.out)?
 }
 
-pub struct HerdrSpace { id: str, label: str, path: str }
-
-pub struct HerdrPane { space: str, cwd: str, agent: str, status: str }
-
-pub struct Herdr { spaces: Vec<HerdrSpace>, panes: Vec<HerdrPane> }
-
-priv fn herdr_job(tag: u64, s: Settings) -> Job needs { std.sys.Env } {
+priv fn herdr_job(s: Settings) -> Job needs { std.sys.Env } {
     let session = std.sys.Env.var_non_empty("HERDR_SESSION") ?? std.sys.Env.var_non_empty("KIT_HERDR_SESSION") ?? ""
     if session.is_empty() { session = if s.herdr_session.is_empty() { "default" } else { s.herdr_session.clone() } }
-    Job { tag, argv: ["herdr", "api", "snapshot"], env: ["HERDR_SESSION=${session}"], seconds: 5 }
-}
-
-/// Newer builds wrap the snapshot in `result.snapshot`.
-priv fn parse_herdr(text: str) -> Herdr {
-    let out = Herdr { spaces: [], panes: [] }
-    let got = try json_of(text)
-    let .Ok(root) = got else { return out }
-    let at = root.clone()
-    if (try root.get("result")) is .Ok(r) && (try r.get("snapshot")) is .Ok(s) { at = s.clone() }
-    for w in members(at, "workspaces") {
-        let path = if (try w.get("worktree")) is .Ok(t) { field_text(t, "checkout_path") } else { "" }
-        out.spaces.push(HerdrSpace { id: field_text(w, "workspace_id"), label: field_text(w, "label"), path })
-    }
-    for p in members(at, "panes") {
-        out.panes.push(HerdrPane { space: field_text(p, "workspace_id"), cwd: field_text(p, "cwd"), agent: field_text(p, "agent"), status: field_text(p, "agent_status") })
-    }
-    out
-}
-
-/// The workspace of a worktree: by saved ID, then checkout path, then label. A label match whose
-/// panes are inside the worktree wins over one that only shares the name.
-pub fn Herdr.find(h: Herdr, saved: str, name: str, path: str) -> Option<str> needs { std.sys.Fs } {
-    if !saved.is_empty() { for w in h.spaces { if w.id == saved { return .Some(w.id.clone()) } } }
-    let home = real_path(path)
-    for w in h.spaces { if !w.path.is_empty() && real_path(w.path) == home { return .Some(w.id.clone()) } }
-    let named = [w.id.clone() for w in h.spaces if w.label == name || w.label.ends_with(" ${name}")]
-    for id in named {
-        for p in h.panes {
-            if p.space != id || p.cwd.is_empty() { continue }
-            let at = real_path(p.cwd)
-            if at == home || at.starts_with("${home}/") { return .Some(id.clone()) }
-        }
-    }
-    if named.is_empty() { .None } else { .Some(named[0].clone()) }
-}
-
-/// The agents in a workspace, shortened to fit a column. `ready` means there are none.
-pub fn Herdr.summary(h: Herdr, id: str) -> str {
-    let agents = ["${p.agent} ${if p.status.is_empty() { "unknown" } else { p.status.clone() }}" for p in h.panes if p.space == id && !p.agent.is_empty()]
-    if agents.is_empty() { return "ready" }
-    clip(std.text.join(agents, ", "), 28)
+    Job { argv: ["herdr", "api", "snapshot"], env: ["HERDR_SESSION=${session}"], seconds: 5 }
 }
 
 /// `s` cut to `max` characters, the last of them `…`.

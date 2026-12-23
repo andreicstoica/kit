@@ -378,15 +378,7 @@ pub fn wash(l: Layout, seen: WashScan, halt: || -> bool, tell: |move WashNews| -
 {
     // Kit holds this lock whenever it creates, provisions or removes the worktree.
     let held = lock_database(seen.name)?
-    let got = try wash_locked(l, seen, halt, tell)
-    held.release()
-    got?
-}
-
-priv fn wash_locked(l: Layout, seen: WashScan, halt: || -> bool, tell: |move WashNews| -> ()) -> Vec<str>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc }
-    fails { Problem }
-{
+    defer held.release()
     let c = load_config()?
     let now = look_closely(c, l, seen.name, seen.own_session)?
     if now.path != seen.path || now.branch != seen.branch || now.head != seen.head || now.changes != seen.changes || now.database != seen.database {
@@ -558,12 +550,7 @@ priv fn Layout.main_is_current(l: Layout, log: str, hear: |str| -> ()) -> bool n
 /// Takes the worktree out of the config. Every other byte stays as it is.
 priv fn forget_worktree(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Problem } {
     let held = lock_config()?
-    let done = try forget_locked(name)
-    unlock(move held)
-    done?
-}
-
-priv fn forget_locked(name: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    defer unlock(move held)
     let path = config_path()
     try {
         let text = without_worktree(read_file(path)?, name)?

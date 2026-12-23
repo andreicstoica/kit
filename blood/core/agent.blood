@@ -145,19 +145,11 @@ pub fn launch_agent(l: Layout, asked: str, argv: Vec<str>) -> AgentLaunch
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
-    if !rex_available() { fail Problem { message: "Rex is unavailable: `rex` was not found on PATH and no supported Rex app bundle was found" } }
+    if !rex_available() { fail Problem { message: NO_REX.clone() } }
     let name = asked.clone()
     if load_config()?.find(name).is_none() && (try validate(normalize(name))) is .Ok(_) { name = normalize(name) }
     let held = lock_workspace("rex:${name}")?
-    let got = try launch_locked(l, name, argv)
-    unlock(move held)
-    got?
-}
-
-priv fn launch_locked(l: Layout, name: str, argv: Vec<str>) -> AgentLaunch
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
-    fails { Problem }
-{
+    defer unlock(move held)
     let path = agent_folder(l, name)?
     let session = agent_session(name, path)?
     let words = std.text.join([toml_text(a) for a in argv], ",")

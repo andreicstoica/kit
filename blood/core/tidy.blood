@@ -82,15 +82,7 @@ pub fn tidy(l: Layout, seen: Leftovers, hear: |str| -> ()) -> Vec<str>
     fails { Problem }
 {
     let held = lock_workspace("tidy")?
-    let done = try tidy_locked(l, seen, hear)
-    unlock(move held)
-    done?
-}
-
-priv fn tidy_locked(l: Layout, seen: Leftovers, hear: |str| -> ()) -> Vec<str>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc }
-    fails { Problem }
-{
+    defer unlock(move held)
     let failures: Vec<str> = []
     for name in seen.logs {
         if !is_old_run(name, std.sys.Clock.wall().ns) { continue }

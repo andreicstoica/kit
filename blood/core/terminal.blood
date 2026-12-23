@@ -156,9 +156,6 @@ pub fn own_program() -> str needs { std.os.Libc } {
     try { std.os.self_path()? } catch { std.os.Errno { .. } => "bkit" }
 }
 
-/// One change to the config: a TOML value to set, or nothing to delete the key.
-priv struct Change { key: str, value: Option<str> }
-
 priv fn set_text(key: str, value: str) -> Change { Change { key: key.clone(), value: if value.is_empty() { .None } else { .Some(toml_text(value)) } } }
 
 /// Applies `changes` under the config lock. With `owner`, only when that worktree still has a
@@ -168,28 +165,14 @@ priv fn edit_config(owner: str, changes: Vec<Change>) -> bool
     fails { Problem }
 {
     let held = lock_config()?
-    let done = try edit_config_locked(owner, changes)
-    unlock(move held)
-    done?
+    defer unlock(move held)
+    edit_config_locked(owner, changes)?
 }
 
 priv fn edit_config_locked(owner: str, changes: Vec<Change>) -> bool needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
     let c = load_terminal_config()?
     if !owner.is_empty() && !c.has_record(owner) { return false }
-    let path = config_path()
-    let text = if exists(path) { read_file(path)? } else { "schema = 2\n" }
-    try {
-        for x in changes {
-            match x.value {
-                .Some(v) => text = toml.set_value(text, x.key, v)?
-                .None => text = toml.delete_path_with(text, x.key, true, .V1_1)?
-            }
-        }
-        replace_private(path, text)?
-    } catch {
-        std.os.Errno { code } => fail Problem { message: "write ${path}: ${std.os.Errno.message(std.os.Errno { code })}" }
-        e => fail Problem { message: "edit ${path}: ${std.text.show(e)}" }
-    }
+    rewrite_config(config_or_new()?, [], changes)?
     true
 }
 

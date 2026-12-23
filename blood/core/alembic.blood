@@ -75,8 +75,7 @@ priv fn check_master_database(l: Layout) needs { std.sys.Fs } fails { Problem } 
         let key = leads_away(text)
         if !key.is_empty() { fail Problem { message: "refusing alembic: ${key} in master's ${file} does not point at ${MASTER_DATABASE} on this machine; change it, or run alembic yourself" } }
         if file == ".env" { continue }
-        let named = ""
-        for line in text.lines() { if dotenv_value(line, "SQLALCHEMY_DATABASE_NAME") is .Some(v) { named = v } }
+        let named = last_value(text, "SQLALCHEMY_DATABASE_NAME") ?? ""
         if !named.is_empty() && named != MASTER_DATABASE {
             fail Problem { message: "refusing alembic: master backend/.env points at SQLALCHEMY_DATABASE_NAME=${named}, want ${MASTER_DATABASE}" }
         }

@@ -50,15 +50,7 @@ pub fn enable_idle(program: str, after: i64, tidies: bool)
     check_after(after)?
     if go_monitor_installed()? { fail Problem { message: "Go Kit's idle monitor is on and would do the same work; run `kit idle disable` first" } }
     let held = lock_workspace("idle-sweep")?
-    let done = try enable_locked(program, after, tidies)
-    unlock(move held)
-    done?
-}
-
-priv fn enable_locked(program: str, after: i64, tidies: bool)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc }
-    fails { Problem }
-{
+    defer unlock(move held)
     let path = agent_path(IDLE_LABEL)
     let domain = "gui/${user_id()?}"
     make_dirs(parent_of(path))?
@@ -81,12 +73,7 @@ pub fn disable_idle()
     fails { Problem }
 {
     let held = lock_workspace("idle-sweep")?
-    let done = try disable_locked()
-    unlock(move held)
-    done?
-}
-
-priv fn disable_locked() needs { std.sys.Env, std.sys.Process, std.os.Libc } fails { Problem } {
+    defer unlock(move held)
     unload("gui/${user_id()?}")?
     remove_file(agent_path(IDLE_LABEL))?
 }

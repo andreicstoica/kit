@@ -93,19 +93,6 @@ pub fn Board.learn(mut b: Board, f: Fact) {
     }
 }
 
-priv fn Layout.listed(l: Layout) -> Vec<Checkout> needs { std.sys.Process } fails { Problem } {
-    let cmd = std.sys.command("git")
-    for a in ["-C", l.master.clone(), "worktree", "list", "--porcelain"] { std.sys.arg(mut cmd, a) }
-    try {
-        let out = std.sys.Process.run_status(cmd)?
-        if (out.status == std.sys.Exit.Code { code: 0 }) { return parse_checkouts(out.stdout) }
-        fail Problem { message: "git cannot list the worktrees of ${l.master}: ${out.stderr.trim()}" }
-    } catch {
-        Problem { message } => fail Problem { message }
-        std.sys.IoError { kind, path: _ } => fail Problem { message: "run git: ${std.sys.IoKind.message(kind)}" }
-    }
-}
-
 /// The worktrees with a celery worker or a beat of Kit's.
 priv struct Workers { workers: Vec<(str, i32)>, beats: Vec<str> }
 
@@ -124,8 +111,8 @@ priv fn find_workers(c: Config) -> Workers
     let table = Procs.read_only(pids)?
     let now = std.sys.Clock.wall()
     for n in live {
-        if recorded_ours(n, .Celery, table, now) && read_pid(n, .Celery) is .Some(pid) { found.workers.push((n.clone(), pid)) }
-        if recorded_ours(n, .Beat, table, now) { found.beats.push(n.clone()) }
+        if own_pid(table, n, .Celery, now) is .Some(pid) { found.workers.push((n.clone(), pid)) }
+        if own_pid(table, n, .Beat, now) is .Some(_) { found.beats.push(n.clone()) }
     }
     found
 }
@@ -157,11 +144,7 @@ priv fn remote_rows(c: Config, l: Layout, all: Vec<Checkout>, parked: bool) -> V
     }
     for w in c.worktrees {
         if w.parked != parked || w.name == "master" { continue }
-        let found = false
-        for k in live {
-            if k.name() == w.name || (!w.branch.is_empty() && k.branch == w.branch) || (!w.path.is_empty() && real_path(k.path) == real_path(w.path)) { found = true }
-        }
-        if found { continue }
+        if live.any({ k => matches(k, w) }) { continue }
         let checkout = if exists(w.path) { "unregistered" } else { "missing" }
         rows.push(RemoteRow { name: w.name.clone(), branch: w.branch.clone(), checkout })
     }
@@ -229,7 +212,7 @@ priv fn git_job(path: str, words: Vec<str>) -> Job {
     let argv: Vec<str> = ["git", "-C", path.clone()]
     for w in words { argv.push(w.clone()) }
     // Status would otherwise refresh and lock the index of a worktree someone is using.
-    Job { tag: 0, argv, env: ["GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0"] }
+    Job { argv, env: ["GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0"] }
 }
 
 /// The two counts of `git rev-list --left-right --count`.
@@ -312,7 +295,7 @@ pub fn watch_agents(c: Config, b: Board, halt: || -> bool, tell: |move Fact| -> 
     let up = true
     while up && !halt() {
         up = false
-        gather([agents_job(0, rex, 10)], halt, { a =>
+        gather([agents_job(rex, 10)], halt, { a =>
             if a.ok { up = true; tell_agents(c, b, a, tell) }
             []
         })
@@ -334,11 +317,11 @@ pub fn ask_around(c: Config, l: Layout, b: Board, want: Wanted, halt: || -> bool
         if b.terminal == "REX" {
             let found = rex_cli()
             if !found.is_empty() {
-                jobs.push(asked(mut queries, .Agents, agents_job(0, found, 0)))
+                jobs.push(asked(mut queries, .Agents, agents_job(found, 0)))
                 asking = true
             }
         } else if has_program("herdr") {
-            jobs.push(asked(mut queries, .Snapshot, herdr_job(0, c.settings)))
+            jobs.push(asked(mut queries, .Snapshot, herdr_job(c.settings)))
             asking = true
         }
         if !asking { for i in 0..b.kits.len() { tell(Fact.Terminal { kit: i, text: b.terminal_of(c, b.kits[i].name) }) } }
@@ -349,20 +332,20 @@ pub fn ask_around(c: Config, l: Layout, b: Board, want: Wanted, halt: || -> bool
         jobs.push(asked(mut queries, .Status(i), git_job(k.path, ["status", "--porcelain"])))
         if !k.master { jobs.push(asked(mut queries, .Distance(i), git_job(k.path, ["rev-list", "--left-right", "--count", "HEAD...origin/${l.main_branch}"]))) }
         if !want.tree || k.master { continue }
-        if !l.uses_graphite() { tell(Fact.Stack { kit: i, stack: [] }) } else { jobs.push(asked(mut queries, .Stack(i), Job { tag: 0, argv: ["gt", "ls", "-s"], cwd: k.path.clone(), env: [] })) }
+        if !l.uses_graphite() { tell(Fact.Stack { kit: i, stack: [] }) } else { jobs.push(asked(mut queries, .Stack(i), Job { argv: ["gt", "ls", "-s"], cwd: k.path.clone(), env: [] })) }
     }
     if want.tree {
         let names = std.text.join(["'${std.text.replace(k.db_name, "'", "''")}'" for k in b.kits if !k.master], ",")
         if !names.is_empty() {
             let sql = "SELECT datname FROM pg_database WHERE datname IN (${names})"
-            jobs.push(asked(mut queries, .Databases, Job { tag: 0, argv: ["psql", "-X", "-w", "-d", "postgres", "-Atc", sql], env: ["PGCONNECT_TIMEOUT=2"], seconds: 2 }))
+            jobs.push(asked(mut queries, .Databases, Job { argv: ["psql", "-X", "-w", "-d", "postgres", "-Atc", sql], env: ["PGCONNECT_TIMEOUT=2"], seconds: 2 }))
         }
     }
     let branches: Vec<str> = []
     for r in b.remote { if !r.branch.is_empty() && !branches.contains(r.branch) { branches.push(r.branch.clone()) } }
     let left: u64 = 0
     if want.github && !branches.is_empty() {
-        if has_program("gh") { jobs.push(asked(mut queries, .Repo, repo_job(0, l))) } else { tell(Fact.Unchecked("gh is not installed")) }
+        if has_program("gh") { jobs.push(asked(mut queries, .Repo, repo_job(l))) } else { tell(Fact.Unchecked("gh is not installed")) }
     }
     if want.github && (branches.is_empty() || !has_program("gh")) {
         for br in branches { tell(Fact.Pr { branch: br.clone(), pr: Pr { state: "UNKNOWN" } }) }
@@ -388,10 +371,11 @@ pub fn ask_around(c: Config, l: Layout, b: Board, want: Wanted, halt: || -> bool
             }
             .Agents => tell_agents(c, b, a, tell)
             .Snapshot => {
-                let h = parse_herdr(if a.ok { a.out.clone() } else { "" })
+                // An answer that cannot be read shows nothing here; only closing and opening need to know.
+                let h = parse_herd(if a.ok { a.out.clone() } else { "" }) ?? Herd { spaces: [], tabs: [], panes: [] }
                 for i in 0..b.kits.len() {
                     let w = c.find(b.kits[i].name) ?? Worktree { name: b.kits[i].name.clone() }
-                    let space = h.find(w.herdr_workspace, b.kits[i].name, b.kits[i].path)
+                    let space = h.guess(w.herdr_workspace, b.kits[i].name, b.kits[i].path)
                     tell(Fact.Terminal { kit: i, text: if space is .Some(id) { h.summary(id) } else { b.terminal_of(c, b.kits[i].name) } })
                 }
             }
@@ -399,7 +383,7 @@ pub fn ask_around(c: Config, l: Layout, b: Board, want: Wanted, halt: || -> bool
                 let got = try parse_repo(a.out)
                 if a.ok && got is .Ok(repo) {
                     left = branches.len()
-                    for br in branches { more.push(asked(mut queries, .Pulls(br.clone(), repo.clone()), pulls_job(0, l, repo, br))) }
+                    for br in branches { more.push(asked(mut queries, .Pulls(br.clone(), repo.clone()), pulls_job(l, repo, br))) }
                 } else {
                     tell(Fact.Unchecked(gh_reason(a)))
                     for br in branches { tell(Fact.Pr { branch: br.clone(), pr: Pr { state: "UNKNOWN" } }) }

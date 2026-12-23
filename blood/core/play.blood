@@ -109,15 +109,7 @@ priv fn start_service(name: str, s: Service, l: Launch) -> i32
     fails { Problem }
 {
     let held = lock_workspace("start:${name}:${s.id()}")?
-    let got = try start_locked(name, s, l)
-    unlock(move held)
-    got?
-}
-
-priv fn start_locked(name: str, s: Service, l: Launch) -> i32
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc }
-    fails { Problem }
-{
+    defer unlock(move held)
     if read_pid(name, s) is .Some(pid) && pid_alive(pid) { return pid }
     make_private_dirs(run_dir(name))?
     let log = run_path(name, s, "log")
@@ -223,14 +215,14 @@ pub fn PlayRun.start(move plan: PlayPlan, c: Config) -> PlayRun
         if s.is_backend() && service_up(name, s, run.plan.ports) && recorded_broker(name, s) != broker_url(broker) { elsewhere.push(s.label()) }
     }
     if !elsewhere.is_empty() {
-        run.news.push(note(.Skipped, "${std.text.join(elsewhere, ", ")} still on another celery broker; run `kit restart ${name}`"))
+        run.news.push(note(.Skipped, "${std.text.join(elsewhere, ", ")} still on another celery broker; run `bkit restart ${name}`"))
     }
 
     let skip_celery = false
     if broker.vhost is .None && (back.contains(.Celery) || back.contains(.Beat)) && shared_worker(name, c) is .Some(w) {
         skip_celery = true
         run.blocked = .Some((w.0.clone(), w.1))
-        run.news.push(note(.Skipped, "celery skipped: ${w.0} runs the worker (pid ${w.1}) on a shared broker; run `kit pause ${w.0} --only celery` first"))
+        run.news.push(note(.Skipped, "celery skipped: ${w.0} runs the worker (pid ${w.1}) on a shared broker; run `bkit pause ${w.0} --only celery` first"))
     }
     for s in back {
         if skip_celery && (s == .Celery || s == .Beat) {
