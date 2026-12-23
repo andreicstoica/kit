@@ -2,6 +2,8 @@
 namespace bkit
 
 pub struct Opener {
+    /// `open` or `swap`, for the titles.
+    command: str
     name: str
     targets: Vec<kitcore.OpenTarget>
     picker: Picker
@@ -20,13 +22,13 @@ priv fn choice(name: str, desc: str, wide: u64) -> Choice {
 pub fn Opener.new(command: str, name: str, targets: Vec<kitcore.OpenTarget>) -> Opener {
     let wide: u64 = 0
     for t in targets { wide = std.num.max(wide, cells(t.name) + 2) }
-    Opener { name: name.clone(), targets: [t.clone() for t in targets], picker: Picker.new("bkit ${command} · where to open ${name}", [choice(t.name, t.desc, wide) for t in targets]) }
+    Opener { command: command.clone(), name: name.clone(), targets: [t.clone() for t in targets], picker: Picker.new("bkit ${command} · where to open ${name}", [choice(t.name, t.desc, wide) for t in targets]) }
 }
 
 /// Asks for the tab layout of `name`.
 pub fn Opener.layouts(command: str, name: str) -> Opener {
     let rows: Vec<Choice> = [choice("Simple", "one shell tab; Ghostty adds a logs tab", 10), choice("Detailed", "5 tabs with the logs of each service", 10)]
-    Opener { name: name.clone(), targets: [], picker: Picker.new("bkit ${command} · tab layout for ${name}", move rows), tabs: true }
+    Opener { command: command.clone(), name: name.clone(), targets: [], picker: Picker.new("bkit ${command} · tab layout for ${name}", move rows), tabs: true }
 }
 
 pub fn Opener.key(mut o: Opener, k: Key) -> Reply {
@@ -38,7 +40,7 @@ pub fn Opener.key(mut o: Opener, k: Key) -> Reply {
             if o.tabs { o.detailed = i == 1; o.answered = true; return .Quit }
             o.chosen = .Some(o.targets[i].clone())
             if o.targets[i].kind != .Ghostty { o.answered = true; return .Quit }
-            let next = Opener.layouts("open", o.name)
+            let next = Opener.layouts(o.command, o.name)
             o.picker = next.picker.clone()
             o.tabs = true
             .Redraw
@@ -59,4 +61,7 @@ test "choosing Ghostty asks for the layout, and leaving chooses nothing" {
     let gone = Opener.new("open", "otter", all)
     assert gone.key(Key { code: terminal.KEY_ESCAPE }) is .Quit
     assert gone.chosen.is_none() && !gone.answered
+    let swap = Opener.new("swap", "otter", all)
+    let _ = swap.key(Key { code: '2' })
+    assert text_of_lines(swap.picker.lines(80, 24)).contains("bkit swap · tab layout for otter")
 }
