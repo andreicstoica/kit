@@ -24,6 +24,7 @@ func adoptable(t *testing.T) fixture {
 	t.Helper()
 	f := repo(t)
 	f.write(t, "root/liftoff-app-master/.git/.graphite_repo_config", "{}", 0o644)
+	f.write(t, "bin/gt", "#!/bin/sh\n[ \"$1\" = state ] && { echo '{}'; exit; }\necho \"$@\" > ran\n", 0o755)
 	for _, name := range []string{"psql", "createdb", "dropdb", "pg_dump"} {
 		f.write(t, "bin/"+name, "#!/bin/sh\necho "+name+" >> "+filepath.Join(f.dir, "database-calls")+"\nexit 97\n", 0o755)
 	}

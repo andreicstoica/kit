@@ -29,6 +29,13 @@ priv fn matches_record(p: Proc, started: Option<std.time.Timestamp>, now: std.ti
     p.pid == p.pgid && gap >= 0 - START_SLACK_S && gap <= START_SLACK_S
 }
 
+/// The recorded process of a service, when it is still the one that Kit started.
+priv fn own_pid(t: Procs, name: str, s: Service, now: std.time.Timestamp) -> Option<i32> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(pid) = read_pid(name, s) else { return .None }
+    let .Some(p) = t.find(pid) else { return .None }
+    if t.tagged(pid, service_tag(name, s)) || matches_record(p, recorded_start(name, s), now) { .Some(pid) } else { .None }
+}
+
 priv fn signal(pid: i32, sig: i32) needs { std.sys.ProcSys } {
     // It may have exited already. Anything that really survives is reported by `poll`.
     let _sent: Option<i32> = try std.sys.ProcSys.send_signal(pid, sig)
@@ -51,13 +58,9 @@ pub fn PauseRun.start(name: str, services: Vec<Service>, ports: Ports) -> PauseR
         let pid = read_pid(name, s)
         let listening = if s.port(ports) is .Some(port) { port_listening(port) } else { false }
         let tag = service_tag(name, s)
-        let root: Option<i32> = .None
-        if pid is .Some(p) && table.find(p) is .Some(found) {
-            if table.tagged(p, tag) || matches_record(found, recorded_start(name, s), now) {
-                root = .Some(p)
-            } else {
-                run.news.push(Update { service: .Some(s), step: .Skipped, title: "pid ${p} is no longer ${name}'s ${s.label()}, so it was left alone" })
-            }
+        let root = own_pid(table, name, s, now)
+        if pid is .Some(p) && root is .None && table.find(p).is_some() {
+            run.news.push(Update { service: .Some(s), step: .Skipped, title: "pid ${p} is no longer ${name}'s ${s.label()}, so it was left alone" })
         }
         let tree = table.tree(root, tag)
         if tree.pids.is_empty() && pid is .None && !listening {

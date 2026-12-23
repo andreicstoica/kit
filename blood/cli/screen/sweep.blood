@@ -175,6 +175,7 @@ pub fn Sweep.lines(mut w: Sweep, now: u64, width: u64, height: u64) -> Vec<Vec<B
             for f in w.chosen() {
                 body.push([strong("✗ ", .Err), inked(marked(f), .Text), inked("  ${f.why}", .Dim)])
                 for l in doubt_lines(f) { body.push(l.clone()) }
+                if f.scan is .Some(s) && !s.extras().is_empty() { body.push([inked("      its ${std.text.join(s.extras(), " and ")} too", .Dim)]) }
                 if f.scan is .Some(s) && !s.children.is_empty() { body.push([inked("      Graphite moves ${std.text.join(s.children, ", ")} onto the branch below", .Dim)]) }
                 if f.scan is .Some(s) && !s.loose.is_empty() { body.push([inked("      and restacks ${std.text.join(s.loose, ", ")}, which no worktree has checked out", .Dim)]) }
             }

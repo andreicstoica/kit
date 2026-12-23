@@ -54,7 +54,9 @@ pub fn adopt(l: Layout, k: Checkout, o: AdoptOptions, tell: |str| -> ()) -> Adop
         }
     }
     if o.graphite && !k.branch.is_empty() && k.branch != l.main_branch && l.uses_graphite() {
-        done.tracked = output_of(k.path, ["gt", "track", "--parent", l.main_branch.clone()]).is_some()
+        // Tracking it again would move it from its place in a stack onto main.
+        let known = l.in_stack(k.branch)
+        done.tracked = (known ?? false) || (known.is_some() && output_of(k.path, ["gt", "track", "--parent", l.main_branch.clone()]).is_some())
         if !done.tracked { tell("gt track failed; run `gt track --parent ${l.main_branch}` in ${k.path}") }
     }
     done
