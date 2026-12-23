@@ -3,7 +3,7 @@ namespace bkit
 /// `bkit slots`: every worktree's slot, lowest first.
 priv fn slots_text(c: kitcore.Config, p: Paint) -> str {
     if c.worktrees.is_empty() {
-        return "${p.ink(.Dim, "no slots allocated yet. Run `kit design` or `kit adopt`.")}\n"
+        return "${p.ink(.Dim, "no slots allocated yet. Run `bkit design` or `bkit adopt`.")}\n"
     }
     let rows = c.worktrees.clone()
     rows.sort_by { a, b => if a.slot == b.slot { a.name.cmp(b.name) } else { a.slot.cmp(b.slot) } }

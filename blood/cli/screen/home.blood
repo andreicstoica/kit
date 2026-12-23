@@ -11,6 +11,8 @@ priv enum Page { Menu, Waiting, Place, Flow, Logs, Design, Wash }
 
 pub struct Home {
     page: Page
+    /// Opened for one item, so the menu is never shown.
+    direct: bool
     /// The menu, then the worktrees when an item needs one.
     picker: Picker
     /// The chosen menu item.
@@ -32,7 +34,7 @@ pub struct Home {
 }
 
 priv fn items() -> Vec<(str, str)> {
-    [("play", "start a worktree"), ("pause", "stop a worktree"), ("restart", "stop and start a worktree"), ("log", "read a worktree's logs"), ("links", "show a worktree's URLs"), ("slots", "show port-slot allocations"), ("design", "create a worktree"), ("wash", "remove a worktree")]
+    [("play", "start a worktree"), ("pause", "stop a worktree"), ("restart", "stop and start a worktree"), ("log", "read a worktree's logs"), ("links", "show a worktree's URLs"), ("slots", "show port-slot allocations"), ("design", "create a worktree"), ("wash", "remove a worktree"), ("diff", "changes since the main branch"), ("park", "stop a worktree and put it aside")]
 }
 
 /// Opens the menu, or goes straight to `item` when it is not empty. `dir` is the current directory
@@ -41,6 +43,7 @@ pub fn Home.new(item: str, only: Vec<kitcore.Service>, runs: str, dir: str, root
     let rows = [Choice { name: x.0.clone(), row: [inked(fit(x.0, 9), .Text), inked(x.1, .Dim)] } for x in items()]
     Home {
         page: if item.is_empty() { .Menu } else { .Waiting }
+        direct: !item.is_empty()
         picker: Picker.new("bkit · what do you want to do?", rows)
         item: item.clone(), places: [], early: [], flow: Flow.new(.Play, [], "", []), logs: Logs.new("", ""), wizard: Wizard.new(root), scrub: Scrub.new("")
         only: only.clone(), runs: runs.clone(), dir: dir.clone()
@@ -136,6 +139,9 @@ priv fn Home.arrive(mut h: Home, s: Survey) -> Reply {
     // The first look at a worktree to remove is always a choice, never the current directory.
     if h.item == "wash" { h.places = [p.clone() for p in s.places if p.name != "master"] }
     else if !here.is_empty() { return h.settle(here) }
+    else if h.item == "park" { h.places = [p.clone() for p in s.places if p.name != "master" && p.slot.is_some() && !p.parked] }
+    else if h.item == "resume" { h.places = [p.clone() for p in s.places if p.parked] }
+    else if h.item == "diff" || h.item == "submit" { h.places = [p.clone() for p in s.places if p.name != "master"] }
     if h.places.is_empty() { h.problem = "there is no worktree to ${h.item}"; return .Quit }
     h.page = .Place
     h.picker = place_picker("bkit ${h.item} · pick a worktree", h.places)
@@ -160,7 +166,9 @@ priv fn Home.settle(mut h: Home, name: str) -> Reply {
 pub fn Home.lines(mut h: Home, now: u64, width: u64, height: u64) -> Vec<Vec<Bit>> {
     match h.page {
         .Menu | .Place => h.picker.lines(width, height)
-        .Waiting => if h.wizard.done() { h.wizard.lines(now, width, height) } else { h.picker.lines(width, height) }
+        .Waiting => if h.wizard.done() { h.wizard.lines(now, width, height) }
+            else if h.direct { [[strong("bkit ${h.item}", .Accent)]] }
+            else { h.picker.lines(width, height) }
         .Design => h.wizard.lines(now, width, height)
         .Flow => { h.flow.clock(now); h.flow.lines(std.path.join(h.runs, h.flow.name), width, height) }
         .Logs => h.logs.lines(width, height)
@@ -198,6 +206,17 @@ test "nothing to pause closes the screen, and so do the pages that print" {
     let _ = l.hear(News.Surveyed(Survey { places: spots(), here: "" }))
     assert l.key(Key { code: '2' }) is .Quit
     assert l.name == "otter"
+}
+
+test "park, resume and diff offer only what they can act on" {
+    let all = spots()
+    all.push(kitcore.Place { name: "shelved", emoji: "", slot: .Some(4), running: 0, parked: true })
+    let cases: Vec<(str, str)> = [("park", "otter"), ("resume", "shelved"), ("diff", "otter stray shelved")]
+    for x in cases {
+        let h = at_home(x.0)
+        let _ = h.hear(News.Surveyed(Survey { places: [p.clone() for p in all], here: "" }))
+        assert std.text.join([p.name.clone() for p in h.places], " ") == x.1
+    }
 }
 
 test "wash always asks which worktree, and never offers master" {

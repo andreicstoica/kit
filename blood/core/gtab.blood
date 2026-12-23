@@ -1,0 +1,97 @@
+/// The AppleScript that opens a worktree's tabs in Ghostty, as Go Kit writes it.
+namespace kitcore
+
+priv struct Pane { command: str = "", cwd: str }
+
+priv fn shell_quote(s: str) -> str { "'${std.text.replace(s, "'", "'\"'\"'")}'" }
+
+priv fn script_quote(s: str) -> str { "\"${std.text.replace(std.text.replace(s, "\\", "\\\\"), "\"", "\\\"")}\"" }
+
+/// `[layouts.default]` in the config, else a shell and the logs.
+priv fn default_tabs() -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let path = config_path()
+    if exists(path) {
+        let doc = try toml.parse(read_file(path)?)
+        if doc is .Ok(d) && d.get_table("layouts") is .Some(all) && all.get_table("default") is .Some(one) {
+            let tabs: Vec<str> = []
+            if one.get_array("tabs") is .Some(found) { for t in found { if t is .Str(name) { tabs.push(name.clone()) } } }
+            if tabs.is_empty() { fail Problem { message: "unknown terminal layout \"default\"" } }
+            return tabs
+        }
+    }
+    ["shell", "logs"]
+}
+
+priv fn tail(name: str, s: Service) -> str needs { std.sys.Env } { "tail -F ${shell_quote(run_path(name, s, "log"))}" }
+
+priv fn panes(name: str, path: str, tab: str) -> Vec<Pane> needs { std.sys.Env, std.sys.Fs } {
+    match tab {
+        "shell" => [Pane { cwd: path.clone() }]
+        "frontend" => [Pane { command: tail(name, .App), cwd: "${path}/frontend/app" }, Pane { command: tail(name, .Admin), cwd: "${path}/frontend/admin" }]
+        "backend" => [Pane { command: tail(name, .Api), cwd: "${path}/backend" }, Pane { command: tail(name, .AdminBe), cwd: "${path}/backend" }]
+        "celery" => [Pane { command: tail(name, .Celery), cwd: "${path}/backend" }]
+        // Go Kit's `log --wait`, which `bkit` does not have.
+        "logs" => [Pane { command: "${shell_quote(go_kit())} log ${shell_quote(name)} --wait", cwd: path.clone() }]
+        "claude" | "codex" | "gemini" => [Pane { command: "if command -v ${tab} >/dev/null 2>&1; then exec ${tab}; else printf 'Kit: ${tab} is not installed\\n'; exec \"$${SHELL:-/bin/sh}\"; fi", cwd: path.clone() }]
+        _ => []
+    }
+}
+
+priv fn go_kit() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.which("kit", .AllowScripts) is .Some(found) { real_path(found) } else { "kit" }
+}
+
+priv fn gtab_script(name: str, path: str, tabs: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } {
+    let emoji = emoji_for(name)
+    let label = if emoji.is_empty() { name.clone() } else { "${emoji} ${name}" }
+    let b = "tell application \"Ghostty\"\n    activate\n\n    set cfg1 to new surface configuration\n"
+    b.push("    set initial working directory of cfg1 to ${script_quote(path)}\n")
+    b.push("    set win to new window with configuration cfg1\n    set p1 to focused terminal of selected tab of win\n")
+    b.push("    perform action ${script_quote("set_tab_title:${label}")} on p1\n\n")
+    for i in 0..tabs.len() {
+        if tabs[i] == "shell" && i == 0 { continue }
+        let n = i + 1
+        let p = panes(name, path, tabs[i])
+        if p.is_empty() { continue }
+        b.push("    set cfg${n} to new surface configuration\n")
+        b.push("    set initial working directory of cfg${n} to ${script_quote(p[0].cwd)}\n")
+        if !p[0].command.is_empty() {
+            b.push("    set command of cfg${n} to ${script_quote(p[0].command)}\n    set wait after command of cfg${n} to true\n")
+        }
+        b.push("    set newtab${i} to new tab in win with configuration cfg${n}\n")
+        b.push("    set p${n} to focused terminal of newtab${i}\n")
+        b.push("    perform action ${script_quote("set_tab_title:${tabs[i]}")} on p${n}\n")
+        for s in 1..p.len() {
+            b.push("    set cfgSplit${n} to new surface configuration\n")
+            b.push("    set initial working directory of cfgSplit${n} to ${script_quote(p[s].cwd)}\n")
+            if !p[s].command.is_empty() {
+                b.push("    set command of cfgSplit${n} to ${script_quote(p[s].command)}\n    set wait after command of cfgSplit${n} to true\n")
+            }
+            b.push("    set p${n}b to split p${n} direction right with configuration cfgSplit${n}\n")
+        }
+        b.push("\n")
+    }
+    b.push("end tell\n")
+    b
+}
+
+/// Writes `<name>.applescript` in the gtab folder and returns its path.
+priv fn write_gtab(name: str, path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let dir = gtab_dir(load_config()?.settings)
+    make_dirs(dir)?
+    let file = std.path.join(dir, "${name}.applescript")
+    let script = gtab_script(name, path, default_tabs()?)
+    try { std.sys.write_text(file, script)? } catch {
+        std.sys.IoError { kind, path: _ } => fail Problem { message: "write ${file}: ${std.sys.IoKind.message(kind)}" }
+    }
+    file
+}
+
+priv fn gtab_dir(s: Settings) -> str needs { std.sys.Env } {
+    pick("KIT_GTAB_DIR", s.gtab_dir, std.path.join(std.sys.home_dir() ?? "/", ".config/gtab"))
+}
+
+test "quoting survives quotes and backslashes" {
+    assert shell_quote("it's") == "'it'\"'\"'s'"
+    assert script_quote("a\\b\"c") == "\"a\\\\b\\\"c\""
+}

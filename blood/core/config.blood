@@ -20,6 +20,8 @@ pub struct Worktree {
     /// The database that Go Kit created for it.
     database_name: str = ""
     parked: bool = false
+    /// The record says when it was created.
+    dated: bool = false
     /// Go Kit has not created this worktree's database yet.
     database_deferred: bool = false
     /// Go Kit started creating a database and never confirmed it.
@@ -72,6 +74,7 @@ pub fn Config.parse(text: str) -> Config fails { toml.Error } {
                 path: text_of(e.value, "path")
                 database_name: text_of(e.value, "database_name")
                 parked: e.value.get_bool("parked") ?? false
+                dated: e.value.get("created").is_some()
                 database_deferred: e.value.get_bool("database_deferred") ?? false
                 database_uncertain: e.value.get("database_create_intent").is_some()
                 database_proven: e.value.get("database_identity").is_some()

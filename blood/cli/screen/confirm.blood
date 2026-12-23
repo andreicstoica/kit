@@ -1,0 +1,50 @@
+/// One yes-or-no question. Enter means yes, as in Go Kit.
+namespace bkit
+
+pub struct Confirm {
+    title: str
+    about: Vec<str>
+    yes: bool = false
+}
+
+pub fn Confirm.key(mut c: Confirm, k: Key) -> Reply {
+    if k.is_interrupt() || k.code == terminal.KEY_ESCAPE || k.code == 'n' || k.code == 'q' { return .Quit }
+    if k.code == terminal.KEY_ENTER || k.code == 'y' { c.yes = true; return .Quit }
+    .Nothing
+}
+
+pub fn Confirm.lines(c: Confirm, width: u64) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = [[strong(c.title, .Accent)], []]
+    for l in c.about { out.push([inked(l, .Dim)]) }
+    out.push([])
+    let hints: Vec<Hint> = [hint("enter/y", "yes"), hint("n/esc", "cancel")]
+    for f in footer(hints, width) { out.push(f.clone()) }
+    out
+}
+
+/// Asks on a screen of its own and returns whether the answer was yes.
+priv fn confirm(title: str, about: Vec<str>, d: Desk) -> bool
+    needs { Machine, Terminal }
+{
+    let c = Confirm { title: title.clone(), about: about.clone() }
+    let _ = session(mut c, d, .None, 100,
+        { st, v, _ => let a = area(mut v); show(mut v, st.lines(a.0), d.dark ?? (v.theme().mode is .Dark)) },
+        { _, _ => Reply.Nothing },
+        { st, k => st.key(k) })
+    c.yes
+}
+
+test "only enter and y say yes" {
+    let ys: Vec<u32> = [terminal.KEY_ENTER, 'y']
+    for key in ys {
+        let c = Confirm { title: "Adopt otter?", about: [] }
+        assert c.key(Key { code: key }) is .Quit
+        assert c.yes
+    }
+    let ns: Vec<u32> = [terminal.KEY_ESCAPE, 'n']
+    for key in ns {
+        let c = Confirm { title: "Adopt otter?", about: [] }
+        assert c.key(Key { code: key }) is .Quit
+        assert !c.yes
+    }
+}

@@ -13,6 +13,8 @@ pub enum Ask {
     Wash(kitcore.WashScan),
     /// Which services of a worktree run.
     Look { name: str, slot: u64 },
+    /// Reserves ports for a worktree that Kit does not know.
+    Adopt { name: str },
     Play { name: str, services: Vec<kitcore.Service> },
     /// Stops the workers of `owner`, then starts them in `name`.
     Move { owner: str, name: str },
@@ -30,6 +32,7 @@ pub enum News {
     Washing(kitcore.WashNews),
     Washed(Vec<str>),
     Live(Vec<kitcore.Service>),
+    Adopted(u64),
     Steps(Vec<kitcore.Update>),
     /// Another worktree's worker holds the shared broker.
     Blocked { owner: str, pid: i32 },
@@ -75,6 +78,10 @@ priv fn answer(l: kitcore.Layout, ask: Ask, stop: std.sync.WaitFlag, tell: |move
             tell(News.Surveyed(Survey { places: kitcore.places(c, l), here: l.containing(dir) ?? "", problem }))
         }
         .Look { name, slot } => tell(News.Live(kitcore.live_services(name, kitcore.Ports.for_slot(slot), [])))
+        .Adopt { name } => {
+            let bare = kitcore.AdoptOptions { share_frontend: false, ghostty: false, graphite: false }
+            tell(News.Adopted(kitcore.adopt(l, l.checkout_of(name)?, bare, { _ => })?.slot))
+        }
         .Play { name, services } => {
             kitcore.touch_last_used(name)?
             start_and_tell(c, l, name, services, stop, tell)?

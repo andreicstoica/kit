@@ -117,7 +117,7 @@ pub fn known_names(c: Config, l: Layout) -> Vec<str> needs { std.sys.Process, st
 }
 
 /// A worktree as a list shows it.
-pub struct Place { name: str, emoji: str, slot: Option<u64>, running: u64 }
+pub struct Place { name: str, emoji: str, slot: Option<u64>, running: u64, parked: bool = false }
 
 /// Every worktree with its running services, by slot. Those without a slot come last.
 pub fn places(c: Config, l: Layout) -> Vec<Place>
@@ -127,7 +127,8 @@ pub fn places(c: Config, l: Layout) -> Vec<Place>
     for n in known_names(c, l) {
         let slot = c.slot_for(n)
         let running = if slot is .Some(k) { [s for s in live_services(n, Ports.for_slot(k), []) if s != .Beat].len() } else { 0 }
-        out.push(Place { name: n.clone(), emoji: emoji_for(n), slot, running })
+        let parked = if c.find(n) is .Some(w) { w.parked } else { false }
+        out.push(Place { name: n.clone(), emoji: emoji_for(n), slot, running, parked })
     }
     out.sort_by { a, b =>
         let x = a.slot ?? 18446744073709551615

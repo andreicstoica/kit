@@ -374,12 +374,17 @@ priv fn allocate_locked(name: str) -> u64
     needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc }
     fails { Problem }
 {
-    let used = [w.slot for w in load_config()?.worktrees]
+    let slot = free_slot(load_config()?)?
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    record_locked(name, [("slot", "${slot}"), ("created", now.clone()), ("last_used", now)])?
+    slot
+}
+
+/// The lowest slot that no worktree has and whose ports nothing uses. Call it under the config lock.
+priv fn free_slot(c: Config) -> u64 needs { std.sys.Net } fails { Problem } {
+    let used = [w.slot for w in c.worktrees]
     for slot in 1..LAST_SLOT + 1 {
-        if used.contains(slot) || !Ports.for_slot(slot).free() { continue }
-        let now = std.time.format_rfc3339(std.sys.Clock.wall())
-        record_locked(name, [("slot", "${slot}"), ("created", now.clone()), ("last_used", now)])?
-        return slot
+        if !used.contains(slot) && Ports.for_slot(slot).free() { return slot }
     }
     fail Problem { message: "no free port slot up to ${LAST_SLOT}" }
 }

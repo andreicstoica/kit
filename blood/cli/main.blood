@@ -34,9 +34,9 @@ pub enum Command {
         name: Option<str>,
         @cli.Command(help: "Services to stop, comma-separated")
         only: Option<str>,
-        @cli.Command(help: "Stop every service of every worktree; needs --yes")
+        @cli.Command(help: "Stop every service of every worktree")
         all: bool,
-        @cli.Command(help: "Confirm --all")
+        @cli.Command(help: "Do --all without asking")
         yes: bool,
     },
     @cli.Command(help: "Stop services, then start them again", alias: "bounce")
@@ -90,6 +90,47 @@ pub enum Command {
         name: Option<str>,
         @cli.Command(help: "Do it without asking, but only when no work would be lost")
         yes: bool,
+    },
+    @cli.Command(help: "Register an existing worktree and give it a port slot", alias: "register")
+    Adopt {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(long: "no-symlink", help: "Do not share master's node_modules")
+        no_symlink: bool,
+        @cli.Command(long: "no-gtab", help: "Do not write the Ghostty workspace script")
+        no_gtab: bool,
+        @cli.Command(long: "no-graphite", help: "Do not add the branch to Graphite")
+        no_graphite: bool,
+        @cli.Command(short: "y", help: "Do it without asking")
+        yes: bool,
+    },
+    @cli.Command(help: "Stop a worktree's services and put it aside; nothing is deleted")
+    Park {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+    },
+    @cli.Command(help: "Show a parked worktree again, without starting it")
+    Resume {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+    },
+    @cli.Command(help: "Show a worktree's changes since the main branch")
+    Diff {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Use git diff even when hunk is installed")
+        plain: bool,
+    },
+    @cli.Command(help: "Open or update pull requests with `gt submit`")
+    Submit {
+        @cli.Command(positional: true, help: "Worktree name; defaults to the one you are in")
+        name: Option<str>,
+        @cli.Command(help: "Submit the whole stack")
+        stack: bool,
+        @cli.Command(help: "Open the pull request as a draft")
+        draft: bool,
+        @cli.Command(long: "no-edit", help: "Skip the description editor")
+        no_edit: bool,
     },
     @cli.Command(help: "List worktree names, one per line", hidden: true)
     Names,
@@ -149,7 +190,7 @@ priv fn flow(job: Job, name: Option<str>, only: str, no_celery: bool, d: Desk, p
     let ticks = if !asked.is_empty() || job == .Pause { asked } else { default_services(no_celery) }
     let f = Flow.new(job, all, who, ticks)
     let opening = f.opening()
-    if job == .Play && !asked.is_empty() && opening.is_some() { opening = .Some(f.go()) }
+    if job == .Play && !asked.is_empty() { opening = f.skip_choice() }
     run_flow(mut f, d, opening, p)?
 }
 
@@ -200,11 +241,25 @@ priv fn dispatch(cmd: Command, p: Paint, dark: Option<bool>)
                 if interactive() { return flow(.Pause, name, only ?? "", false, d, p)? }
                 return pause(c, feature_target(name, l)?, only ?? "", p)?
             }
-            if !yes { fail kitcore.Problem { message: "this stops every worktree's services; add --yes to go ahead" } }
             if name.is_some() || only.is_some() { fail kitcore.Problem { message: "--all takes no name and no --only" } }
+            if !yes {
+                if !interactive() { fail kitcore.Problem { message: "bkit pause --all needs a terminal to confirm (or pass --yes)" } }
+                if !confirm("Stop every running service across every worktree?", ["This kills the dev servers that Kit runs, everywhere."], d) { return say("cancelled")? }
+            }
             pause_all(c, p)?
         }
-        .Restart { name, only, keep_cache } => restart(c, l, target(name, l)?, only ?? "", keep_cache, p)?
+        .Adopt { name, no_symlink, no_gtab, no_graphite, yes } => {
+            let o = kitcore.AdoptOptions { share_frontend: !no_symlink, ghostty: !no_gtab, graphite: !no_graphite }
+            adopt(c, l, name, o, yes, d, p)?
+        }
+        .Park { name } => { if named(name, "park", d)? is .Some(who) { park(l, who)? } }
+        .Resume { name } => { if named(name, "resume", d)? is .Some(who) { resume(l, who)? } }
+        .Diff { name, plain } => { if named(name, "diff", d)? is .Some(who) { diff(c, l, who, plain, p)? } }
+        .Submit { name, stack, draft, no_edit } => {
+            if !kitcore.has_program("gt") { fail kitcore.Problem { message: "gt is not installed; run `brew install withgraphite/tap/graphite`" } }
+            if named(name, "submit", d)? is .Some(who) { submit(c, l, who, stack, draft, no_edit)? }
+        }
+        .Restart { name, only, keep_cache } => { if named(name, "restart", d)? is .Some(who) { restart(c, l, who, only ?? "", keep_cache, p)? } }
         .Log { name, only, lines, follow, plain, delete_all, yes } => {
             if !delete_all && !follow && !plain && interactive() {
                 let asked = kitcore.parse_services(only ?? "")?

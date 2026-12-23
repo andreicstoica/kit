@@ -104,6 +104,40 @@ priv fn printed(lines: Vec<Vec<Bit>>, p: Paint) -> str {
     out
 }
 
+/// A picker on a screen of its own. Returns the row chosen.
+priv fn pick_one(title: str, move rows: Vec<Choice>, d: Desk) -> Option<u64>
+    needs { Machine, Terminal }
+{
+    let one = OnePick { picker: Picker.new(title, move rows) }
+    let _ = session(mut one, d, .None, 100,
+        { st, v, dark => let a = area(mut v); show(mut v, st.picker.lines(a.0, a.1), dark) },
+        { _, _ => Reply.Nothing },
+        { st, k => match st.picker.key(k) {
+            .Nothing => Reply.Nothing
+            .Redraw => Reply.Redraw
+            .Cancel => Reply.Quit
+            .Chose(i) => { st.chosen = .Some(i); Reply.Quit }
+        } })
+    one.chosen
+}
+
+priv struct OnePick { picker: Picker, chosen: Option<u64> = .None }
+
+/// Opens the worktree picker for `item` and returns the choice, or nothing after escape.
+priv fn choose_place(item: str, d: Desk) -> Option<str>
+    needs { Machine, Terminal, std.sys.FsSys }
+    fails { kitcore.Problem, std.sys.IoError }
+{
+    let h = Home.new(item, [], kitcore.run_dir(""), std.sys.cwd()?, d.layout.root)
+    let opening = h.opening("")
+    let _ = session(mut h, d, opening, 100,
+        { st, v, dark => let a = area(mut v); let now = v.now(); show(mut v, st.lines(now, a.0, a.1), dark) },
+        { st, n => st.hear(n) },
+        { st, k => st.key(k) })
+    if !h.problem.is_empty() { fail kitcore.Problem { message: h.problem.clone() } }
+    if h.name.is_empty() { .None } else { .Some(h.name.clone()) }
+}
+
 /// Opens the menu, or the page of `item`, and does what the user settles on.
 priv fn run_home(item: str, only: Vec<kitcore.Service>, name: str, d: Desk, p: Paint)
     needs { Machine, Terminal, std.sys.FsSys, std.sys.Stdio }
@@ -135,6 +169,8 @@ priv fn run_home(item: str, only: Vec<kitcore.Service>, name: str, d: Desk, p: P
         "links" => { if !h.name.is_empty() { print(links(d.config, h.name, ink))? } }
         "restart" => { if !h.name.is_empty() { restart(d.config, d.layout, h.name, "", false, ink)? } }
         "pause" => say("nothing is running")?
+        "diff" => { if !h.name.is_empty() { diff(d.config, d.layout, h.name, false, ink)? } }
+        "park" => { if !h.name.is_empty() { park(d.layout, h.name)? } }
         _ => {}
     }
 }

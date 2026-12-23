@@ -5,7 +5,7 @@ namespace bkit
 pub enum Job { Play, Pause }
 
 @derive(Copy, Eq)
-priv enum Stage { Pick, Choose, Work, Takeover, Over }
+priv enum Stage { Pick, Choose, Adopt, Work, Takeover, Over }
 
 /// A service and what the run has said about it.
 priv struct Task { service: kitcore.Service, step: Option<kitcore.Step>, url: str, reason: str }
@@ -15,9 +15,10 @@ pub struct Flow {
     stage: Stage
     picker: Picker
     places: Vec<kitcore.Place>
-    /// The chosen worktree.
+    /// The chosen worktree, and its slot once it has one.
     name: str
     slot: u64
+    adopted: bool = true
     /// The choose screen's services, which of them are ticked, and which already run.
     services: Vec<kitcore.Service>
     ticked: Vec<bool>
@@ -42,6 +43,7 @@ priv fn place_row(p: kitcore.Place, wide: u64) -> Vec<Bit> {
     let row: Vec<Bit> = [inked(fit(if p.emoji.is_empty() { p.name.clone() } else { "${p.emoji} ${p.name}" }, wide), .Text)]
     row.push(inked(fit(if p.slot is .Some(n) { "  slot ${n}" } else { "  no slot" }, 11), .Dim))
     if p.running > 0 { row.push(inked("${p.running} running", .Ok)) }
+    if p.parked { row.push(inked("${if p.running > 0 { "  " } else { "" }}parked", .Warn)) }
     row
 }
 
@@ -68,19 +70,32 @@ priv fn Flow.choose(mut f: Flow, p: kitcore.Place) {
     f.name = p.name.clone()
     f.live = .None
     f.at = 0
-    if p.slot is .Some(n) { f.slot = n; f.stage = .Choose } else {
-        f.problem = "${p.name} has no kit slot yet; run `kit adopt ${p.name}` first"
+    f.adopted = p.slot.is_some()
+    f.slot = p.slot ?? 0
+    if f.adopted || f.job == .Play {
+        f.stage = .Choose
+        // Without a slot there are no ports to look at, and nothing has been started.
+        if !f.adopted { f.live = .Some([]) }
+    } else {
+        f.problem = "${p.name} has no kit slot yet; run `bkit adopt ${p.name}` first"
         f.stage = .Over
     }
 }
 
 /// The work to do as soon as the screen opens.
-pub fn Flow.opening(f: Flow) -> Option<Ask> { if f.stage == .Choose { .Some(f.look()) } else { .None } }
+pub fn Flow.opening(f: Flow) -> Option<Ask> { if f.stage == .Choose && f.adopted { .Some(f.look()) } else { .None } }
 
 priv fn Flow.look(f: Flow) -> Ask { Ask.Look { name: f.name.clone(), slot: f.slot } }
 
-/// Skips the choose screen, for `--only`.
-pub fn Flow.go(mut f: Flow) -> Ask {
+/// Skips the choose screen, for `--only`. A worktree that Kit does not know is asked about first.
+pub fn Flow.skip_choice(mut f: Flow) -> Option<Ask> {
+    if f.stage != .Choose { return .None }
+    if f.adopted { return .Some(f.go()) }
+    f.stage = .Adopt
+    .None
+}
+
+priv fn Flow.go(mut f: Flow) -> Ask {
     let picked: Vec<kitcore.Service> = []
     for i in 0..f.services.len() { if f.ticked[i] { picked.push(f.services[i]) } }
     let all = kitcore.ordered(picked)
@@ -106,11 +121,20 @@ pub fn Flow.key(mut f: Flow, k: Key) -> Reply {
             .Cancel => { f.cancelled = true; .Quit }
             .Chose(i) => {
                 f.choose(f.places[i].clone())
-                if f.stage == .Choose { .Do(f.look()) } else { .Redraw }
+                if f.stage == .Choose && f.adopted { .Do(f.look()) } else { .Redraw }
             }
         }
         .Choose => f.choose_key(k)
         .Work => .Nothing
+        .Adopt => {
+            if k.code == terminal.KEY_ENTER || k.code == 'y' {
+                f.stage = .Work
+                f.tasks = []
+                return .Do(Ask.Adopt { name: f.name.clone() })
+            }
+            if k.code == 'n' || k.code == terminal.KEY_ESCAPE { f.cancelled = true; return .Quit }
+            .Nothing
+        }
         .Takeover => {
             let .Some(o) = f.owner.clone() else { return .Nothing }
             if k.code == terminal.KEY_ENTER || k.code == 'y' {
@@ -137,6 +161,7 @@ priv fn Flow.choose_key(mut f: Flow, k: Key) -> Reply {
     else if k.code == terminal.KEY_ENTER {
         // Before the first look there is nothing to compare the ticks with.
         if f.live.is_none() || f.chosen() == 0 { return .Nothing }
+        if !f.adopted { f.stage = .Adopt; return .Redraw }
         return .Do(f.go())
     }
     else { return .Nothing }
@@ -173,6 +198,11 @@ pub fn Flow.hear(mut f: Flow, news: News) -> Reply {
             }
         }
         .Blocked { owner, pid } => f.owner = .Some((owner.clone(), pid))
+        .Adopted(slot) => {
+            f.slot = slot
+            f.adopted = true
+            return .Do(f.go())
+        }
         .Finished => { f.stage = if f.owner.is_some() { .Takeover } else { .Over } }
         .Lines(_) | .Surveyed(_) | .Names { .. } | .Making(_) | .Made(_) | .Scanned(_) | .Washing(_) | .Washed(_) => return .Nothing
         .Trouble(why) => { f.problem = why.clone(); f.stage = .Over }
@@ -235,7 +265,7 @@ pub fn Flow.lines(f: Flow, logs: str, width: u64, height: u64) -> Vec<Vec<Bit>> 
         .Choose => {
             out.push([f.heading()])
             let p = kitcore.Ports.for_slot(f.slot)
-            out.push([inked("slot ${f.slot} · app ${p.app} · admin ${p.admin} · api ${p.api} · admin api ${p.admin_be}", .Dim)])
+            out.push([inked(if f.adopted { "slot ${f.slot} · app ${p.app} · admin ${p.admin} · api ${p.api} · admin api ${p.admin_be}" } else { "not adopted yet, so it has no ports" }, .Dim)])
             out.push([])
             for i in 0..f.services.len() {
                 let s = f.services[i]
@@ -249,6 +279,13 @@ pub fn Flow.lines(f: Flow, logs: str, width: u64, height: u64) -> Vec<Vec<Bit>> 
             out.push([])
             for l in f.task_lines() { out.push(l.clone()) }
             hints = [hint("ctrl+c", if f.job == .Play { "leave it starting" } else { "leave it stopping" })]
+        }
+        .Adopt => {
+            out.push([strong("bkit play · adopt ${f.name}?", .Accent)])
+            out.push([])
+            out.push([inked("Kit does not know this worktree yet.", .Text)])
+            out.push([inked("Adopting reserves a port slot for it. Its files and databases are not touched.", .Dim)])
+            hints = [hint("enter/y", "adopt and start"), hint("n/esc", "cancel")]
         }
         .Takeover => {
             let o = f.owner.clone() ?? ("", 0)
@@ -294,9 +331,19 @@ test "play from the picker to the summary" {
     assert end.contains("✓ otter is playing") && end.contains("http://localhost:3030") && end.contains("logs: /l")
 }
 
-test "a worktree without a slot explains itself" {
+test "play asks to adopt a worktree without a slot, and pause explains" {
     let f = Flow.new(.Play, spots(), "stray", [.App])
-    assert f.failed() && f.problem.contains("kit adopt stray")
+    assert f.opening() is .None
+    assert f.key(Key { code: terminal.KEY_ENTER }) is .Redraw
+    assert text_of_lines(f.lines("", 80, 24)).contains("adopt stray?")
+    assert f.key(Key { code: terminal.KEY_ENTER }) is .Do(.Adopt { name }) && name == "stray"
+    assert f.hear(News.Adopted(4)) is .Do(.Play { services, .. }) && services == [.App]
+    let n = Flow.new(.Play, spots(), "stray", [.App])
+    assert n.skip_choice() is .None
+    assert n.key(Key { code: 'n' }) is .Quit
+    assert n.cancelled
+    let p = Flow.new(.Pause, spots(), "stray", [])
+    assert p.failed() && p.problem.contains("bkit adopt stray")
 }
 
 test "pause ticks what runs, and stops only that" {

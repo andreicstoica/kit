@@ -48,6 +48,8 @@ test "slots offset every port by ten" {
 /// Whether every port could be opened right now, on both loopback addresses.
 pub fn Ports.free(p: Ports) -> bool needs { std.sys.Net } {
     for port in [p.app, p.admin, p.api, p.admin_be, p.mcp] {
+        // A program that listens on every address lets a loopback one be opened all the same.
+        if port_listening(port) { return false }
         for addr in [std.sys.SocketAddr.localhost(port), std.sys.SocketAddr.localhost_v6(port)] {
             let opened = try std.sys.Net.listen(addr, std.sys.ListenOptions {})
             match move opened {

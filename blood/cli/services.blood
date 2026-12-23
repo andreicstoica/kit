@@ -24,7 +24,7 @@ priv fn report(news: Vec<kitcore.Update>, p: Paint) -> bool needs { std.sys.Stdi
 
 /// The port slot of a configured worktree.
 priv fn slot_of(c: kitcore.Config, name: str) -> u64 fails { kitcore.Problem } {
-    let .Some(slot) = c.slot_for(name) else { fail kitcore.Problem { message: "${name} has no kit slot yet; run `kit adopt ${name}` first" } }
+    let .Some(slot) = c.slot_for(name) else { fail kitcore.Problem { message: "${name} has no kit slot yet; run `bkit adopt ${name}` first" } }
     slot
 }
 
@@ -126,7 +126,13 @@ priv fn restart(c: kitcore.Config, l: kitcore.Layout, name: str, only: str, keep
     }
     if !keep_cache {
         for s in services {
-            if kitcore.clear_vite_cache(path, s)? { say(p.ink(.Dim, "  cleared ${s.label()} vite cache"))? }
+            // A cache that will not clear is no reason to leave the services stopped.
+            let cleared = try kitcore.clear_vite_cache(path, s)
+            match cleared {
+                .Ok(true) => say(p.ink(.Dim, "  cleared ${s.label()} vite cache"))?
+                .Ok(false) => {}
+                .Err(e) => say(p.ink(.Err, "    ${e.message}"))?
+            }
         }
     }
     if start_all(c, l, name, services, p)? { fail kitcore.Problem { message: "a service of ${name} failed to start; see `bkit log ${name}`" } }
